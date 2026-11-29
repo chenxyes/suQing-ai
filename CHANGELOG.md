@@ -7,6 +7,10 @@
 ## [Unreleased] - 2026-11-29
 
 ### Added
+- **个人抖音工作台「人物一律 Q 版小人」约束 + Q 版三视图参考管理 + Sidecar 私密推送状态同步（`src/plugins/publishers/douyin_studio.mjs`、`src/api.mjs`、`public/app/studio.*`、`scripts/phase4_assets_check.mjs`）**：
+  - 在抖音草稿构思与生图渲染全链路强制注入人物 Q 版化规则：凡画面包含苏晴、苏晴与对方同框或任意其他人物形象，均统一绘制为 2.5 头身 Q 版小人插画并跳过人像美颜滤镜。
+  - 新增苏晴与本人 Q 版小人三视图上传、预览与清除接口（`/api/companions/:id/social/chibi-refs/:role`，本地 + R2 CDN 双写）及工作台可视化配置面板；生图时自动按单人/双人画面智能挂载对应三视图参考图并禁止输出三视图拼图。
+  - 修复 Sidecar 推送为私密草稿（`publish_mode='sidecar_draft'`）后工作台角标与推送按钮仍保持未推送高亮态的问题，现显示「已私密推送」角标与置灰「✓ 已私密推送」防重复误点，并在卡片内联展示推送异常提示；重新合成素材后自动重置推送状态。
 - **全站静态媒体全面接入 Cloudflare R2 双写与 CDN 直连加速（抖音工作台、表情包工坊、约会照、角色定妆照与本人形象照）**：
   - **个人抖音工作台（`src/plugins/publishers/douyin_studio.mjs`、`src/db.mjs`、`src/api.mjs`、`public/app/studio.*`）**：合成的配图（`img_*.png`）、口播配音（`voiceover.mp3`）与 9:16 短视频（`douyin_9x16.mp4`）在保留本地热缓存供 Sidecar 极速上传的同时自动双写至 R2 并持久化 `media_public_urls_json`；前端直出 CDN 预览/播放/下载，彻底解决跨洋隧道拉大图卡「加载中…」，且在 R2 不可用或未配置时自动无感回退鉴权代理；同步在 CSP 头放行 `media-src https:`。
   - **表情包工坊与心愿收藏箱（`src/stickers.mjs`、`src/sticker_studio.mjs`、`src/api.mjs`）**：手动上传、精选拉取、AI 定制与心愿候选图全部双写至 R2（`stickers/`、`stickers/candidates/`）并直出 CDN，删除或拒绝心愿时同步清理 R2 对象；同时在容器环境（`XIYU_DATA_DIR`）自动将可写目录迁移至 `${XIYU_DATA_DIR}/stickers` 并幂等拷贝内置存量表情包，修复只读 `/app/assets/stickers` `EACCES` 与容器重建丢失风险。

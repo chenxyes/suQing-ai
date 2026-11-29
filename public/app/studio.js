@@ -182,13 +182,16 @@
       const title = document.createElement('div');
       title.className = 'font-bold text-ink text-[13.5px]';
       title.textContent = `#${d.id} · ${d.title || '无标题'}`;
+      const isSidecarPushed = d.publish_mode === 'sidecar_draft';
       const statusLabel = d.status === 'published' ? '已发布'
+        : isSidecarPushed ? '已私密推送'
         : d.status === 'ready' ? '素材就绪'
         : d.status === 'discarded' ? '已丢弃'
         : '草稿';
       const badge = document.createElement('span');
       badge.className = 'pill ' + (
         d.status === 'published' ? 'bg-emerald-50 text-emerald-700'
+          : isSidecarPushed ? 'bg-indigo-50 text-indigo-700'
           : d.status === 'ready' ? 'bg-blue-50 text-blue-700'
           : d.status === 'discarded' ? 'bg-gray-100 text-mute'
           : 'bg-sakura-soft text-sakura-deep'
@@ -318,6 +321,13 @@
         }
       }
 
+      if (d.publish_error && d.status !== 'published') {
+        const errBar = document.createElement('div');
+        errBar.className = 'text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-2.5 py-1.5';
+        errBar.textContent = `⚠️ 上次 Sidecar 推送未完成：${d.publish_error}`;
+        previewWrap.appendChild(errBar);
+      }
+
       const actions = document.createElement('div');
       actions.className = 'flex items-center gap-1.5 flex-wrap pt-1 mt-auto border-t border-line/60';
 
@@ -365,29 +375,35 @@
         if (sidecarConfigured) {
           const scPubBtn = document.createElement('button');
           scPubBtn.type = 'button';
-          scPubBtn.className = 'px-2.5 py-1 text-[11px] rounded-full bg-indigo-50 text-indigo-600 border border-indigo-200 font-semibold hover:bg-indigo-100';
-          scPubBtn.textContent = '🚀 Sidecar 推送';
-          scPubBtn.addEventListener('click', async () => {
+          if (isSidecarPushed) {
+            scPubBtn.className = 'px-2.5 py-1 text-[11px] rounded-full bg-gray-100 text-mute border border-line font-semibold cursor-not-allowed';
+            scPubBtn.textContent = '✓ 已私密推送';
             scPubBtn.disabled = true;
-            scPubBtn.textContent = '推送中…';
-            try {
-              const r = await fetch(`/api/companions/${encodeURIComponent(companionId)}/social/drafts/${d.id}/publish-sidecar`, {
-                method: 'POST',
-                headers: authHeaders({ 'Content-Type': 'application/json' }),
-                body: JSON.stringify({}),
-              });
-              const j = await r.json();
-              if (!r.ok || !j.ok) throw new Error(j.error || 'Sidecar 推送失败');
-              showMsg(`草稿 #${d.id}：${j.data?.detail || '已通过 Sidecar 推送'}`, 'ok');
-              await loadStudio();
-            } catch (e) {
-              showMsg(e.message || 'Sidecar 推送失败', 'err');
-              await loadAutonomy();
-            } finally {
-              scPubBtn.disabled = false;
-              scPubBtn.textContent = '🚀 Sidecar 推送';
-            }
-          });
+            scPubBtn.title = '已推送至抖音（仅自己可见），如需重推请先点击「重新合成」或直接前往创作者中心查看';
+          } else {
+            scPubBtn.className = 'px-2.5 py-1 text-[11px] rounded-full bg-indigo-50 text-indigo-600 border border-indigo-200 font-semibold hover:bg-indigo-100';
+            scPubBtn.textContent = '🚀 Sidecar 推送';
+            scPubBtn.addEventListener('click', async () => {
+              scPubBtn.disabled = true;
+              scPubBtn.textContent = '推送中…';
+              try {
+                const r = await fetch(`/api/companions/${encodeURIComponent(companionId)}/social/drafts/${d.id}/publish-sidecar`, {
+                  method: 'POST',
+                  headers: authHeaders({ 'Content-Type': 'application/json' }),
+                  body: JSON.stringify({}),
+                });
+                const j = await r.json();
+                if (!r.ok || !j.ok) throw new Error(j.error || 'Sidecar 推送失败');
+                showMsg(`草稿 #${d.id}：${j.data?.detail || '已通过 Sidecar 推送'}`, 'ok');
+                await loadStudio();
+              } catch (e) {
+                showMsg(e.message || 'Sidecar 推送失败', 'err');
+                scPubBtn.disabled = false;
+                scPubBtn.textContent = '🚀 Sidecar 推送';
+                await loadAutonomy();
+              }
+            });
+          }
           actions.appendChild(scPubBtn);
         }
 
@@ -627,6 +643,154 @@
     } catch {}
   }
 
+  // ─── Q 版人物三视图上传与预览（苏晴 / 我的形象）────────────────────────────
+  async function loadChibiThumb(thumbBox, info, altLabel) {
+    if (!thumbBox) return;
+    if (!info || !info.configured) {
+      thumbBox.innerHTML = '未上传';
+      return;
+    }
+    const mount = (srcUrl, allowFallback) => {
+      thumbBox.innerHTML = '';
+      const im = document.createElement('img');
+      im.src = srcUrl;
+      im.alt = altLabel;
+      im.className = 'w-full h-full object-contain cursor-pointer';
+      im.onclick = () => {
+        $('imgPreviewTarget').src = im.src;
+        modalDownloadCtx = null;
+        $('imgPreviewModal').classList.remove('hidden');
+      };
+      if (allowFallback && info.proxy_url) {
+        let retried = false;
+        im.onerror = async () => {
+          if (retried) { thumbBox.textContent = '加载失败'; return; }
+          retried = true;
+          try {
+            const resp = await fetch(info.proxy_url, { headers: authHeaders() });
+            if (!resp.ok) throw new Error('proxy fail');
+            const blobUrl = URL.createObjectURL(await resp.blob());
+            if (thumbBox.dataset.blobUrl) {
+              try { URL.revokeObjectURL(thumbBox.dataset.blobUrl); } catch {}
+            }
+            thumbBox.dataset.blobUrl = blobUrl;
+            im.src = blobUrl;
+          } catch { thumbBox.textContent = '加载失败'; }
+        };
+      }
+      thumbBox.appendChild(im);
+    };
+
+    if (info.public_url && /^https?:\/\//i.test(info.public_url)) {
+      mount(info.public_url, true);
+    } else if (info.proxy_url) {
+      try {
+        const resp = await fetch(info.proxy_url, { headers: authHeaders() });
+        if (!resp.ok) throw new Error('load fail');
+        const blobUrl = URL.createObjectURL(await resp.blob());
+        if (thumbBox.dataset.blobUrl) {
+          try { URL.revokeObjectURL(thumbBox.dataset.blobUrl); } catch {}
+        }
+        thumbBox.dataset.blobUrl = blobUrl;
+        mount(blobUrl, false);
+      } catch {
+        thumbBox.textContent = '加载失败';
+      }
+    }
+  }
+
+  function renderChibiRefs(refs = {}) {
+    const slots = [
+      {
+        role: 'companion',
+        label: '苏晴三视图',
+        emptyMeta: '未配置（纯文本 Q 版绘制）',
+        pill: $('chibiCompanionPill'),
+        thumb: $('chibiThumbCompanion'),
+        meta: $('chibiMetaCompanion'),
+        delBtn: $('chibiDelCompanion'),
+      },
+      {
+        role: 'user',
+        label: '我的三视图',
+        emptyMeta: '未配置（双人同框时自动绑定）',
+        pill: $('chibiUserPill'),
+        thumb: $('chibiThumbUser'),
+        meta: $('chibiMetaUser'),
+        delBtn: $('chibiDelUser'),
+      },
+    ];
+    for (const s of slots) {
+      const info = refs[s.role] || { configured: false };
+      if (s.pill) {
+        s.pill.className = 'pill ' + (info.configured ? 'bg-emerald-50 text-emerald-700' : 'bg-gray-100 text-mute');
+        s.pill.textContent = info.configured ? `✓ ${s.label}已配置` : `${s.label} · 未配置`;
+      }
+      if (s.meta) {
+        s.meta.textContent = info.configured
+          ? (info.public_url ? '已同步至 R2 CDN · 人物生图自动锁定' : '已保存本地 · 人物生图自动锁定')
+          : s.emptyMeta;
+      }
+      if (s.delBtn) s.delBtn.classList.toggle('hidden', !info.configured);
+      loadChibiThumb(s.thumb, info, s.label);
+    }
+  }
+
+  function bindChibiSlot(role, inputId, delId, label) {
+    const inp = $(inputId);
+    const delBtn = $(delId);
+    inp?.addEventListener('change', () => {
+      const file = inp.files?.[0];
+      if (!file || !companionId) return;
+      if (file.size > 8 * 1024 * 1024) {
+        showMsg('三视图图片不能超过 8MB', 'err');
+        inp.value = '';
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = async () => {
+        try {
+          showMsg(`正在上传「${label}」并同步至 R2…`, 'info');
+          const r = await fetch(`/api/companions/${encodeURIComponent(companionId)}/social/chibi-refs/${role}`, {
+            method: 'POST',
+            headers: authHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ image: String(reader.result || '') }),
+          });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok || !j.ok) throw new Error(j.error || '上传失败');
+          renderChibiRefs(j.data?.chibi_refs || {});
+          showMsg(`✓ 「${label}」已保存，后续抖音人物配图将自动锁定该 Q 版形象！`, 'ok');
+        } catch (e) {
+          showMsg(e.message || '上传失败', 'err');
+        } finally {
+          inp.value = '';
+        }
+      };
+      reader.readAsDataURL(file);
+    });
+    delBtn?.addEventListener('click', async () => {
+      if (!companionId) return;
+      delBtn.disabled = true;
+      try {
+        const r = await fetch(`/api/companions/${encodeURIComponent(companionId)}/social/chibi-refs/${role}`, {
+          method: 'DELETE',
+          headers: authHeaders(),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || !j.ok) throw new Error(j.error || '清除失败');
+        renderChibiRefs(j.data?.chibi_refs || {});
+        showMsg(`已清除「${label}」`, 'ok');
+      } catch (e) {
+        showMsg(e.message || '清除失败', 'err');
+      } finally {
+        delBtn.disabled = false;
+      }
+    });
+  }
+
+  bindChibiSlot('companion', 'chibiInputCompanion', 'chibiDelCompanion', '苏晴 Q 版三视图');
+  bindChibiSlot('user', 'chibiInputUser', 'chibiDelUser', '我的形象 Q 版三视图');
+
   async function loadStudio() {
     if (!getToken()) { location.href = '/app/auth.html'; return; }
     companionId = await resolveCompanionId();
@@ -656,6 +820,7 @@
         lockEl.classList.add('hidden');
       }
       allDrafts = data.drafts || [];
+      renderChibiRefs(data.chibi_refs || {});
       await loadAutonomy();
       renderDrafts(allDrafts);
     } catch (e) {

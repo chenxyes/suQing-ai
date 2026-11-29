@@ -90,6 +90,11 @@ import {
   detectFfmpeg,
   getStudioMediaDir,
   getStudioMediaR2Key,
+  CHIBI_REF_ROLES,
+  getSocialChibiRefs,
+  saveSocialChibiRef,
+  deleteSocialChibiRef,
+  readSocialChibiRefBuffer,
   generateDouyinDraft,
   renderDouyinDraftAssets,
   suggestPublicReplies,
@@ -5063,9 +5068,63 @@ router.get('/companions/:id/social/drafts', requireAuth, (req, res) => {
     studio_allowed: gate.allowed,
     studio_lock_reason: gate.allowed ? null : (gate.message || gate.reason),
     ffmpeg: detectFfmpeg(),
+    chibi_refs: getSocialChibiRefs(id),
     drafts: listSocialDrafts(id, { platform: 'douyin', status, limit }),
     reply_logs: listSocialReplyLogs(id, 15),
   });
+});
+
+// GET /api/companions/:id/social/chibi-refs — 读取抖音工作台 Q 版人物三视图配置
+router.get('/companions/:id/social/chibi-refs', requireAuth, (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+  return ok(res, { chibi_refs: getSocialChibiRefs(id) });
+});
+
+// POST /api/companions/:id/social/chibi-refs/:role — 上传苏晴/本人 Q 版小人三视图（本地 + R2 双写）
+router.post('/companions/:id/social/chibi-refs/:role',
+  requireAuth,
+  express.json({ limit: '10mb' }),
+  async (req, res) => {
+    const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+    const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+    const role = String(req.params.role || '').trim().toLowerCase();
+    if (!CHIBI_REF_ROLES.includes(role)) return err(res, '仅支持 companion / user 角色三视图', 400);
+    const rawImage = typeof req.body?.image === 'string' ? req.body.image.trim() : '';
+    const match = rawImage.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
+    if (!match) return err(res, '请上传有效的图片（PNG / JPG / WebP）', 400);
+    const buf = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+    if (!buf.length || buf.length > 8 * 1024 * 1024) return err(res, '三视图图片需在 8MB 以内', 400);
+    try {
+      const saved = await saveSocialChibiRef(id, role, buf, match[1].toLowerCase());
+      return ok(res, { ref: saved, chibi_refs: getSocialChibiRefs(id) }, 201);
+    } catch (e) {
+      return err(res, e.message || '保存 Q 版三视图失败', e.code === 'BAD_INPUT' ? 400 : 500);
+    }
+  },
+);
+
+// DELETE /api/companions/:id/social/chibi-refs/:role — 清除 Q 版三视图
+router.delete('/companions/:id/social/chibi-refs/:role', requireAuth, (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+  const role = String(req.params.role || '').trim().toLowerCase();
+  if (!CHIBI_REF_ROLES.includes(role)) return err(res, '仅支持 companion / user 角色三视图', 400);
+  deleteSocialChibiRef(id, role);
+  return ok(res, { deleted: true, chibi_refs: getSocialChibiRefs(id) });
+});
+
+// GET /api/companions/:id/social/chibi-refs/:role/image — 鉴权代理读取 Q 版三视图（R2 未配置或 CDN 异常兜底）
+router.get('/companions/:id/social/chibi-refs/:role/image', requireAuth, async (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+  const role = String(req.params.role || '').trim().toLowerCase();
+  if (!CHIBI_REF_ROLES.includes(role)) return err(res, '角色无效', 400);
+  const loaded = await readSocialChibiRefBuffer(id, role);
+  if (!loaded?.buffer?.length) return err(res, '尚未配置该 Q 版三视图', 404);
+  res.setHeader('Cache-Control', 'private, max-age=300');
+  res.setHeader('Content-Type', loaded.mime || 'image/png');
+  return res.send(loaded.buffer);
 });
 
 // POST /api/companions/:id/social/drafts/generate
@@ -6025,6 +6084,7 @@ export function startApiServer() {
   app.post('/api/companions/:id/visual-identity/upload-reference', requireAuth, express.json({ limit: '10mb' }));
   app.post('/api/companions/:id/user-visual-reference', requireAuth, express.json({ limit: '10mb' }));
   app.post('/api/companions/:id/date-mode/cyber-photo', requireAuth, express.json({ limit: '10mb' }));
+  app.post('/api/companions/:id/social/chibi-refs/:role', requireAuth, express.json({ limit: '10mb' }));
   app.post('/api/companions/:id/playground-chat', requireAuth, express.json({ limit: '10mb' }));
   app.post('/api/wardrobe/catalog/poses', requireAuth, express.json({ limit: '10mb' }));
   app.post('/api/wardrobe/catalog/extract-preview', requireAuth, express.json({ limit: '10mb' }));

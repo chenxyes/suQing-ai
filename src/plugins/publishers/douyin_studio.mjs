@@ -10,11 +10,16 @@
  * Copyright (c) 2026 溪语 AI Contributors. MIT License.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { log } from '../../logger.mjs';
-import { mirrorBufferToR2Quietly, mimeFromFilename } from '../../storage.mjs';
+import {
+  mirrorBufferToR2Quietly,
+  readAssetBuffer,
+  deleteAsset,
+  mimeFromFilename,
+} from '../../storage.mjs';
 import {
   getDailySchedule,
   getActiveCurrentWorks,
@@ -28,6 +33,9 @@ import {
   markSocialReplyBackflow,
   saveMemory,
   shanghaiDateKey,
+  getAppSetting,
+  setAppSetting,
+  deleteAppSetting,
   getDb,
 } from '../../db.mjs';
 import { extractStructuredInfo, generateImage, recognizeImage } from '../../ai.mjs';
@@ -74,6 +82,193 @@ export function detectFfmpeg() {
 
 export function getStudioMediaDir(companionId, draftId) {
   return path.join(STUDIO_MEDIA_ROOT, `c_${Number(companionId)}`, `draft_${Number(draftId)}`);
+}
+
+// ─── Q 版人物三视图参考管理（公域抖音配图人物一律 Q 版化）──────────────────────
+
+export const CHIBI_REF_ROLES = ['companion', 'user'];
+
+function getChibiRefDir(companionId) {
+  return path.join(STUDIO_MEDIA_ROOT, `c_${Number(companionId)}`, 'chibi_refs');
+}
+
+function chibiSettingKey(companionId, role) {
+  return `social_chibi_ref:${Number(companionId)}:${role}`;
+}
+
+function readChibiRefRecord(companionId, role) {
+  if (!companionId || !CHIBI_REF_ROLES.includes(role)) return null;
+  try {
+    const raw = getAppSetting(chibiSettingKey(companionId, role));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function getSocialChibiRefs(companionId) {
+  const out = {};
+  for (const role of CHIBI_REF_ROLES) {
+    const rec = readChibiRefRecord(companionId, role);
+    const localExists = Boolean(rec?.localPath && existsSync(rec.localPath));
+    const configured = Boolean(localExists || rec?.publicUrl || rec?.r2Ref);
+    out[role] = {
+      role,
+      configured,
+      public_url: configured && rec?.publicUrl && /^https?:\/\//i.test(rec.publicUrl) ? rec.publicUrl : null,
+      proxy_url: configured ? `/api/companions/${Number(companionId)}/social/chibi-refs/${role}/image?t=${encodeURIComponent(rec?.updatedAt || '1')}` : null,
+      updated_at: configured ? (rec?.updatedAt || null) : null,
+    };
+  }
+  return out;
+}
+
+export async function saveSocialChibiRef(companionId, role, buffer, mime = 'image/png') {
+  if (!companionId || !CHIBI_REF_ROLES.includes(role)) {
+    throw Object.assign(new Error('无效的三视图角色类型（仅支持 companion / user）'), { code: 'BAD_INPUT' });
+  }
+  if (!Buffer.isBuffer(buffer) || buffer.length < 64 || buffer.length > 8 * 1024 * 1024) {
+    throw Object.assign(new Error('图片数据无效或超过 8MB 限制'), { code: 'BAD_INPUT' });
+  }
+  const dir = getChibiRefDir(companionId);
+  mkdirSync(dir, { recursive: true });
+  const prev = readChibiRefRecord(companionId, role);
+
+  // 清理同角色旧后缀文件
+  try {
+    for (const f of readdirSync(dir)) {
+      if (f.startsWith(`${role}.`)) {
+        try { unlinkSync(path.join(dir, f)); } catch {}
+      }
+    }
+  } catch {}
+
+  const ext = /jpe?g/i.test(mime) ? '.jpg' : /webp/i.test(mime) ? '.webp' : '.png';
+  const fileName = `${role}${ext}`;
+  const localPath = path.join(dir, fileName);
+  writeFileSync(localPath, buffer);
+
+  const r2Key = `social_studio/c_${Number(companionId)}/chibi_refs/${role}_${Date.now()}${ext}`;
+  const mirrored = await mirrorBufferToR2Quietly(r2Key, buffer, mime || mimeFromFilename(fileName));
+  if (prev?.r2Ref && prev.r2Ref !== mirrored?.storageRef) {
+    deleteAsset(prev.r2Ref).catch(() => {});
+  }
+
+  const updatedAt = new Date().toISOString();
+  const record = {
+    role,
+    fileName,
+    localPath,
+    mime: mime || mimeFromFilename(fileName),
+    publicUrl: mirrored?.publicUrl || null,
+    r2Ref: mirrored?.storageRef || null,
+    updatedAt,
+  };
+  setAppSetting(chibiSettingKey(companionId, role), JSON.stringify(record), { secret: 0 });
+  log('info', `[DouyinStudio] saved chibi ref companion=${companionId} role=${role} r2=${Boolean(mirrored?.storageRef)}`);
+  return getSocialChibiRefs(companionId)[role];
+}
+
+export function deleteSocialChibiRef(companionId, role) {
+  if (!companionId || !CHIBI_REF_ROLES.includes(role)) return false;
+  const prev = readChibiRefRecord(companionId, role);
+  if (prev?.localPath && existsSync(prev.localPath)) {
+    try { unlinkSync(prev.localPath); } catch {}
+  }
+  if (prev?.r2Ref) {
+    deleteAsset(prev.r2Ref).catch(() => {});
+  }
+  try { deleteAppSetting(chibiSettingKey(companionId, role)); } catch {}
+  return Boolean(prev);
+}
+
+export async function readSocialChibiRefBuffer(companionId, role) {
+  const rec = readChibiRefRecord(companionId, role);
+  if (!rec) return null;
+  if (rec.localPath && existsSync(rec.localPath)) {
+    try {
+      return { buffer: readFileSync(rec.localPath), mime: rec.mime || mimeFromFilename(rec.localPath) };
+    } catch {}
+  }
+  if (rec.r2Ref) {
+    try {
+      const asset = await readAssetBuffer(rec.r2Ref);
+      if (asset?.buffer?.length) {
+        return { buffer: asset.buffer, mime: asset.contentType || rec.mime || 'image/png' };
+      }
+    } catch {}
+  }
+  return null;
+}
+
+const USER_PARTNER_SUBJECT_RE = /\b(couple|two\s+(?:people|chibi|characters|figures|friends)|boy\s+and\s+girl|girl\s+and\s+boy|boyfriend|partner|male\s+companion|young\s+man|boy|guy|holding\s+hands|side\s+by\s+side|together|both\s+of\s+us)\b|两人|两个人|合影|合照|情侣|双人|同框|男生|和他|我和他|并肩/i;
+const COMPANION_SUBJECT_RE = /\b(girl|woman|female|lady|selfie|mirror\s+selfie|portrait|she|her|herself|protagonist|smiling|laughing|eating|drinking|walking|sitting|holding|posing|chibi)\b|苏晴|女孩|女生|少女|自拍|本人|主角/i;
+const OTHER_PERSON_SUBJECT_RE = /\b(person|people|human|figure|character|friend|crowd|passerby|pedestrian|waiter|chef|mom|mother|dad|father|family|stranger|hands?|face|silhouette)\b|人物|小人|人类|朋友|路人|妈妈|家人|店员|身影/i;
+
+/**
+ * 识别抖音画面提示词中是否包含人物（苏晴本人 / 苏晴+他 / 其他人物），
+ * 用于强制触发 Q 版小人绘制规范并精准挂载对应的三视图参考图。
+ */
+export function analyzeDouyinVisualSubjects(promptText = '', { title = '', caption = '' } = {}) {
+  const p = String(promptText || '');
+  const ctx = `${title || ''} ${caption || ''}`;
+  const mentionsUser = USER_PARTNER_SUBJECT_RE.test(p);
+  const mentionsCompanion = COMPANION_SUBJECT_RE.test(p);
+  const mentionsOther = OTHER_PERSON_SUBJECT_RE.test(p);
+  // 若画面里提到双人或明确提及他，同时绑定两位主角；若只提到“我/自拍/女生/人”则绑定苏晴
+  const includeUser = mentionsUser;
+  const includeCompanion = mentionsCompanion || mentionsUser || (mentionsOther && /(?:我|自拍|日常|笑)/.test(ctx));
+  const hasPerson = mentionsUser || mentionsCompanion || mentionsOther;
+  return {
+    hasPerson,
+    includeCompanion,
+    includeUser,
+    includeOtherPerson: mentionsOther,
+  };
+}
+
+/**
+ * 为抖音工作台生图提示词强制注入「凡含人物一律绘制为 Q 版小人」约束，
+ * 并在已配置对应三视图时绑定编号参考图指令（严禁画成三视图拼图）。
+ */
+export function buildDouyinVisualPromptWithChibiRule(rawPrompt, {
+  hasCompanionRef = false,
+  hasUserRef = false,
+  subjectInfo = null,
+} = {}) {
+  const basePrompt = String(rawPrompt || '').trim();
+  const info = subjectInfo || analyzeDouyinVisualSubjects(basePrompt);
+
+  if (!info.hasPerson) {
+    return {
+      prompt: `${basePrompt}. STYLE GUARDRAIL: Keep this frame free of realistic humans; if ANY human figure, person, or background character appears anywhere in the scene, render EVERY human figure strictly as an adorable 2.5-head-tall Q-version chibi illustration character (never realistic human faces or photorealistic bodies). No text, no watermark.`,
+      useChibiStyle: false,
+      subjectInfo: info,
+    };
+  }
+
+  const lines = [
+    'MANDATORY Q-VERSION CHIBI CHARACTER RULE: Render EVERY human character in this image (the female protagonist, her companion, and ANY other person/passerby/family member) strictly as an adorable 2.5-head-tall Japanese Q-version chibi illustration character with clean soft lineart, warm cozy pastel shading, expressive chibi eyes, and cute rounded chibi proportions. NEVER draw realistic human faces, photorealistic bodies, or tall realistic anime figures.',
+    'SINGLE COHESIVE ILLUSTRATION SCENE: Draw ONE unified vertical 9:16 everyday story illustration (strictly NO multi-view turnaround sheet, NO split panels, NO collage grid, NO text, NO watermark).',
+  ];
+
+  let nextIdx = 1;
+  if (hasCompanionRef && info.includeCompanion) {
+    lines.push(`CHARACTER 1 REFERENCE (Image ${nextIdx}): Official 3-view Q-version chibi turnaround sheet of the female protagonist. Strictly preserve her exact hairstyle, hair color, face design, and chibi proportions from Image ${nextIdx}, placed naturally in the scene (do NOT copy the 3-view sheet layout).`);
+    nextIdx++;
+  }
+  if (hasUserRef && info.includeUser) {
+    lines.push(`CHARACTER 2 REFERENCE (Image ${nextIdx}): Official 3-view Q-version chibi turnaround sheet of the male companion character. Strictly preserve his exact hairstyle, face design, and chibi proportions from Image ${nextIdx}, placed naturally alongside her in the same cohesive chibi style (never swap identities, do NOT copy the 3-view sheet layout).`);
+  }
+
+  lines.push(`SCENE DESCRIPTION: ${basePrompt}`);
+  return {
+    prompt: lines.join('\n'),
+    useChibiStyle: true,
+    subjectInfo: info,
+  };
 }
 
 /** 仅用于出站脱敏黑名单（绝不注入 Prompt） */
@@ -150,7 +345,7 @@ ${topicHint ? `用户给的灵感方向：${String(topicHint).slice(0, 120)}` : 
 
 要求：
 1. 像真实女生随手发的日常，轻松有网感，绝不用营销套话（禁止“家人们”“点赞收藏”“干货分享”）。
-2. visual_prompts 给 2 条英文手机实拍摄影提示词（natural smartphone candid photo, vertical 9:16, no text, no readable book cover）。
+2. visual_prompts 给 2 条英文画面提示词（vertical 9:16, no text, no readable book cover）。**人物形象铁律**：只要画面中出现你自己、你和对方、或任何其他人/路人/家人，所有人物一律必须写成可爱 Q 版小人手绘插画风格（cute 2.5-head Q-version chibi character illustration, warm soft pastel style, NO realistic human）；只有完全无人出镜的纯食物/纯风景静物画面才使用自然日常摄影风格。
 3. 严格输出 JSON（不要其他文字）：
 {
   "title": "抖音短标题(6-20字)",
@@ -269,9 +464,42 @@ export async function renderDouyinDraftAssets(companion, draft, { deps = {} } = 
 
   if (imgConfigured) {
     const genImg = deps.generateImage || ((p, opts) => generateImage(p, opts));
+    const companionChibiRef = deps.companionChibiRef !== undefined
+      ? deps.companionChibiRef
+      : await readSocialChibiRefBuffer(companion.id, 'companion');
+    const userChibiRef = deps.userChibiRef !== undefined
+      ? deps.userChibiRef
+      : await readSocialChibiRefBuffer(companion.id, 'user');
+
     for (let i = 0; i < prompts.length; i++) {
       try {
-        const res = await genImg(prompts[i], { size: '1024x1024' });
+        const subjectInfo = analyzeDouyinVisualSubjects(prompts[i], {
+          title: draft.title,
+          caption: draft.caption,
+        });
+        const useCompRef = Boolean(subjectInfo.hasPerson && subjectInfo.includeCompanion && companionChibiRef?.buffer?.length);
+        const useUserRef = Boolean(subjectInfo.hasPerson && subjectInfo.includeUser && userChibiRef?.buffer?.length);
+        const built = buildDouyinVisualPromptWithChibiRule(prompts[i], {
+          hasCompanionRef: useCompRef,
+          hasUserRef: useUserRef,
+          subjectInfo,
+        });
+        const refDataUrls = [];
+        if (useCompRef) {
+          refDataUrls.push(`data:${companionChibiRef.mime || 'image/png'};base64,${companionChibiRef.buffer.toString('base64')}`);
+        }
+        if (useUserRef) {
+          refDataUrls.push(`data:${userChibiRef.mime || 'image/png'};base64,${userChibiRef.buffer.toString('base64')}`);
+        }
+        const genOpts = {
+          size: '1024x1024',
+          ...(refDataUrls.length ? {
+            referenceImage: refDataUrls.length > 1 ? refDataUrls : refDataUrls[0],
+            inputFidelity: 'high',
+          } : {}),
+          ...(built.useChibiStyle ? { skipBeautify: true } : {}),
+        };
+        const res = await genImg(built.prompt, genOpts);
         const fileName = `img_${i + 1}.png`;
         const absPath = path.join(outDir, fileName);
         if (deps.writeImage) {
@@ -352,6 +580,9 @@ export async function renderDouyinDraftAssets(companion, draft, { deps = {} } = 
     media_public_urls_json: mediaPublicUrls,
     audio_path: audioFile,
     video_path: videoFile,
+    publish_mode: null,
+    publish_error: null,
+    external_item_id: null,
     status: (mediaFiles.length || audioFile || videoFile) ? 'ready' : draft.status,
   });
 
