@@ -7,6 +7,8 @@
 ## [Unreleased] - 2026-11-28
 
 ### Fixed
+- **修复自定义 Vision「测试连接」报错 `undefined/chat/completions`（`src/providers/vision.mjs`）**：
+  - `testVisionProvider('custom')` 改为走 `customVision()`（读取用户配置的 `VISION_BASE_URL` 并放宽超时至 25s 兼容思考模型），不再读取 `REGISTRY.custom.baseURL`（`undefined`）。
 - **左侧人物主舞台防显示平铺图 + 截图提取自动试穿 + 在途快递倒计时提示 + Admin 凭据 Docker 持久化（`public/app/dashboard.*`、`src/api.mjs`、`src/garment_extractor.mjs`、`src/admin.mjs`）**：
   - 左侧「✨ 今日穿搭大片」主舞台改为仅展示苏晴本人试穿照或基准定妆照，不再将无头商品平铺图顶上人物展台。
   - 「截图扒同款」勾选「同时穿上」入库时自动脱下旧穿搭并立即触发试穿拍摄；Vision 不可用时的兜底平铺 Prompt 升级为整套完整穿搭（上装+下装/裙装）。

@@ -262,9 +262,15 @@ export async function testVisionProvider(name) {
   const dataUrl = `data:image/png;base64,${pngBase64}`;
   const t0 = Date.now();
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15_000);
+  const timeout = setTimeout(() => controller.abort(), 25_000);
   try {
-    if (entry.kind === 'anthropic-native') {
+    if (name === 'custom') {
+      await customVision(Buffer.from(pngBase64, 'base64'), 'image/png', {
+        prompt: '请用一两个词描述这张测试图。',
+        signal: controller.signal,
+        timeoutMs: 25_000,
+      });
+    } else if (entry.kind === 'anthropic-native') {
       await anthropicVision({
         apiKey,
         model,
