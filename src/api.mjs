@@ -4069,6 +4069,7 @@ router.post('/wardrobe/catalog/extract-save', requireAuth, async (req, res) => {
           giftedBy: 'user',
           giftedNote: `截图扒同款 · ${presetRow.name}`,
           status: addStatus,
+          replaceAllWearing: addStatus === 'wearing' && savedWardrobeItems.length === 0,
         });
         savedWardrobeItems.push(wItem);
       }

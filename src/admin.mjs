@@ -17,16 +17,22 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { log } from './logger.mjs';
 
-const CRED_FILE = path.resolve(
+const LEGACY_CRED_FILE = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '..',
   '.admin-credentials',
 );
-const SECRET_FILE = path.resolve(
+const LEGACY_SECRET_FILE = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '..',
   '.admin-secret',
 );
+const CRED_FILE = process.env.XIYU_DATA_DIR
+  ? path.resolve(process.env.XIYU_DATA_DIR, '.admin-credentials')
+  : LEGACY_CRED_FILE;
+const SECRET_FILE = process.env.XIYU_DATA_DIR
+  ? path.resolve(process.env.XIYU_DATA_DIR, '.admin-secret')
+  : LEGACY_SECRET_FILE;
 const TOKEN_TTL_MS = 30 * 60 * 1000;
 const PASSWORD_LEN = 20;
 const PASSWORD_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'; // 去掉易混淆字符
@@ -34,9 +40,14 @@ const PASSWORD_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz2345678
 let SECRET = null;
 function getSecret() {
   if (SECRET) return SECRET;
-  if (existsSync(SECRET_FILE)) {
-    SECRET = readFileSync(SECRET_FILE, 'utf-8').trim();
-    if (SECRET.length >= 32) return SECRET;
+  for (const candidate of [SECRET_FILE, LEGACY_SECRET_FILE]) {
+    if (existsSync(candidate)) {
+      const val = readFileSync(candidate, 'utf-8').trim();
+      if (val.length >= 32) {
+        SECRET = val;
+        return SECRET;
+      }
+    }
   }
   SECRET = crypto.randomBytes(48).toString('hex');
   try {
@@ -75,8 +86,11 @@ function verifyPassword(password, saltHex, hashHex) {
  * 没有凭据文件时自动生成并打印一次明文密码到日志；旧明文凭据自动升级为 scrypt 哈希（密码不变）。
  */
 export function loadAdminCredentials() {
-  if (existsSync(CRED_FILE)) {
-    const raw = readFileSync(CRED_FILE, 'utf-8').trim();
+  const existingCredFile = existsSync(CRED_FILE)
+    ? CRED_FILE
+    : (existsSync(LEGACY_CRED_FILE) ? LEGACY_CRED_FILE : null);
+  if (existingCredFile) {
+    const raw = readFileSync(existingCredFile, 'utf-8').trim();
     const parts = raw.split(':');
     // 新格式：username:scrypt:salt:hash
     if (parts.length === 4 && parts[1] === 'scrypt') {
