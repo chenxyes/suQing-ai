@@ -288,6 +288,35 @@ try {
   });
   assert.ok(fullPrompt.prompt.includes('FULL OUTFIT TRANSFER RULE'), '整套穿搭应使用整套迁移规则而非单部位替换');
 
+  // ── 10. 微信先文后图送礼（“给你买了一套新衣服，等拿到了看看合不合身”）在途入库回归 ──
+  const mergedGiftText = '给你买了一套新衣服，等拿到了看看合不合身 \n[他发了一张图片，内容：浅蓝白拼色棒球服和百褶裙]';
+  assert.equal(
+    wardrobe.detectGiftOrTryonIntent(mergedGiftText, { hasInboundImage: true }).kind,
+    'order_delivery',
+    '先文后图合并后的「等拿到了看看合不合身」必须命中 order_delivery 在途快递分支',
+  );
+  const inTransitRes = await wardrobe.handleInboundWardrobeTurn({
+    companion: database.getCompanionById(1),
+    userText: mergedGiftText,
+    inboundImages: [{ buffer: Buffer.alloc(256, 5), mime: 'image/jpeg' }],
+    visualRoot: join(tmpDir, 'visuals'),
+    recognize: async () => JSON.stringify({
+      is_fashion_item: true,
+      slot: 'outerwear',
+      category: '外套',
+      name: '浅蓝白拼色棒球服套装',
+      color: '浅蓝白',
+      material: '棉质',
+      style_tags: ['学院', '软妹'],
+      visual_prompt: 'light blue and white varsity jacket with pink-grey pleated skirt',
+      reaction_detail: '蓝白拼色棒球服配百褶裙超有反差萌',
+    }),
+  });
+  assert.equal(inTransitRes?.intent, 'order_delivery');
+  assert.equal(inTransitRes?.item?.status, 'in_transit', '下单等收货必须落库为在途快递 status=in_transit');
+  assert.ok(inTransitRes?.item?.eta_at, '在途快递必须带有预计送达时间 eta_at');
+  assert.equal(inTransitRes?.shouldSendTryonPhoto, false, '在途快递送达前不应立即触发试穿发图');
+
   console.log('wardrobe_tryon_check: all wardrobe, try-on, delivery, face-lock, layering and Phase 4-A pose/preset assertions passed');
 } finally {
   server?.close();

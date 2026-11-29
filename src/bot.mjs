@@ -408,10 +408,28 @@ export function enqueueOrRunTurn(turn) {
   log('debug', `[Bot] coalesce: user=${fromUser} 缓冲第 ${b.parts.length} 条，${delay}ms 后冲刷`);
 }
 
+// 正在预处理（下载/识别图片或语音）的入站计数：存在未完成预处理时延迟冲刷该会话的 burst，
+// 防止“先发文字、3秒后发图，图识别耗时8秒期间文字提前被冲刷拆成两轮”的竞态。
+const inflightPreprocess = new Map();
+function beginPreprocess(fromUser) {
+  if (!fromUser) return;
+  inflightPreprocess.set(fromUser, (inflightPreprocess.get(fromUser) || 0) + 1);
+}
+function endPreprocess(fromUser) {
+  if (!fromUser) return;
+  const next = (inflightPreprocess.get(fromUser) || 0) - 1;
+  if (next <= 0) inflightPreprocess.delete(fromUser);
+  else inflightPreprocess.set(fromUser, next);
+}
+
 // 安静窗口到点：把缓冲里的多条合并成一段（换行分隔），整体回一次。
 function flushBurst(fromUser) {
   const b = pendingBursts.get(fromUser);
   if (!b) return;
+  if ((inflightPreprocess.get(fromUser) || 0) > 0 && (Date.now() - b.firstAt) < (COALESCE_MAX_WAIT_MS + 15_000)) {
+    b.timer = setTimeout(() => flushBurst(fromUser), 2_000);
+    return;
+  }
   if (inflightUsers.has(fromUser)) {  // 上一轮还在回复 → 等下一个窗口再冲刷
     b.timer = setTimeout(() => flushBurst(fromUser), COALESCE_WINDOW_MS);
     return;
@@ -568,6 +586,7 @@ export async function handleMessage(rawMsg, botContext = {}) {
       userText = msg.text;
 
     } else if (msg.msgType === 'image') {
+      beginPreprocess(msg.fromUser);
       try {
         const downloaded = await downloadInboundImage(msg.imageItem);
         if (downloaded?.buffer?.length) {
@@ -581,9 +600,12 @@ export async function handleMessage(rawMsg, botContext = {}) {
       } catch (imgErr) {
         log('warn', `[Bot] 入站图片下载/解密失败: ${imgErr.message}`);
         userText = '[他发了一张图片，但下载失败]';
+      } finally {
+        endPreprocess(msg.fromUser);
       }
 
     } else if (msg.msgType === 'voice') {
+      beginPreprocess(msg.fromUser);
       // v1.10.17：默认走 download + AES 解密 + silk decode + qwen-audio 情绪识别，
       // 任一步失败自动 fallback 到 iLink 服务端给的 voiceItem.text（纯转写，无情绪）。
       const fallbackTranscript = (msg.voiceItem?.text || '').trim();
@@ -597,6 +619,8 @@ export async function handleMessage(rawMsg, botContext = {}) {
         log('info', `[Bot] 入站语音 qwen-audio ok tone="${voiceMeta.tone}" emotion="${voiceMeta.emotion}" energy="${voiceMeta.energy}" transcript="${voiceMeta.transcript.slice(0, 40)}" ${Date.now() - t0}ms`);
       } catch (e) {
         log('warn', `[Bot] 入站语音情绪识别失败，降级 voiceItem.text: ${e.message}`);
+      } finally {
+        endPreprocess(msg.fromUser);
       }
 
       if (voiceMeta && voiceMeta.transcript) {
@@ -689,6 +713,7 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     }
     const hasDedicatedPhotoFlow = Boolean(
       wardrobeOutcome?.shouldSendTryonPhoto
+      || wardrobeOutcome?.intent === 'order_delivery'
       || dateOutcome?.triggerCyberPhoto
       || dateOutcome?.triggerDatePhoto,
     );
@@ -1112,8 +1137,16 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
         if (_pend.timer) clearTimeout(_pend.timer);
         pendingBursts.delete(fromUser);
         const _merged = [userText, ..._pend.parts].join('\n');
-        log('info', `[Bot] 发送前二次合并：生成期间又收到 ${_pend.parts.length} 条 → 合并重回 companion=${companion.id} depth=${_mergeDepth + 1}`);
-        return await processUserTurn({ ..._pend.turn, userText: _merged, _mergeDepth: _mergeDepth + 1 });
+        const _mergedParts = [...(Array.isArray(userParts) && userParts.length ? userParts : [userText]), ..._pend.parts];
+        const _mergedImages = [...(Array.isArray(inboundImages) ? inboundImages : []), ...(_pend.inboundImages || [])].slice(-4);
+        log('info', `[Bot] 发送前二次合并：生成期间又收到 ${_pend.parts.length} 条（附带图片 ${_mergedImages.length} 张） → 合并重回 companion=${companion.id} depth=${_mergeDepth + 1}`);
+        return await processUserTurn({
+          ..._pend.turn,
+          userText: _merged,
+          userParts: _mergedParts,
+          inboundImages: _mergedImages,
+          _mergeDepth: _mergeDepth + 1,
+        });
       }
     }
 

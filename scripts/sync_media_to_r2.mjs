@@ -167,11 +167,11 @@ async function main() {
     }
 
     // 3c. 约会打卡照 / 赛博合影
-    const sessions = db.prepare('SELECT photo_paths_json FROM companion_date_sessions WHERE companion_id = ?').all(id);
+    const sessions = db.prepare('SELECT photo_paths FROM companion_date_sessions WHERE companion_id = ?').all(id);
     const urlMap = getDatePhotoPublicUrlMap(id);
     for (const s of sessions) {
       let arr = [];
-      try { arr = JSON.parse(s.photo_paths_json || '[]'); } catch {}
+      try { arr = JSON.parse(s.photo_paths || '[]'); } catch {}
       for (const fn of arr) {
         const base = path.basename(String(fn || ''));
         if (!base || urlMap[base]) continue;
