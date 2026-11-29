@@ -7,6 +7,11 @@
 ## [Unreleased] - 2026-11-28
 
 ### Fixed
+- **左侧人物主舞台防显示平铺图 + 截图提取自动试穿 + 在途快递倒计时提示 + Admin 凭据 Docker 持久化（`public/app/dashboard.*`、`src/api.mjs`、`src/garment_extractor.mjs`、`src/admin.mjs`）**：
+  - 左侧「✨ 今日穿搭大片」主舞台改为仅展示苏晴本人试穿照或基准定妆照，不再将无头商品平铺图顶上人物展台。
+  - 「截图扒同款」勾选「同时穿上」入库时自动脱下旧穿搭并立即触发试穿拍摄；Vision 不可用时的兜底平铺 Prompt 升级为整套完整穿搭（上装+下装/裙装）。
+  - 玻璃展示柜「📦 在途」卡片新增预计送达时间倒计时与「📦 提前拆箱穿」操作按钮。
+  - 修复 Docker 内 `.admin-credentials` / `.admin-secret` 写入只读 `/app` 报 `EACCES` 的问题，改为优先持久化至 `XIYU_DATA_DIR`。
 - **微信入站加密图片解密 + 柔性语义/LLM 穿搭意图识别 + 微信发图防裁剪全身保留（`src/media.mjs`、`src/bot.mjs`、`src/photo_sender.mjs`、`src/wardrobe_stylist.mjs`、`src/wardrobe.mjs`、`scripts/phase4_assets_check.mjs`）**：
   - 新增 `downloadInboundImage()` 对称实现微信 iLink 入站加密 CDN（`media.full_url` / `encrypt_query_param`）下载与 AES-128-ECB 解密及 MIME 识别，修复微信发图送礼（如“给你买了一套衣服，等拿到了看看合不合身”）收不到图片流导致未入衣橱的问题，并同步入柜商品图至 R2 CDN。
   - 将今日穿搭与主理人自主搭配识别升级为「双线索柔性语义匹配 + 轻量 LLM 意图兜底」（`classifyWardrobeTalkIntentSmart`），自然覆盖“那现在小晴可以给我看看今天的穿搭吗”“你今天穿了什么啊，给我看看呗”等任意口语与创意表达。

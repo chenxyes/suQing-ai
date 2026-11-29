@@ -2360,6 +2360,21 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         ? '展灯加载中…'
         : '点下方「📸 试穿」生成买家秀';
 
+      const isTransit = it.status === 'in_transit';
+      let transitHint = '';
+      if (isTransit) {
+        if (it.eta_at) {
+          const etaMs = Date.parse(it.eta_at.includes('T') ? it.eta_at : it.eta_at.replace(' ', 'T') + 'Z');
+          if (!Number.isNaN(etaMs)) {
+            const diffMin = Math.round((etaMs - Date.now()) / 60000);
+            if (diffMin <= 0) transitHint = '📦 快递已到 · 等待自动拆箱';
+            else if (diffMin < 60) transitHint = '📦 预计 ' + diffMin + ' 分钟后送达';
+            else transitHint = '📦 预计 ' + (diffMin / 60).toFixed(1).replace(/\.0$/, '') + ' 小时后送达';
+          }
+        }
+        if (!transitHint) transitHint = '📦 快递在途 · 签收后自动拆箱返图';
+      }
+
       cell.innerHTML =
         '<div class="wardrobe-stage">' +
           '<span class="wardrobe-status-pill ' + statusCls + '">' + escHtml(STATUS_TEXT[it.status] || it.status) + '</span>' +
@@ -2377,6 +2392,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         '</div>' +
         '<div class="wardrobe-plaque">' +
           '<div class="wardrobe-plaque-title" title="' + escHtml(it.name) + '">' + escHtml(it.name) + '</div>' +
+          (transitHint ? '<div class="text-[10px] font-medium text-amber-600 dark:text-amber-300 truncate" title="' + escHtml(transitHint) + '">' + escHtml(transitHint) + '</div>' : '') +
           '<div class="wardrobe-plaque-meta flex items-center justify-between gap-1">' +
             '<select data-act="slot" title="调整部位（不同部位可自由叠穿）" class="bg-transparent text-[10.5px] text-mute hover:text-sakura-deep focus:outline-none cursor-pointer max-w-[92px]">' +
               Object.entries(SLOT_TEXT).map(([k, lbl]) =>
@@ -2387,7 +2403,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
           '</div>' +
           '<div class="wardrobe-plaque-actions">' +
             (it.status !== 'wearing'
-              ? '<button type="button" data-act="wear" class="wardrobe-mini-btn is-primary">👗 穿上</button>'
+              ? '<button type="button" data-act="wear" class="wardrobe-mini-btn is-primary">' + (isTransit ? '📦 提前拆箱穿' : '👗 穿上') + '</button>'
               : '<button type="button" data-act="unwear" class="wardrobe-mini-btn is-primary" title="脱下此部位（不影响其他叠穿部位）">↩ 脱下</button>') +
             '<button type="button" data-act="tryon" class="wardrobe-mini-btn is-ghost" title="结合当前其他在穿部位进行局部换装/叠穿">' + (hasTryon ? '📸 重拍' : '📸 试穿') + '</button>' +
             '<button type="button" data-act="del" class="wardrobe-del-btn" title="移出展示柜">🗑</button>' +
@@ -2703,16 +2719,42 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       if (!r.ok || !d.ok) throw new Error(d.error || d.message || ('HTTP ' + r.status));
       const cnt = (d.data?.presets || []).length;
       const warnList = Array.isArray(d.data?.flatlay_warnings) ? d.data.flatlay_warnings : [];
+      const addedWardrobeItems = Array.isArray(d.data?.wardrobeItems) ? d.data.wardrobeItems : [];
       pendingExtractDataUrl = '';
       detectedExtractItems = [];
       extractPreviewWrap?.classList.add('hidden');
       extractBoxEl?.classList.add('hidden');
       await window.__loadPoseOutfitCatalog(true);
       renderPresetDrawer();
-      msgEl.textContent = warnList.length
-        ? '⚠️ 已入库 ' + cnt + ' 件，但透明平铺图提取失败已回落原图（' + warnList.join('；') + '）'
-        : '✓ 已成功提取并入库 ' + cnt + ' 件' + (mode === 'flatlay' ? '透明背景平铺单品' : '单品') + '到精选服装库' + (alsoWear ? '，并同步为苏晴换上！' : '！');
-      if (alsoWear) await loadWardrobe();
+      if (alsoWear) {
+        activeShelf = 'all';
+        await loadWardrobe();
+        if (addedWardrobeItems.length) {
+          extractSaveBtn.textContent = '拍试穿大片中…';
+          msgEl.textContent = '✓ 已提取入库并自动脱下旧穿搭换上新衣，正在为苏晴自动拍试穿大片（约 30-90 秒）…';
+          try {
+            const tryResp = await fetch('/api/companions/' + companionId + '/wardrobe/outfit-tryon', {
+              method: 'POST',
+              headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                item_ids: addedWardrobeItems.map(x => x.id),
+                pose_id: selectedSoloPoseId || undefined,
+              }),
+            });
+            const tryOut = await tryResp.json().catch(() => ({}));
+            if (!tryResp.ok || !tryOut.ok) throw new Error(tryOut.error || tryOut.message || ('HTTP ' + tryResp.status));
+            cellViewMode.set(addedWardrobeItems[0].id, 'tryon');
+            msgEl.textContent = '✓ 提取入库并完成试穿大片，已同步到左侧人物舞台！';
+            await loadWardrobe();
+          } catch (tryErr) {
+            msgEl.textContent = '✓ 已提取入库并换上新衣，但自动拍试穿照失败：' + tryErr.message + '（可在展柜点「📸 试穿」重试）';
+          }
+        }
+      } else {
+        msgEl.textContent = warnList.length
+          ? '⚠️ 已入库 ' + cnt + ' 件，但透明平铺图提取失败已回落原图（' + warnList.join('；') + '）'
+          : '✓ 已成功提取并入库 ' + cnt + ' 件' + (mode === 'flatlay' ? '透明背景平铺单品' : '单品') + '到精选服装库！';
+      }
     } catch (e) {
       if (extractStatusMsg) extractStatusMsg.textContent = '提取入库失败：' + e.message;
     } finally {
@@ -3307,9 +3349,9 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       const dJson = await dRes.json().catch(() => ({}));
       const items = (wJson.ok && wJson.data && wJson.data.items) || [];
       const wearing = items.filter(it => it.status === 'wearing');
-      const heroItem = wearing.find(it => it.tryon_image_path)
-        || wearing.find(it => it.source_image_path)
-        || items.find(it => it.tryon_image_path)
+      // 左侧人物主舞台永远只展示苏晴本人（今日试穿照 → 最近试穿照 → 基准定妆照），绝不把无头商品平铺图顶上人物展台
+      const heroItem = wearing.find(it => it.tryon_public_url || it.tryon_image_path)
+        || items.find(it => it.tryon_public_url || it.tryon_image_path)
         || null;
       const activeDate = (dJson.ok && dJson.data && dJson.data.activeSession) || null;
 
@@ -3320,11 +3362,6 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
           directCdnUrl = heroItem.tryon_public_url;
         }
         imgUrl = '/api/companions/' + companionId + '/wardrobe/' + heroItem.id + '/image?kind=tryon&t=' + Date.now();
-      } else if (heroItem && (heroItem.source_public_url || heroItem.source_image_path)) {
-        if (heroItem.source_public_url && /^https?:\/\//i.test(heroItem.source_public_url)) {
-          directCdnUrl = heroItem.source_public_url;
-        }
-        imgUrl = '/api/companions/' + companionId + '/wardrobe/' + heroItem.id + '/image?kind=source&t=' + Date.now();
       } else {
         imgUrl = '/api/companions/' + companionId + '/visual-identity/reference-image?t=' + Date.now();
       }

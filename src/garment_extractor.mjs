@@ -260,6 +260,16 @@ export async function removeWhiteBackgroundToTransparentPng(inputBuffer) {
 export function buildFlatlayExtractionPrompt(itemSpec = {}) {
   const nameOrDesc = String(itemSpec.visualPrompt || itemSpec.visual_prompt || itemSpec.name || 'the garment').trim();
   const slot = String(itemSpec.slot || 'top');
+  const isWholeOutfit = Boolean(itemSpec.visionFallback) || /complete.*outfit|整套|套装/i.test(nameOrDesc);
+  if (isWholeOutfit) {
+    return [
+      `GHOST-MANNEQUIN / E-COMMERCE FLAT-LAY EXTRACTION: Extract the COMPLETE coordinated outfit (${nameOrDesc}) worn by the person in Image 1 — including the outerwear/shirt, inner top, AND bottom/skirt/dress arranged neatly together as a cohesive flat-lay set.`,
+      'STRICT REMOVAL RULES: Completely remove ALL human anatomy (no head, no face, no neck, no hair, no hands, no arms, no legs, no skin), remove all watermarks/text/logos from social media, and remove the entire original background.',
+      'PRODUCT PRESENTATION: Render ONLY the isolated complete outfit neatly laid flat or on an invisible ghost mannequin from top to bottom, centered with generous clean margin on a pure transparent or solid pure-white studio background (#FFFFFF).',
+      'DETAIL FIDELITY: Preserve 100% of the exact colors, fabric textures, collars, buttons, ribbons/bows, pleats, patterns, and proportions from Image 1; cleanly reconstruct any small area previously occluded by hair or arms.',
+      'Clean high-resolution commercial catalog product photography, soft even shadowless studio lighting, no text, no watermark, no collage.',
+    ].join('\n');
+  }
   const itemType = slot === 'shoes'
     ? 'pair of shoes/footwear'
     : slot === 'bag'
