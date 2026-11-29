@@ -353,7 +353,79 @@ try {
   assert.ok(database.deleteCustomPose(customPose.id));
   assert.ok(database.deleteCustomOutfitPreset(customPreset.id));
 
-  console.log('✅ phase4_assets_check passed (R2 SigV4, custom catalog, garment extractor, pose-ref bindings all green)');
+  // ── 6. 全站静态媒体 R2 双写 + CDN 直链回归（抖音工作台 / 表情包 / 约会照与形象照）─
+  // 6a. 抖音工作台草稿配图 + 配音镜像至 R2 并回填 media_public_urls
+  process.env.SOCIAL_STUDIO_DIR = join(tmpDir, 'social_studio');
+  const douyinStudio = await import('../src/plugins/publishers/douyin_studio.mjs');
+  db.prepare('UPDATE companions SET safe_mode = 0, age = 20 WHERE id = 99').run();
+  const compPublic = database.getCompanionById(99);
+  const draft = database.createSocialDraft(99, {
+    platform: 'douyin',
+    format: 'image_post',
+    title: 'R2 测试草稿',
+    caption: '今日一碗面',
+    voice_script: '今天吃了一碗面',
+    visual_prompts: ['candid bowl of noodles on table'],
+  });
+  const rendered = await douyinStudio.renderDouyinDraftAssets(compPublic, draft, {
+    deps: {
+      generateImage: async () => tinyPngDataUrl,
+      synthesizeTts: async () => Buffer.from('fake-mp3-audio-bytes'),
+      detectFfmpeg: () => ({ available: false, version: null }),
+    },
+  });
+  assert.equal(rendered.draft.media_paths.length, 1);
+  assert.equal(
+    rendered.draft.media_public_urls['img_1.png'],
+    `https://assets.example.com/social_studio/c_99/draft_${draft.id}/img_1.png`,
+    '抖音工作台配图必须镜像至 R2 并返回 CDN 直链',
+  );
+  assert.equal(
+    rendered.draft.media_public_urls['voiceover.mp3'],
+    `https://assets.example.com/social_studio/c_99/draft_${draft.id}/voiceover.mp3`,
+    '抖音工作台配音必须镜像至 R2 并返回 CDN 直链',
+  );
+
+  // 6b. 表情包工坊双写至 R2 + CDN 直链展示 + 删除联动清理 R2
+  process.env.STICKERS_DIR = join(tmpDir, 'stickers');
+  const stickerStudio = await import('../src/sticker_studio.mjs');
+  const stkPngDataUrl = 'data:image/png;base64,' + Buffer.alloc(160, 7).toString('base64');
+  const uploadedStk = await stickerStudio.importStickerFromBase64({
+    imageBase64: stkPngDataUrl,
+    filename: 'r2_happy.png',
+    emotion: 'happy',
+    tags: ['r2test'],
+    description: 'R2 表情测试',
+  });
+  assert.ok(uploadedStk.public_url.startsWith('https://assets.example.com/stickers/'), '上传表情包必须同步至 R2 并返回 CDN 直链');
+  assert.equal(uploadedStk.url, uploadedStk.public_url);
+  assert.ok(store.has(`/suqing-assets/stickers/${uploadedStk.file}`), 'mock R2 桶内应存在该表情包对象');
+  const stkState = stickerStudio.getStickerStudioState();
+  const listedStk = stkState.stickers.find(s => s.id === uploadedStk.id);
+  assert.equal(listedStk?.url, uploadedStk.public_url);
+  assert.equal(stickerStudio.deleteSticker(uploadedStk.id), true);
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(store.has(`/suqing-assets/stickers/${uploadedStk.file}`), false, '删除表情包时应同步清理 R2 对象');
+
+  // 6c. 约会剧场本人形象照与约会照 R2 直链透出
+  const userPortBuf = Buffer.alloc(128, 9);
+  const savedPort = dateMode.saveUserPortraitReference(99, userPortBuf, 'image/jpeg');
+  assert.ok(savedPort?.fullPath);
+  const mirroredPort = await dateMode.mirrorUserPortraitToR2(99, userPortBuf, 'image/jpeg');
+  assert.ok(mirroredPort?.publicUrl?.startsWith('https://assets.example.com/companions/99/user_reference/'));
+  const activeDate = dateMode.startDateSession(99, { activityType: 'dining', title: '一起吃面', scene: '面馆' });
+  database.appendDateSessionPhoto(99, activeDate.id, 'couple_r2_demo.png');
+  dateMode.saveDatePhotoPublicUrl(99, 'couple_r2_demo.png', 'https://assets.example.com/companions/99/dates/couple_r2_demo.png');
+  const dateOverview = dateMode.getDateModeOverview(99);
+  assert.equal(dateOverview.userPortraitPublicUrl, mirroredPort.publicUrl);
+  assert.equal(
+    dateOverview.activeSession?.photo_public_urls?.['couple_r2_demo.png'],
+    'https://assets.example.com/companions/99/dates/couple_r2_demo.png',
+  );
+  assert.equal(dateMode.clearUserPortraitReference(99), true);
+  assert.equal(dateMode.getUserPortraitPublicUrl(99), null);
+
+  console.log('✅ phase4_assets_check passed (R2 SigV4, custom catalog, garment extractor, pose-ref bindings, and full-site R2 media dual-write all green)');
 } finally {
   s3Server?.close();
   db?.close();

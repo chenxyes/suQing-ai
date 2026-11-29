@@ -10,10 +10,11 @@
  * Copyright (c) 2026 溪语 AI Contributors. MIT License.
  */
 
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { log } from '../../logger.mjs';
+import { mirrorBufferToR2Quietly, mimeFromFilename } from '../../storage.mjs';
 import {
   getDailySchedule,
   getActiveCurrentWorks,
@@ -42,7 +43,19 @@ import {
 } from '../../public_persona.mjs';
 
 const STUDIO_MEDIA_ROOT = process.env.SOCIAL_STUDIO_DIR
-  || path.resolve(process.cwd(), 'data', 'social_studio');
+  || path.join(process.env.XIYU_DATA_DIR || path.resolve(process.cwd(), 'data'), 'social_studio');
+
+export function getStudioMediaR2Key(companionId, draftId, fileName) {
+  const safe = path.basename(String(fileName || ''));
+  return `social_studio/c_${Number(companionId)}/draft_${Number(draftId)}/${safe}`;
+}
+
+function contentTypeForStudioFile(fileName) {
+  const lower = String(fileName || '').toLowerCase();
+  if (lower.endsWith('.mp3')) return 'audio/mpeg';
+  if (lower.endsWith('.mp4')) return 'video/mp4';
+  return mimeFromFilename(lower);
+}
 
 let _ffmpegCached = null;
 export function detectFfmpeg() {
@@ -228,9 +241,25 @@ export async function renderDouyinDraftAssets(companion, draft, { deps = {} } = 
   mkdirSync(outDir, { recursive: true });
 
   const mediaFiles = [];
+  const mediaPublicUrls = {};
   const notices = [];
   let audioFile = null;
   let videoFile = null;
+
+  const mirrorAsset = async (fileName, bufOrPath) => {
+    try {
+      const buf = Buffer.isBuffer(bufOrPath)
+        ? bufOrPath
+        : (existsSync(bufOrPath) ? readFileSync(bufOrPath) : null);
+      if (!buf || !buf.length) return;
+      const r2 = await mirrorBufferToR2Quietly(
+        getStudioMediaR2Key(companion.id, draft.id, fileName),
+        buf,
+        contentTypeForStudioFile(fileName),
+      );
+      if (r2?.publicUrl) mediaPublicUrls[fileName] = r2.publicUrl;
+    } catch { /* fail-open */ }
+  };
 
   // 1. 生成配图（最多 2 张，控制单次成本）
   const imgConfigured = deps.generateImage ? true : getActiveImageProvider().configured;
@@ -251,6 +280,7 @@ export async function renderDouyinDraftAssets(companion, draft, { deps = {} } = 
           await saveGeneratedImageToDisk(res, absPath);
         }
         mediaFiles.push(fileName);
+        await mirrorAsset(fileName, absPath);
       } catch (e) {
         log('warn', `[DouyinStudio] 配图 ${i + 1} 生成失败 draft=${draft.id}: ${e.message}`);
         notices.push(`配图 ${i + 1} 生成失败：${e.message}`);
@@ -271,6 +301,7 @@ export async function renderDouyinDraftAssets(companion, draft, { deps = {} } = 
         const fileName = 'voiceover.mp3';
         writeFileSync(path.join(outDir, fileName), audioBuf);
         audioFile = fileName;
+        await mirrorAsset(fileName, audioBuf);
       }
     } catch (e) {
       log('warn', `[DouyinStudio] TTS 配音失败 draft=${draft.id}: ${e.message}`);
@@ -308,6 +339,7 @@ export async function renderDouyinDraftAssets(companion, draft, { deps = {} } = 
       const run = spawnSync('ffmpeg', ffArgs, { encoding: 'utf8', timeout: 60_000 });
       if (run.status === 0 && existsSync(videoAbs)) {
         videoFile = videoName;
+        await mirrorAsset(videoName, videoAbs);
       } else {
         log('warn', `[DouyinStudio] ffmpeg 合成失败 draft=${draft.id}: ${String(run.stderr || '').slice(0, 200)}`);
         notices.push('ffmpeg 视频合成失败，已保留图文与 MP3 配音文件供手动导出。');
@@ -317,6 +349,7 @@ export async function renderDouyinDraftAssets(companion, draft, { deps = {} } = 
 
   const updated = updateSocialDraft(draft.id, {
     media_paths_json: mediaFiles,
+    media_public_urls_json: mediaPublicUrls,
     audio_path: audioFile,
     video_path: videoFile,
     status: (mediaFiles.length || audioFile || videoFile) ? 'ready' : draft.status,

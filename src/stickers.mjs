@@ -7,28 +7,70 @@
  * Copyright (c) 2026 溪语 AI Contributors. MIT License.
  */
 
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, copyFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { log } from './logger.mjs';
 
-const STICKERS_DIR = path.resolve(
+const LEGACY_STICKERS_DIR = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '..',
   'assets',
   'stickers',
 );
-const MANIFEST_PATH = path.join(STICKERS_DIR, 'manifest.json');
+
+/**
+ * 解析可写表情包目录：
+ *  1. 显式 STICKERS_DIR 环境变量优先；
+ *  2. 容器环境设置了 XIYU_DATA_DIR 时落盘到 ${XIYU_DATA_DIR}/stickers（持久化卷，避免 /app 只读 EACCES 与重建丢失）；
+ *  3. 本地开发默认沿用 assets/stickers。
+ */
+export function resolveStickersDir() {
+  if (process.env.STICKERS_DIR && String(process.env.STICKERS_DIR).trim()) {
+    return path.resolve(String(process.env.STICKERS_DIR).trim());
+  }
+  if (process.env.XIYU_DATA_DIR && String(process.env.XIYU_DATA_DIR).trim()) {
+    return path.join(path.resolve(String(process.env.XIYU_DATA_DIR).trim()), 'stickers');
+  }
+  return LEGACY_STICKERS_DIR;
+}
+
+/**
+ * 若启用了 XIYU_DATA_DIR/stickers 但尚未初始化 manifest.json，
+ * 自动从内置只读 assets/stickers 拷贝存量表情包到持久化数据目录（幂等 fail-open）。
+ */
+export function seedLegacyStickersIfNeeded() {
+  const targetDir = resolveStickersDir();
+  if (targetDir === LEGACY_STICKERS_DIR) return targetDir;
+  const targetManifest = path.join(targetDir, 'manifest.json');
+  const legacyManifest = path.join(LEGACY_STICKERS_DIR, 'manifest.json');
+  if (existsSync(targetManifest) || !existsSync(legacyManifest)) return targetDir;
+  try {
+    mkdirSync(targetDir, { recursive: true });
+    for (const entry of readdirSync(LEGACY_STICKERS_DIR, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const src = path.join(LEGACY_STICKERS_DIR, entry.name);
+      const dst = path.join(targetDir, entry.name);
+      if (!existsSync(dst)) copyFileSync(src, dst);
+    }
+    log('info', `[Stickers] seeded legacy stickers into ${targetDir}`);
+  } catch (e) {
+    log('warn', `[Stickers] seed legacy stickers failed: ${e.message}`);
+  }
+  return targetDir;
+}
 
 let cache = null;
 
 function loadManifest() {
-  if (!existsSync(MANIFEST_PATH)) {
+  const stickersDir = seedLegacyStickersIfNeeded();
+  const manifestPath = path.join(stickersDir, 'manifest.json');
+  if (!existsSync(manifestPath)) {
     log('info', '[Stickers] Sticker manifest not found, sticker replies disabled.');
-    return { stickers: [], byTag: new Map() };
+    return { stickers: [], byTag: new Map(), stickersDir };
   }
   try {
-    const raw = JSON.parse(readFileSync(MANIFEST_PATH, 'utf-8'));
+    const raw = JSON.parse(readFileSync(manifestPath, 'utf-8'));
     const list = Array.isArray(raw.stickers) ? raw.stickers : [];
     let disabledCount = 0;
     const filtered = list.filter(s => {
@@ -37,7 +79,7 @@ function loadManifest() {
       // 被 16 岁高中生人设 [STICKER:shy] 选中显然别扭）。manifest 里给整组
       // 加 "disabled": true 即可全跳。
       if (s.disabled === true) { disabledCount++; return false; }
-      const full = path.join(STICKERS_DIR, s.file);
+      const full = path.join(stickersDir, s.file);
       const ok = existsSync(full);
       if (!ok) log('warn', `[Stickers] missing file: ${s.file}`);
       return ok;
@@ -53,11 +95,11 @@ function loadManifest() {
         byTag.get(tag).push(s);
       }
     }
-    log('info', `[Stickers] loaded count=${filtered.length} tags=${byTag.size} disabled=${disabledCount}`);
-    return { stickers: filtered, byTag };
+    log('info', `[Stickers] loaded count=${filtered.length} tags=${byTag.size} disabled=${disabledCount} dir=${stickersDir}`);
+    return { stickers: filtered, byTag, stickersDir };
   } catch (err) {
     log('warn', `[Stickers] manifest 解析失败: ${err.message}`);
-    return { stickers: [], byTag: new Map() };
+    return { stickers: [], byTag: new Map(), stickersDir };
   }
 }
 
@@ -85,7 +127,7 @@ export function listAvailableTags(maxTags = 30) {
  */
 export function pickSticker(tag) {
   if (!tag) return null;
-  const { byTag } = getCache();
+  const { byTag, stickersDir } = getCache();
   const key = String(tag).toLowerCase().trim();
   let pool = byTag.get(key) || [];
   // 退一步：模糊匹配（tag 包含关系）
@@ -101,7 +143,8 @@ export function pickSticker(tag) {
   return {
     id: picked.id,
     file: picked.file,
-    fullPath: path.join(STICKERS_DIR, picked.file),
+    fullPath: path.join(stickersDir || resolveStickersDir(), picked.file),
+    publicUrl: picked.public_url || null,
     tags: picked.tags || [],
     emotion: picked.emotion || null,
     description: picked.description || null,
