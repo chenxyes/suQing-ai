@@ -29,6 +29,9 @@ import {
   appendDateSessionPhoto,
   settleDateSessionRow,
   shanghaiDateKey,
+  getAppSetting,
+  setAppSetting,
+  deleteAppSetting,
   getDb,
 } from './db.mjs';
 import { embedTextWithDescriptor } from './providers/embedding.mjs';
@@ -37,7 +40,7 @@ import { ensureVisualIdentity, buildIdentityPrompt } from './visual_identity.mjs
 import { ANTI_COLLAGE_PROMPT } from './photo_sender.mjs';
 import { resolveWardrobeImagePath } from './wardrobe.mjs';
 import { getPoseById } from './pose_outfit_library.mjs';
-import { readAssetBuffer, mirrorBufferToR2Quietly } from './storage.mjs';
+import { readAssetBuffer, mirrorBufferToR2Quietly, deleteAsset } from './storage.mjs';
 import { log } from './logger.mjs';
 
 export const PRESENCE_MODES = ['local', 'ldr', 'digital'];
@@ -232,9 +235,87 @@ export function getUserPortraitReference(companionId) {
   return null;
 }
 
+function datePhotoUrlsSettingKey(companionId) {
+  return `date_photo_urls:${Number(companionId)}`;
+}
+
+function userPortraitUrlSettingKey(companionId) {
+  return `user_portrait_public_url:${Number(companionId)}`;
+}
+
+function userPortraitR2RefSettingKey(companionId) {
+  return `user_portrait_r2_ref:${Number(companionId)}`;
+}
+
+export function getDatePhotoPublicUrlMap(companionId) {
+  if (!companionId) return {};
+  try {
+    const raw = getAppSetting(datePhotoUrlsSettingKey(companionId));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveDatePhotoPublicUrl(companionId, fileName, publicUrl) {
+  if (!companionId || !fileName || !publicUrl) return;
+  try {
+    const base = path.basename(String(fileName));
+    const map = getDatePhotoPublicUrlMap(companionId);
+    map[base] = String(publicUrl);
+    const entries = Object.entries(map);
+    const trimmed = entries.length > 120 ? Object.fromEntries(entries.slice(-120)) : map;
+    setAppSetting(datePhotoUrlsSettingKey(companionId), JSON.stringify(trimmed), { secret: 0 });
+  } catch { /* non-blocking */ }
+}
+
+export function getUserPortraitPublicUrl(companionId) {
+  if (!companionId) return null;
+  try {
+    const url = getAppSetting(userPortraitUrlSettingKey(companionId));
+    return url && /^https?:\/\//i.test(url) ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+export function getUserPortraitR2Ref(companionId) {
+  if (!companionId) return null;
+  try {
+    return getAppSetting(userPortraitR2RefSettingKey(companionId)) || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function mirrorUserPortraitToR2(companionId, buffer, mime = 'image/jpeg') {
+  if (!companionId || !buffer || !Buffer.isBuffer(buffer) || buffer.length < 64) return null;
+  const ext = /png/i.test(mime) ? '.png' : /webp/i.test(mime) ? '.webp' : '.jpg';
+  const prevRef = getUserPortraitR2Ref(companionId);
+  const key = `companions/${Number(companionId)}/user_reference/self_${Date.now()}${ext}`;
+  const mirrored = await mirrorBufferToR2Quietly(key, buffer, mime || 'image/jpeg');
+  if (!mirrored) return null;
+  try {
+    if (mirrored.publicUrl) setAppSetting(userPortraitUrlSettingKey(companionId), mirrored.publicUrl, { secret: 0 });
+    if (mirrored.storageRef) setAppSetting(userPortraitR2RefSettingKey(companionId), mirrored.storageRef, { secret: 0 });
+  } catch { /* non-blocking */ }
+  if (prevRef && prevRef !== mirrored.storageRef) {
+    deleteAsset(prevRef).catch(() => {});
+  }
+  return mirrored;
+}
+
 export function clearUserPortraitReference(companionId) {
   const cur = getUserPortraitReference(companionId);
-  if (!cur) return false;
+  const prevRef = getUserPortraitR2Ref(companionId);
+  if (prevRef) deleteAsset(prevRef).catch(() => {});
+  try {
+    deleteAppSetting(userPortraitUrlSettingKey(companionId));
+    deleteAppSetting(userPortraitR2RefSettingKey(companionId));
+  } catch { /* non-blocking */ }
+  if (!cur) return Boolean(prevRef);
   try { fs.unlinkSync(cur.fullPath); return true; } catch { return false; }
 }
 
@@ -720,8 +801,19 @@ export async function generateDatePhoto(companion, session = null, {
     decoded.mime || 'image/png',
     hasUserRef ? 'couple' : (mode === 'cyber_group' ? 'cyber' : 'date'),
   );
+  let publicUrl = null;
   if (saved?.fileName) {
-    mirrorBufferToR2Quietly(`companions/${companion.id}/dates/${saved.fileName}`, decoded.buffer, decoded.mime || 'image/png').catch(() => {});
+    try {
+      const mirrored = await mirrorBufferToR2Quietly(
+        `companions/${companion.id}/dates/${saved.fileName}`,
+        decoded.buffer,
+        decoded.mime || 'image/png',
+      );
+      if (mirrored?.publicUrl) {
+        publicUrl = mirrored.publicUrl;
+        saveDatePhotoPublicUrl(companion.id, saved.fileName, publicUrl);
+      }
+    } catch { /* fail-open */ }
   }
   if (session?.id && saved?.fileName) {
     appendDateSessionPhoto(companion.id, session.id, saved.fileName);
@@ -742,6 +834,7 @@ export async function generateDatePhoto(companion, session = null, {
     fileName: saved?.fileName || null,
     filePath: saved?.fullPath || null,
     imageUrl: saved?.fileName ? `/api/companions/${companion.id}/date-mode/image/${encodeURIComponent(saved.fileName)}` : null,
+    publicUrl,
     usedMultiRef: refDataUrls.length > 0,
     hasCompanionRef,
     hasUserRef,
@@ -802,6 +895,7 @@ export async function handleInboundDateTurn({
     const lastImg = inboundImages[inboundImages.length - 1];
     const saved = saveUserPortraitReference(companion.id, lastImg.buffer, lastImg.mime || 'image/jpeg');
     if (saved) {
+      mirrorUserPortraitToR2(companion.id, lastImg.buffer, lastImg.mime || 'image/jpeg').catch(() => {});
       savedUserPortrait = true;
       contextNote = [
         contextNote,
@@ -860,15 +954,29 @@ export function buildWeekendWardrobeBoomerangHint(companionId, { isWeekend = fal
 export function getDateModeOverview(companionId) {
   const companion = getCompanionById(companionId);
   if (!companion) return null;
-  const activeSession = getFreshActiveDateSession(companionId);
-  const recentSessions = listDateSessions(companionId, { limit: 8 });
+  const photoUrlMap = getDatePhotoPublicUrlMap(companionId);
+  const attachPhotoUrls = (session) => {
+    if (!session) return null;
+    const paths = Array.isArray(session.photo_paths) ? session.photo_paths : [];
+    const photoPublicUrls = {};
+    for (const fn of paths) {
+      const base = path.basename(String(fn || ''));
+      if (base && photoUrlMap[base]) photoPublicUrls[base] = photoUrlMap[base];
+    }
+    return { ...session, photo_public_urls: photoPublicUrls };
+  };
+  const activeSession = attachPhotoUrls(getFreshActiveDateSession(companionId));
+  const recentSessions = (listDateSessions(companionId, { limit: 8 }) || []).map(attachPhotoUrls);
   const userPortrait = getUserPortraitReference(companionId);
+  const userPortraitPublicUrl = getUserPortraitPublicUrl(companionId);
+  const hasPortrait = Boolean(userPortrait || userPortraitPublicUrl);
   return {
     presence_mode: normalizePresenceMode(companion.presence_mode),
     activeSession,
     recentSessions,
-    hasUserPortrait: !!userPortrait,
-    userPortraitUrl: userPortrait ? `/api/companions/${companionId}/user-visual-reference/image?t=${Date.now()}` : null,
+    hasUserPortrait: hasPortrait,
+    userPortraitUrl: hasPortrait ? `/api/companions/${companionId}/user-visual-reference/image?t=${Date.now()}` : null,
+    userPortraitPublicUrl: hasPortrait ? userPortraitPublicUrl : null,
     presets: Object.values(DATE_PRESETS).map(({ activityType, title, scene }) => ({ activityType, title, scene })),
   };
 }

@@ -6565,6 +6565,7 @@ function migrateSocialStudio() {
   if (!draftCols.includes('external_item_id')) db.exec('ALTER TABLE companion_social_drafts ADD COLUMN external_item_id TEXT');
   if (!draftCols.includes('publish_mode')) db.exec('ALTER TABLE companion_social_drafts ADD COLUMN publish_mode TEXT');
   if (!draftCols.includes('publish_error')) db.exec('ALTER TABLE companion_social_drafts ADD COLUMN publish_error TEXT');
+  if (!draftCols.includes('media_public_urls_json')) db.exec('ALTER TABLE companion_social_drafts ADD COLUMN media_public_urls_json TEXT');
 
   const replyCols = db.prepare('PRAGMA table_info(companion_social_reply_logs)').all().map(c => c.name);
   if (!replyCols.includes('external_comment_id')) db.exec('ALTER TABLE companion_social_reply_logs ADD COLUMN external_comment_id TEXT');
@@ -6584,11 +6585,18 @@ function parseSocialDraftRow(row) {
   const parseArr = (s) => {
     try { const v = JSON.parse(s || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
   };
+  const parseObj = (s) => {
+    try {
+      const v = JSON.parse(s || '{}');
+      return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+    } catch { return {}; }
+  };
   return {
     ...row,
     hashtags: parseArr(row.hashtags_json),
     visual_prompts: parseArr(row.visual_prompts_json),
     media_paths: parseArr(row.media_paths_json),
+    media_public_urls: parseObj(row.media_public_urls_json),
     backflow_done: Boolean(row.backflow_done),
   };
 }
@@ -6638,6 +6646,7 @@ export function updateSocialDraft(id, patch = {}) {
     voice_script: v => String(v || '').slice(0, 1000),
     visual_prompts_json: v => (typeof v === 'string' ? v : JSON.stringify(Array.isArray(v) ? v.slice(0, 4) : [])),
     media_paths_json: v => (typeof v === 'string' ? v : JSON.stringify(Array.isArray(v) ? v.slice(0, 6) : [])),
+    media_public_urls_json: v => (typeof v === 'string' ? v : JSON.stringify(v && typeof v === 'object' && !Array.isArray(v) ? v : {})),
     audio_path: v => (v ? String(v).slice(0, 300) : null),
     video_path: v => (v ? String(v).slice(0, 300) : null),
     status: v => (['draft', 'ready', 'published', 'discarded'].includes(v) ? v : 'draft'),

@@ -2985,16 +2985,31 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     }
   });
 
-  async function loadAuthedDateImg(imgEl, linkEl, url) {
-    try {
-      const r = await fetch(url, { headers: { Authorization: 'Bearer ' + token } });
-      if (!r.ok) return;
-      const blob = await r.blob();
-      const objUrl = URL.createObjectURL(blob);
-      imgEl.src = objUrl;
+  async function loadAuthedDateImg(imgEl, linkEl, url, publicUrl = '') {
+    const loadViaProxy = async () => {
+      try {
+        const r = await fetch(url, { headers: { Authorization: 'Bearer ' + token } });
+        if (!r.ok) return;
+        const blob = await r.blob();
+        const objUrl = URL.createObjectURL(blob);
+        imgEl.src = objUrl;
+        imgEl.classList.remove('hidden');
+        if (linkEl) linkEl.href = objUrl;
+      } catch { /* ignore */ }
+    };
+    if (publicUrl && /^https?:\/\//i.test(publicUrl)) {
+      let retried = false;
+      imgEl.onerror = () => {
+        if (retried) return;
+        retried = true;
+        loadViaProxy();
+      };
+      imgEl.src = publicUrl;
       imgEl.classList.remove('hidden');
-      if (linkEl) linkEl.href = objUrl;
-    } catch { /* ignore */ }
+      if (linkEl) linkEl.href = publicUrl;
+      return;
+    }
+    await loadViaProxy();
   }
 
   function compressImageToDataUrl(file, maxEdge = 1280) {
@@ -3039,8 +3054,8 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         : '未上传本人形象照（上传后合影将包含你）';
     }
     if (userRefThumb) {
-      if (data.hasUserPortrait && data.userPortraitUrl) {
-        loadAuthedDateImg(userRefThumb, null, data.userPortraitUrl);
+      if (data.hasUserPortrait && (data.userPortraitPublicUrl || data.userPortraitUrl)) {
+        loadAuthedDateImg(userRefThumb, null, data.userPortraitUrl, data.userPortraitPublicUrl || '');
       } else {
         userRefThumb.classList.add('hidden');
       }
@@ -3064,9 +3079,11 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       }
       if (activePhotos) {
         const photos = Array.isArray(active.photo_paths) ? active.photo_paths : [];
+        const pubMap = (active.photo_public_urls && typeof active.photo_public_urls === 'object') ? active.photo_public_urls : {};
         activePhotos.innerHTML = '';
         for (const fn of photos) {
-          const url = '/api/companions/' + companionId + '/date-mode/image/' + encodeURIComponent(fn.split(/[\\/]/).pop());
+          const base = fn.split(/[\\/]/).pop();
+          const url = '/api/companions/' + companionId + '/date-mode/image/' + encodeURIComponent(base);
           const a = document.createElement('a');
           a.target = '_blank';
           a.className = 'block w-16 h-16 rounded-xl overflow-hidden border border-sakura/30 bg-white';
@@ -3075,7 +3092,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
           img.className = 'hidden w-full h-full object-cover';
           a.appendChild(img);
           activePhotos.appendChild(a);
-          loadAuthedDateImg(img, a, url);
+          loadAuthedDateImg(img, a, url, pubMap[base] || '');
         }
       }
     } else {
@@ -3276,7 +3293,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         img.className = 'hidden w-full h-auto block';
         a.appendChild(img);
         cyberResult.appendChild(a);
-        loadAuthedDateImg(img, a, imgUrl);
+        loadAuthedDateImg(img, a, imgUrl, d.data?.public_url || '');
       }
       await loadDateMode();
     } catch (e) {
@@ -3363,13 +3380,12 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         }
         imgUrl = '/api/companions/' + companionId + '/wardrobe/' + heroItem.id + '/image?kind=tryon&t=' + Date.now();
       } else {
+        const refPub = wJson.ok && wJson.data && wJson.data.reference_public_url;
+        if (refPub && /^https?:\/\//i.test(refPub)) directCdnUrl = refPub;
         imgUrl = '/api/companions/' + companionId + '/visual-identity/reference-image?t=' + Date.now();
       }
 
-      if (directCdnUrl) {
-        imgEl.src = directCdnUrl;
-        stage.classList.remove('hidden');
-      } else {
+      const loadHeroViaProxy = async () => {
         const imgResp = await fetch(imgUrl, { headers: { Authorization: 'Bearer ' + token } });
         if (!imgResp.ok) return;
         const blob = await imgResp.blob();
@@ -3381,6 +3397,19 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         imgEl.dataset.blobUrl = nextBlobUrl;
         imgEl.src = nextBlobUrl;
         stage.classList.remove('hidden');
+      };
+
+      if (directCdnUrl) {
+        let retried = false;
+        imgEl.onerror = () => {
+          if (retried) return;
+          retried = true;
+          loadHeroViaProxy().catch(() => {});
+        };
+        imgEl.src = directCdnUrl;
+        stage.classList.remove('hidden');
+      } else {
+        await loadHeroViaProxy();
       }
 
       if (badgeEl) {

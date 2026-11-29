@@ -76,13 +76,30 @@
     return url;
   }
 
-  async function downloadAuthedMedia(draftId, fileName) {
+  function getPublicMediaUrl(draft, fileName) {
+    const map = draft && draft.media_public_urls && typeof draft.media_public_urls === 'object'
+      ? draft.media_public_urls
+      : null;
+    const raw = map ? map[fileName] : '';
+    return (typeof raw === 'string' && /^https?:\/\//i.test(raw)) ? raw : '';
+  }
+
+  async function downloadAuthedMedia(draftId, fileName, publicUrl = '') {
     try {
-      const r = await fetch(`/api/companions/${encodeURIComponent(companionId)}/social/media/${encodeURIComponent(draftId)}/${encodeURIComponent(fileName)}?download=1`, {
-        headers: authHeaders(),
-      });
-      if (!r.ok) throw new Error(`下载失败 (${r.status})`);
-      const blob = await r.blob();
+      let blob = null;
+      if (publicUrl && /^https?:\/\//i.test(publicUrl)) {
+        try {
+          const cdnResp = await fetch(publicUrl);
+          if (cdnResp.ok) blob = await cdnResp.blob();
+        } catch { /* fallback to authed proxy */ }
+      }
+      if (!blob) {
+        const r = await fetch(`/api/companions/${encodeURIComponent(companionId)}/social/media/${encodeURIComponent(draftId)}/${encodeURIComponent(fileName)}?download=1`, {
+          headers: authHeaders(),
+        });
+        if (!r.ok) throw new Error(`下载失败 (${r.status})`);
+        blob = await r.blob();
+      }
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -96,9 +113,9 @@
     }
   }
 
-  function openImageLightbox(blobUrl, draftId, fileName) {
-    $('imgPreviewTarget').src = blobUrl;
-    modalDownloadCtx = { draftId, fileName };
+  function openImageLightbox(srcUrl, draftId, fileName, publicUrl = '') {
+    $('imgPreviewTarget').src = srcUrl;
+    modalDownloadCtx = { draftId, fileName, publicUrl };
     $('imgPreviewModal').classList.remove('hidden');
   }
 
@@ -113,7 +130,7 @@
     if (e.target.id === 'imgPreviewModal') closeImageLightbox();
   });
   $('imgPreviewDownload').addEventListener('click', () => {
-    if (modalDownloadCtx) downloadAuthedMedia(modalDownloadCtx.draftId, modalDownloadCtx.fileName);
+    if (modalDownloadCtx) downloadAuthedMedia(modalDownloadCtx.draftId, modalDownloadCtx.fileName, modalDownloadCtx.publicUrl || '');
   });
 
   // ─── 作品草稿筛选与渲染 ─────────────────────────────────────────────────────
@@ -191,6 +208,7 @@
         const imgGrid = document.createElement('div');
         imgGrid.className = 'grid grid-cols-2 sm:grid-cols-3 gap-2';
         for (const imgFile of d.media_paths) {
+          const pubUrl = getPublicMediaUrl(d, imgFile);
           const tile = document.createElement('div');
           tile.className = 'bg-cloud rounded-xl border border-line overflow-hidden flex flex-col';
           const thumbBox = document.createElement('div');
@@ -205,58 +223,99 @@
           dlBtn.type = 'button';
           dlBtn.className = 'text-sakura-deep font-semibold hover:underline shrink-0';
           dlBtn.textContent = '下载';
-          dlBtn.addEventListener('click', () => downloadAuthedMedia(d.id, imgFile));
+          dlBtn.addEventListener('click', () => downloadAuthedMedia(d.id, imgFile, pubUrl));
           foot.append(lbl, dlBtn);
           tile.append(thumbBox, foot);
           imgGrid.appendChild(tile);
 
-          fetchAuthedMediaBlobUrl(d.id, imgFile)
-            .then((blobUrl) => {
-              thumbBox.innerHTML = '';
-              const im = document.createElement('img');
-              im.src = blobUrl;
-              im.alt = imgFile;
-              im.className = 'w-full h-full object-cover hover:scale-[1.03] transition-transform';
-              thumbBox.title = '点击查看大图';
-              thumbBox.addEventListener('click', () => openImageLightbox(blobUrl, d.id, imgFile));
-              thumbBox.appendChild(im);
-            })
-            .catch(() => { thumbBox.textContent = '加载失败'; });
+          const mountImg = (srcUrl, allowFallback) => {
+            thumbBox.innerHTML = '';
+            const im = document.createElement('img');
+            im.src = srcUrl;
+            im.alt = imgFile;
+            im.loading = 'lazy';
+            im.className = 'w-full h-full object-cover hover:scale-[1.03] transition-transform';
+            thumbBox.title = '点击查看大图';
+            thumbBox.onclick = () => openImageLightbox(im.src, d.id, imgFile, pubUrl);
+            if (allowFallback) {
+              let retried = false;
+              im.onerror = () => {
+                if (retried) { thumbBox.textContent = '加载失败'; return; }
+                retried = true;
+                fetchAuthedMediaBlobUrl(d.id, imgFile)
+                  .then((blobUrl) => { im.src = blobUrl; })
+                  .catch(() => { thumbBox.textContent = '加载失败'; });
+              };
+            }
+            thumbBox.appendChild(im);
+          };
+
+          if (pubUrl) {
+            mountImg(pubUrl, true);
+          } else {
+            fetchAuthedMediaBlobUrl(d.id, imgFile)
+              .then((blobUrl) => mountImg(blobUrl, false))
+              .catch(() => { thumbBox.textContent = '加载失败'; });
+          }
         }
         previewWrap.appendChild(imgGrid);
       }
 
       if (d.audio_path) {
+        const audioPubUrl = getPublicMediaUrl(d, d.audio_path);
         const audioRow = document.createElement('div');
         audioRow.className = 'p-2 rounded-xl bg-cloud border border-line flex items-center gap-2 flex-wrap';
         const audioEl = document.createElement('audio');
         audioEl.controls = true;
+        audioEl.preload = 'metadata';
         audioEl.className = 'h-8 flex-1 min-w-[160px]';
         const dlBtn = document.createElement('button');
         dlBtn.type = 'button';
         dlBtn.className = 'px-2.5 py-1 text-[11px] rounded-full border border-line bg-white hover:border-sakura';
         dlBtn.textContent = `🔊 ${d.audio_path}`;
-        dlBtn.addEventListener('click', () => downloadAuthedMedia(d.id, d.audio_path));
+        dlBtn.addEventListener('click', () => downloadAuthedMedia(d.id, d.audio_path, audioPubUrl));
         audioRow.append(audioEl, dlBtn);
         previewWrap.appendChild(audioRow);
-        fetchAuthedMediaBlobUrl(d.id, d.audio_path).then((u) => { audioEl.src = u; }).catch(() => {});
+        if (audioPubUrl) {
+          let retried = false;
+          audioEl.onerror = () => {
+            if (retried) return;
+            retried = true;
+            fetchAuthedMediaBlobUrl(d.id, d.audio_path).then((u) => { audioEl.src = u; }).catch(() => {});
+          };
+          audioEl.src = audioPubUrl;
+        } else {
+          fetchAuthedMediaBlobUrl(d.id, d.audio_path).then((u) => { audioEl.src = u; }).catch(() => {});
+        }
       }
 
       if (d.video_path) {
+        const videoPubUrl = getPublicMediaUrl(d, d.video_path);
         const videoBox = document.createElement('div');
         videoBox.className = 'p-2.5 rounded-xl bg-cloud border border-emerald-200 space-y-2';
         const videoEl = document.createElement('video');
         videoEl.controls = true;
         videoEl.playsInline = true;
+        videoEl.preload = 'metadata';
         videoEl.className = 'w-full max-h-[280px] rounded-lg bg-black';
         const dlBtn = document.createElement('button');
         dlBtn.type = 'button';
         dlBtn.className = 'px-3 py-1 text-[11px] rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold';
         dlBtn.textContent = `🎬 下载 9:16 视频 (${d.video_path})`;
-        dlBtn.addEventListener('click', () => downloadAuthedMedia(d.id, d.video_path));
+        dlBtn.addEventListener('click', () => downloadAuthedMedia(d.id, d.video_path, videoPubUrl));
         videoBox.append(videoEl, dlBtn);
         previewWrap.appendChild(videoBox);
-        fetchAuthedMediaBlobUrl(d.id, d.video_path).then((u) => { videoEl.src = u; }).catch(() => {});
+        if (videoPubUrl) {
+          let retried = false;
+          videoEl.onerror = () => {
+            if (retried) return;
+            retried = true;
+            fetchAuthedMediaBlobUrl(d.id, d.video_path).then((u) => { videoEl.src = u; }).catch(() => {});
+          };
+          videoEl.src = videoPubUrl;
+        } else {
+          fetchAuthedMediaBlobUrl(d.id, d.video_path).then((u) => { videoEl.src = u; }).catch(() => {});
+        }
       }
 
       const actions = document.createElement('div');

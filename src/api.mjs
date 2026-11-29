@@ -63,7 +63,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { promisify } from 'util';
 import { spawn } from 'child_process';
-import { writeFileSync, unlinkSync, existsSync, mkdirSync } from 'fs';
+import { readFileSync, writeFileSync, unlinkSync, existsSync, mkdirSync } from 'fs';
 import QRCode from 'qrcode';
 import { log }  from './logger.mjs';
 import { signToken, requireAuth, softAuth } from './auth.mjs';
@@ -89,6 +89,7 @@ import { runManualSurfForCompanion } from './plugins/surf_engine.mjs';
 import {
   detectFfmpeg,
   getStudioMediaDir,
+  getStudioMediaR2Key,
   generateDouyinDraft,
   renderDouyinDraftAssets,
   suggestPublicReplies,
@@ -1869,19 +1870,43 @@ router.get('/stickers', requireAuth, async (_req, res) => {
 });
 
 router.get('/stickers/file/:fname', async (req, res) => {
-  const { resolveStickerFilePath } = await import('./sticker_studio.mjs');
+  const { resolveStickerFilePath, getStickerR2Key, safeFilename } = await import('./sticker_studio.mjs');
   const full = resolveStickerFilePath(req.params.fname, { candidate: false });
-  if (!full) return res.status(404).end();
   res.setHeader('Cache-Control', 'public, max-age=86400');
-  return res.sendFile(path.basename(full), { root: path.dirname(full) });
+  if (full) return res.sendFile(path.basename(full), { root: path.dirname(full) });
+  const safe = safeFilename(req.params.fname);
+  if (!safe) return res.status(404).end();
+  try {
+    const { isR2Configured, readAssetBuffer } = await import('./storage.mjs');
+    if (isR2Configured()) {
+      const asset = await readAssetBuffer(`r2://${getStickerR2Key(safe, { candidate: false })}`);
+      if (asset?.buffer?.length) {
+        res.setHeader('Content-Type', asset.contentType || 'image/png');
+        return res.send(asset.buffer);
+      }
+    }
+  } catch { /* fall through */ }
+  return res.status(404).end();
 });
 
 router.get('/stickers/candidate/:fname', async (req, res) => {
-  const { resolveStickerFilePath } = await import('./sticker_studio.mjs');
+  const { resolveStickerFilePath, getStickerR2Key, safeFilename } = await import('./sticker_studio.mjs');
   const full = resolveStickerFilePath(req.params.fname, { candidate: true });
-  if (!full) return res.status(404).end();
   res.setHeader('Cache-Control', 'no-cache');
-  return res.sendFile(path.basename(full), { root: path.dirname(full) });
+  if (full) return res.sendFile(path.basename(full), { root: path.dirname(full) });
+  const safe = safeFilename(req.params.fname);
+  if (!safe) return res.status(404).end();
+  try {
+    const { isR2Configured, readAssetBuffer } = await import('./storage.mjs');
+    if (isR2Configured()) {
+      const asset = await readAssetBuffer(`r2://${getStickerR2Key(safe, { candidate: true })}`);
+      if (asset?.buffer?.length) {
+        res.setHeader('Content-Type', asset.contentType || 'image/png');
+        return res.send(asset.buffer);
+      }
+    }
+  } catch { /* fall through */ }
+  return res.status(404).end();
 });
 
 router.post('/stickers/upload', requireAuth, blockIfHosted, async (req, res) => {
@@ -2034,7 +2059,7 @@ router.post('/stickers/wishlist/:id/collect', requireAuth, blockIfHosted, async 
 router.post('/stickers/wishlist/:id/approve', requireAuth, blockIfHosted, async (req, res) => {
   try {
     const { approveStickerWish } = await import('./sticker_studio.mjs');
-    const sticker = approveStickerWish(req.params.id, {
+    const sticker = await approveStickerWish(req.params.id, {
       tags: req.body?.tags,
       emotion: req.body?.emotion,
       description: req.body?.description,
@@ -3421,6 +3446,26 @@ router.get('/companions/:id/visual-identity/candidate-image/:fname', requireAuth
   }
 });
 
+async function mirrorCompanionReferenceToR2(companionId, refPath) {
+  if (!companionId || !refPath || !existsSync(refPath)) return null;
+  try {
+    const { mirrorBufferToR2Quietly, deleteAsset, mimeFromFilename } = await import('./storage.mjs');
+    const buf = readFileSync(refPath);
+    if (!buf.length) return null;
+    const ext = path.extname(refPath) || '.png';
+    const prevRef = getAppSetting(`visual_ref_r2_ref:${companionId}`) || null;
+    const key = `companions/${Number(companionId)}/identity/ref_${Date.now()}${ext}`;
+    const mirrored = await mirrorBufferToR2Quietly(key, buf, mimeFromFilename(refPath));
+    if (!mirrored) return null;
+    if (mirrored.publicUrl) setAppSetting(`visual_ref_public_url:${companionId}`, mirrored.publicUrl, { secret: 0 });
+    if (mirrored.storageRef) setAppSetting(`visual_ref_r2_ref:${companionId}`, mirrored.storageRef, { secret: 0 });
+    if (prevRef && prevRef !== mirrored.storageRef) deleteAsset(prevRef).catch(() => {});
+    return mirrored.publicUrl || null;
+  } catch {
+    return null;
+  }
+}
+
 // v1.10.43: 用户选定一张 → 重置旧 identity + 把这张写为 ref_001.png
 // v1.10.45: 限流 20 次/小时（lock 本身便宜但仍防刷）
 // v1.10.46: 接受 fname（v1.10.43 旧路径用 data URL 太大；改用磁盘 fname）
@@ -3439,8 +3484,9 @@ router.post('/companions/:id/visual-identity/lock',
     resetVisualIdentity(id);
     const saved = saveReferenceImage(id, srcPath);
     if (!saved) return err(res, '保存 reference 失败', 500);
-    log('info', `[API] identity locked companion=${id} fname=${fname}`);
-    return ok(res, { locked: true });
+    const referencePublicUrl = await mirrorCompanionReferenceToR2(id, saved);
+    log('info', `[API] identity locked companion=${id} fname=${fname} r2=${Boolean(referencePublicUrl)}`);
+    return ok(res, { locked: true, reference_public_url: referencePublicUrl });
   } catch (e) {
     log('error', `[API] identity lock failed id=${id}: ${e.message}`);
     return err(res, e.message || '锁定失败', 500);
@@ -3454,7 +3500,8 @@ router.get('/companions/:id/visual-identity/status', requireAuth, async (req, re
   const { getVisualIdentity } = await import('./visual_identity.mjs');
   const identity = getVisualIdentity(id);
   const refs = Array.isArray(identity?.referenceImages) ? identity.referenceImages : [];
-  return ok(res, { locked: refs.length > 0, reference_count: refs.length });
+  const referencePublicUrl = getAppSetting(`visual_ref_public_url:${id}`) || null;
+  return ok(res, { locked: refs.length > 0, reference_count: refs.length, reference_public_url: referencePublicUrl });
 });
 
 // POST /api/companions/:id/visual-identity/upload-reference
@@ -3476,8 +3523,16 @@ router.post('/companions/:id/visual-identity/upload-reference',
     if (replace) resetVisualIdentity(id);
     const refPath = saveReferenceImage(id, savedCand.absPath);
     if (!refPath) return err(res, '保存人物参考图失败', 500);
-    log('info', `[API] custom visual reference uploaded companion=${id} replace=${replace}`);
-    return res.status(201).json({ ok: true, success: true, locked: true, replace, data: { locked: true, replace } });
+    const referencePublicUrl = await mirrorCompanionReferenceToR2(id, refPath);
+    log('info', `[API] custom visual reference uploaded companion=${id} replace=${replace} r2=${Boolean(referencePublicUrl)}`);
+    return res.status(201).json({
+      ok: true,
+      success: true,
+      locked: true,
+      replace,
+      reference_public_url: referencePublicUrl,
+      data: { locked: true, replace, reference_public_url: referencePublicUrl },
+    });
   } catch (e) {
     log('error', `[API] custom visual reference upload failed id=${id}: ${e.message}`);
     return err(res, e.message || '上传失败', 500);
@@ -3490,20 +3545,34 @@ router.get('/companions/:id/visual-identity/reference-image', requireAuth, async
   const c = requireOwnedCompanion(req, res, id); if (!c) return;
   const { selectReferenceImage } = await import('./visual_identity.mjs');
   const refPath = selectReferenceImage(id);
-  if (!refPath) return err(res, '尚未上传人物参考图', 404);
   res.setHeader('Cache-Control', 'no-cache');
-  return res.sendFile(path.basename(refPath), { root: path.dirname(refPath) });
+  if (refPath) return res.sendFile(path.basename(refPath), { root: path.dirname(refPath) });
+  const r2Ref = getAppSetting(`visual_ref_r2_ref:${id}`) || null;
+  if (r2Ref) {
+    try {
+      const { readAssetBuffer } = await import('./storage.mjs');
+      const asset = await readAssetBuffer(r2Ref);
+      if (asset?.buffer?.length) {
+        res.setHeader('Content-Type', asset.contentType || 'image/png');
+        return res.send(asset.buffer);
+      }
+    } catch { /* fall through */ }
+  }
+  return err(res, '尚未上传人物参考图', 404);
 });
 
 // GET/POST/DELETE /api/companions/:id/user-visual-reference — 本人形象照（双人约会合影锁脸）
 router.get('/companions/:id/user-visual-reference', requireAuth, async (req, res) => {
   const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
   const c = requireOwnedCompanion(req, res, id); if (!c) return;
-  const { getUserPortraitReference } = await import('./date_mode.mjs');
+  const { getUserPortraitReference, getUserPortraitPublicUrl } = await import('./date_mode.mjs');
   const ref = getUserPortraitReference(id);
+  const publicUrl = getUserPortraitPublicUrl(id);
+  const locked = Boolean(ref || publicUrl);
   return ok(res, {
-    locked: !!ref,
-    image_url: ref ? `/api/companions/${id}/user-visual-reference/image?t=${Date.now()}` : null,
+    locked,
+    image_url: locked ? `/api/companions/${id}/user-visual-reference/image?t=${Date.now()}` : null,
+    public_url: locked ? publicUrl : null,
   });
 });
 
@@ -3515,13 +3584,15 @@ router.post('/companions/:id/user-visual-reference', requireAuth, async (req, re
   if (!match) return err(res, '请上传有效的本人照片（JPG / PNG / WebP）', 400);
   const buf = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
   if (!buf.length || buf.length > 8 * 1024 * 1024) return err(res, '照片大小需在 8MB 以内', 400);
-  const { saveUserPortraitReference } = await import('./date_mode.mjs');
+  const { saveUserPortraitReference, mirrorUserPortraitToR2 } = await import('./date_mode.mjs');
   const saved = saveUserPortraitReference(id, buf, match[1].toLowerCase());
   if (!saved) return err(res, '保存本人形象照失败', 500);
-  log('info', `[API] user portrait reference uploaded companion=${id}`);
+  const r2 = await mirrorUserPortraitToR2(id, buf, match[1].toLowerCase()).catch(() => null);
+  log('info', `[API] user portrait reference uploaded companion=${id} r2=${Boolean(r2?.storageRef)}`);
   return ok(res, {
     locked: true,
     image_url: `/api/companions/${id}/user-visual-reference/image?t=${Date.now()}`,
+    public_url: r2?.publicUrl || null,
   }, 201);
 });
 
@@ -3536,11 +3607,22 @@ router.delete('/companions/:id/user-visual-reference', requireAuth, async (req, 
 router.get('/companions/:id/user-visual-reference/image', requireAuth, async (req, res) => {
   const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
   const c = requireOwnedCompanion(req, res, id); if (!c) return;
-  const { getUserPortraitReference } = await import('./date_mode.mjs');
+  const { getUserPortraitReference, getUserPortraitR2Ref } = await import('./date_mode.mjs');
   const ref = getUserPortraitReference(id);
-  if (!ref?.fullPath) return err(res, '尚未上传本人形象照', 404);
   res.setHeader('Cache-Control', 'no-cache');
-  return res.sendFile(path.basename(ref.fullPath), { root: path.dirname(ref.fullPath) });
+  if (ref?.fullPath) return res.sendFile(path.basename(ref.fullPath), { root: path.dirname(ref.fullPath) });
+  const r2Ref = getUserPortraitR2Ref(id);
+  if (r2Ref) {
+    try {
+      const { readAssetBuffer } = await import('./storage.mjs');
+      const asset = await readAssetBuffer(r2Ref);
+      if (asset?.buffer?.length) {
+        res.setHeader('Content-Type', asset.contentType || 'image/jpeg');
+        return res.send(asset.buffer);
+      }
+    } catch { /* fall through */ }
+  }
+  return err(res, '尚未上传本人形象照', 404);
 });
 
 // POST /api/companions/:id/reset-to-crush  (v1.4.2)
@@ -3694,7 +3776,15 @@ router.get('/companions/:id/wardrobe', requireAuth, async (req, res) => {
     const { getWardrobeStylistNote } = await import('./wardrobe_stylist.mjs');
     stylistNote = getWardrobeStylistNote(id);
   } catch { /* non-blocking */ }
-  return ok(res, { companion_id: id, total: items.length, active_outfit: activeOutfit, items, stylist_note: stylistNote });
+  const referencePublicUrl = getAppSetting(`visual_ref_public_url:${id}`) || null;
+  return ok(res, {
+    companion_id: id,
+    total: items.length,
+    active_outfit: activeOutfit,
+    items,
+    stylist_note: stylistNote,
+    reference_public_url: referencePublicUrl,
+  });
 });
 
 // POST /api/companions/:id/wardrobe/stylist-pick — 由苏晴作为衣橱主理人自己决定穿搭与姿势，并可选自动拍 OOTD
@@ -4345,6 +4435,7 @@ router.post('/companions/:id/date-mode/photo', requireAuth, async (req, res) => 
     if (!out.ok) return err(res, out.error || '约会打卡照生成失败', 500);
     return ok(res, {
       image_url: out.imageUrl,
+      public_url: out.publicUrl || null,
       file_name: out.fileName,
       used_multi_ref: out.usedMultiRef,
       has_user_ref: out.hasUserRef,
@@ -4381,6 +4472,7 @@ router.post('/companions/:id/date-mode/cyber-photo', requireAuth, async (req, re
     if (!out.ok) return err(res, out.error || '赛博合影生成失败', 500);
     return ok(res, {
       image_url: out.imageUrl,
+      public_url: out.publicUrl || null,
       file_name: out.fileName,
       used_multi_ref: out.usedMultiRef,
       has_user_ref: out.hasUserRef,
@@ -4397,9 +4489,22 @@ router.get('/companions/:id/date-mode/image/:fname', requireAuth, async (req, re
   const c = requireOwnedCompanion(req, res, id); if (!c) return;
   const { resolveDateImagePath } = await import('./date_mode.mjs');
   const safePath = resolveDateImagePath(id, req.params.fname);
-  if (!safePath) return err(res, '图片不存在', 404);
   res.setHeader('Cache-Control', 'no-cache');
-  return res.sendFile(path.basename(safePath), { root: path.dirname(safePath) });
+  if (safePath) return res.sendFile(path.basename(safePath), { root: path.dirname(safePath) });
+  const base = path.basename(String(req.params.fname || ''));
+  if (/^[a-zA-Z0-9._-]+$/.test(base)) {
+    try {
+      const { isR2Configured, readAssetBuffer } = await import('./storage.mjs');
+      if (isR2Configured()) {
+        const asset = await readAssetBuffer(`r2://companions/${id}/dates/${base}`);
+        if (asset?.buffer?.length) {
+          res.setHeader('Content-Type', asset.contentType || 'image/png');
+          return res.send(asset.buffer);
+        }
+      }
+    } catch { /* fall through */ }
+  }
+  return err(res, '图片不存在', 404);
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -5032,7 +5137,7 @@ router.post('/companions/:id/social/drafts/:draftId/discard', requireAuth, (req,
 });
 
 // GET /api/companions/:id/social/media/:draftId/:filename — 鉴权受控预览/下载合成的图片/配音/MP4
-router.get('/companions/:id/social/media/:draftId/:filename', requireAuth, (req, res) => {
+router.get('/companions/:id/social/media/:draftId/:filename', requireAuth, async (req, res) => {
   const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
   const draftId = intId(req.params.draftId); if (!draftId) return err(res, 'draftId 无效');
   const c  = requireOwnedCompanion(req, res, id); if (!c) return;
@@ -5040,12 +5145,24 @@ router.get('/companions/:id/social/media/:draftId/:filename', requireAuth, (req,
   if (!/^[A-Za-z0-9_.-]+$/.test(safeName)) return err(res, '文件名无效', 400);
   const mediaDir = getStudioMediaDir(id, draftId);
   const fullPath = path.join(mediaDir, safeName);
-  if (!existsSync(fullPath)) return err(res, '文件不存在', 404);
   if (req.query?.download === '1') {
     res.setHeader('Content-Disposition', `attachment; filename="draft_${draftId}_${safeName}"`);
   }
   res.setHeader('Cache-Control', 'private, max-age=300');
-  return res.sendFile(safeName, { root: mediaDir });
+  if (existsSync(fullPath)) {
+    return res.sendFile(safeName, { root: mediaDir });
+  }
+  try {
+    const { isR2Configured, readAssetBuffer } = await import('./storage.mjs');
+    if (isR2Configured()) {
+      const asset = await readAssetBuffer(`r2://${getStudioMediaR2Key(id, draftId, safeName)}`);
+      if (asset?.buffer?.length) {
+        res.setHeader('Content-Type', asset.contentType || 'application/octet-stream');
+        return res.send(asset.buffer);
+      }
+    }
+  } catch { /* fall through to 404 */ }
+  return err(res, '文件不存在', 404);
 });
 
 // POST /api/companions/:id/social/reply-suggest
@@ -5933,6 +6050,7 @@ export function startApiServer() {
         "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com",
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob: https:",
+        "media-src 'self' data: blob: https:",
         "connect-src 'self' https:",
         "font-src 'self' data:",
         "frame-src https://challenges.cloudflare.com",

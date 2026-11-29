@@ -21,19 +21,29 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import { log } from './logger.mjs';
-import { reloadStickers } from './stickers.mjs';
+import { reloadStickers, seedLegacyStickersIfNeeded } from './stickers.mjs';
+import { mirrorBufferToR2Quietly, deleteAsset, mimeFromFilename } from './storage.mjs';
 
-const STICKERS_DIR = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '..',
-  'assets',
-  'stickers',
-);
-const CANDIDATES_DIR = path.join(STICKERS_DIR, 'candidates');
-const MANIFEST_PATH = path.join(STICKERS_DIR, 'manifest.json');
-const WISHLIST_PATH = path.join(STICKERS_DIR, 'wishlist.json');
+function getStickerPaths() {
+  const stickersDir = seedLegacyStickersIfNeeded();
+  return {
+    stickersDir,
+    candidatesDir: path.join(stickersDir, 'candidates'),
+    manifestPath: path.join(stickersDir, 'manifest.json'),
+    wishlistPath: path.join(stickersDir, 'wishlist.json'),
+  };
+}
+
+export function getStickerR2Key(fname, { candidate = false } = {}) {
+  const safe = safeFilename(fname) || path.basename(String(fname || ''));
+  return candidate ? `stickers/candidates/${safe}` : `stickers/${safe}`;
+}
+
+function buildStickerPublicOrProxyUrl(file, publicUrl, { candidate = false } = {}) {
+  if (typeof publicUrl === 'string' && /^https?:\/\//i.test(publicUrl)) return publicUrl;
+  return `${candidate ? '/api/stickers/candidate/' : '/api/stickers/file/'}${encodeURIComponent(file)}`;
+}
 
 const GH_CONTENTS_BASE = 'https://api.github.com/repos/zhaoolee/ChineseBQB/contents/';
 const GH_RAW_BASE = 'https://raw.githubusercontent.com/zhaoolee/ChineseBQB/master/';
@@ -222,8 +232,10 @@ const STYLE_PROMPTS = {
 };
 
 function ensureDirs() {
-  if (!existsSync(STICKERS_DIR)) mkdirSync(STICKERS_DIR, { recursive: true });
-  if (!existsSync(CANDIDATES_DIR)) mkdirSync(CANDIDATES_DIR, { recursive: true });
+  const { stickersDir, candidatesDir } = getStickerPaths();
+  if (!existsSync(stickersDir)) mkdirSync(stickersDir, { recursive: true });
+  if (!existsSync(candidatesDir)) mkdirSync(candidatesDir, { recursive: true });
+  return { stickersDir, candidatesDir };
 }
 
 export function safeFilename(name) {
@@ -235,7 +247,8 @@ export function safeFilename(name) {
 export function resolveStickerFilePath(fname, { candidate = false } = {}) {
   const safe = safeFilename(fname);
   if (!safe) return null;
-  const dir = candidate ? CANDIDATES_DIR : STICKERS_DIR;
+  const { stickersDir, candidatesDir } = getStickerPaths();
+  const dir = candidate ? candidatesDir : stickersDir;
   const full = path.join(dir, safe);
   if (!full.startsWith(dir) || !existsSync(full)) return null;
   return full;
@@ -243,9 +256,10 @@ export function resolveStickerFilePath(fname, { candidate = false } = {}) {
 
 function readManifestRaw() {
   ensureDirs();
-  if (!existsSync(MANIFEST_PATH)) return { stickers: [] };
+  const { manifestPath } = getStickerPaths();
+  if (!existsSync(manifestPath)) return { stickers: [] };
   try {
-    const raw = JSON.parse(readFileSync(MANIFEST_PATH, 'utf-8'));
+    const raw = JSON.parse(readFileSync(manifestPath, 'utf-8'));
     return { stickers: Array.isArray(raw.stickers) ? raw.stickers : [] };
   } catch {
     return { stickers: [] };
@@ -254,15 +268,17 @@ function readManifestRaw() {
 
 function writeManifestRaw(data) {
   ensureDirs();
-  writeFileSync(MANIFEST_PATH, JSON.stringify({ stickers: data.stickers || [] }, null, 2) + '\n', 'utf-8');
+  const { manifestPath } = getStickerPaths();
+  writeFileSync(manifestPath, JSON.stringify({ stickers: data.stickers || [] }, null, 2) + '\n', 'utf-8');
   reloadStickers();
 }
 
 function readWishlistRaw() {
   ensureDirs();
-  if (!existsSync(WISHLIST_PATH)) return { auto_approve: false, wishes: [] };
+  const { wishlistPath } = getStickerPaths();
+  if (!existsSync(wishlistPath)) return { auto_approve: false, wishes: [] };
   try {
-    const raw = JSON.parse(readFileSync(WISHLIST_PATH, 'utf-8'));
+    const raw = JSON.parse(readFileSync(wishlistPath, 'utf-8'));
     return {
       auto_approve: Boolean(raw.auto_approve),
       wishes: Array.isArray(raw.wishes) ? raw.wishes : [],
@@ -274,7 +290,8 @@ function readWishlistRaw() {
 
 function writeWishlistRaw(data) {
   ensureDirs();
-  writeFileSync(WISHLIST_PATH, JSON.stringify({
+  const { wishlistPath } = getStickerPaths();
+  writeFileSync(wishlistPath, JSON.stringify({
     auto_approve: Boolean(data.auto_approve),
     wishes: Array.isArray(data.wishes) ? data.wishes : [],
   }, null, 2) + '\n', 'utf-8');
@@ -322,14 +339,17 @@ function slugifyAscii(str, fallback = 'item') {
 // ─── 1. 列表 & CRUD & 手动上传 ───────────────────────────────────────────────
 
 export function getStickerStudioState() {
+  const { stickersDir, candidatesDir } = getStickerPaths();
   const manifest = readManifestRaw();
   const wishlist = readWishlistRaw();
   const items = manifest.stickers
-    .filter(s => s?.file && existsSync(path.join(STICKERS_DIR, s.file)))
+    .filter(s => s?.file && (existsSync(path.join(stickersDir, s.file)) || s.public_url || s.r2_ref))
     .map(s => ({
       id: s.id,
       file: s.file,
-      url: `/api/stickers/file/${encodeURIComponent(s.file)}`,
+      url: buildStickerPublicOrProxyUrl(s.file, s.public_url, { candidate: false }),
+      proxy_url: `/api/stickers/file/${encodeURIComponent(s.file)}`,
+      public_url: s.public_url || null,
       tags: Array.isArray(s.tags) ? s.tags : [],
       emotion: s.emotion || 'cute',
       description: s.description || '',
@@ -348,8 +368,12 @@ export function getStickerStudioState() {
 
   const wishes = wishlist.wishes.map(w => ({
     ...w,
-    candidate: w.candidate && w.candidate.file && existsSync(path.join(CANDIDATES_DIR, w.candidate.file))
-      ? { ...w.candidate, url: `/api/stickers/candidate/${encodeURIComponent(w.candidate.file)}` }
+    candidate: w.candidate && w.candidate.file && (existsSync(path.join(candidatesDir, w.candidate.file)) || w.candidate.public_url || w.candidate.r2_ref)
+      ? {
+          ...w.candidate,
+          url: buildStickerPublicOrProxyUrl(w.candidate.file, w.candidate.public_url, { candidate: true }),
+          proxy_url: `/api/stickers/candidate/${encodeURIComponent(w.candidate.file)}`,
+        }
       : null,
   }));
 
@@ -421,8 +445,9 @@ export async function importStickerFromBase64({
   const id = `custom_${stamp}_${rand}`;
   const outName = `${id}.${ext}`;
 
-  ensureDirs();
-  writeFileSync(path.join(STICKERS_DIR, outName), buf);
+  const { stickersDir } = ensureDirs();
+  writeFileSync(path.join(stickersDir, outName), buf);
+  const r2 = await mirrorBufferToR2Quietly(getStickerR2Key(outName, { candidate: false }), buf, mime);
 
   let finalTags = normalizeTags(tags);
   let finalEmotion = String(emotion || '').trim().toLowerCase();
@@ -453,14 +478,16 @@ export async function importStickerFromBase64({
     description: finalDesc,
     source: 'manual-upload',
     disabled: false,
+    public_url: r2?.publicUrl || null,
+    r2_ref: r2?.storageRef || null,
     created_at: new Date().toISOString(),
   };
 
   const manifest = readManifestRaw();
   manifest.stickers.unshift(entry);
   writeManifestRaw(manifest);
-  log('info', `[StickerStudio] uploaded id=${id} file=${outName} tags=${finalTags.join(',')}`);
-  return { ...entry, url: `/api/stickers/file/${encodeURIComponent(outName)}` };
+  log('info', `[StickerStudio] uploaded id=${id} file=${outName} r2=${Boolean(r2?.storageRef)} tags=${finalTags.join(',')}`);
+  return { ...entry, url: buildStickerPublicOrProxyUrl(outName, entry.public_url, { candidate: false }) };
 }
 
 export function updateStickerMeta(id, patch = {}) {
@@ -479,7 +506,7 @@ export function updateStickerMeta(id, patch = {}) {
 
   manifest.stickers[idx] = item;
   writeManifestRaw(manifest);
-  return { ...item, url: `/api/stickers/file/${encodeURIComponent(item.file)}` };
+  return { ...item, url: buildStickerPublicOrProxyUrl(item.file, item.public_url, { candidate: false }) };
 }
 
 export function deleteSticker(id) {
@@ -491,6 +518,9 @@ export function deleteSticker(id) {
   const full = resolveStickerFilePath(removed?.file);
   if (full) {
     try { unlinkSync(full); } catch { /* ignore */ }
+  }
+  if (removed?.r2_ref) {
+    deleteAsset(removed.r2_ref).catch(() => {});
   }
   log('info', `[StickerStudio] deleted id=${id} file=${removed?.file || ''}`);
   return true;
@@ -660,7 +690,7 @@ export async function fetchCuratedPacks(packIds = [], { perPack = 8 } = {}) {
   const selected = CURATED_PACKS.filter(p => packIds.includes(p.id));
   if (!selected.length) throw new Error('请至少选择一个精选表情包');
 
-  ensureDirs();
+  const { stickersDir } = ensureDirs();
   const manifest = readManifestRaw();
   const existingFiles = new Set(manifest.stickers.map(s => s.file));
   const existingIds = new Set(manifest.stickers.map(s => s.id));
@@ -688,7 +718,7 @@ export async function fetchCuratedPacks(packIds = [], { perPack = 8 } = {}) {
       const id = `${slugBase}_${String(i + 1).padStart(2, '0')}`;
       const outName = `${id}${ext}`;
 
-      if (existingFiles.has(outName) || existingIds.has(id) || existsSync(path.join(STICKERS_DIR, outName))) {
+      if (existingFiles.has(outName) || existingIds.has(id) || existsSync(path.join(stickersDir, outName))) {
         skipped++;
         continue;
       }
@@ -696,7 +726,12 @@ export async function fetchCuratedPacks(packIds = [], { perPack = 8 } = {}) {
       const rawUrl = GH_RAW_BASE + encodeURIComponent(pack.repoDir) + '/' + encodeURIComponent(origName);
       try {
         const buf = await fetchBufferWithLimit(rawUrl, MAX_REMOTE_BYTES);
-        writeFileSync(path.join(STICKERS_DIR, outName), buf);
+        writeFileSync(path.join(stickersDir, outName), buf);
+        const r2 = await mirrorBufferToR2Quietly(
+          getStickerR2Key(outName, { candidate: false }),
+          buf,
+          mimeFromFilename(outName),
+        );
         const tags = deriveTagsFromName(origName, pack.baseTags);
         const emotion = pickPrimaryEmotion(tags, pack.defaultEmotion);
         const entry = {
@@ -707,12 +742,14 @@ export async function fetchCuratedPacks(packIds = [], { perPack = 8 } = {}) {
           description: origName.replace(/\.[^.]+$/, '').slice(0, 50),
           source: `ChineseBQB/${pack.id}`,
           disabled: false,
+          public_url: r2?.publicUrl || null,
+          r2_ref: r2?.storageRef || null,
           created_at: new Date().toISOString(),
         };
         manifest.stickers.push(entry);
         existingFiles.add(outName);
         existingIds.add(id);
-        addedItems.push({ ...entry, url: `/api/stickers/file/${encodeURIComponent(outName)}` });
+        addedItems.push({ ...entry, url: buildStickerPublicOrProxyUrl(outName, entry.public_url, { candidate: false }) });
         added++;
       } catch (e) {
         errors.push(`${pack.name}/${origName}: ${e.message}`);
@@ -797,14 +834,19 @@ export async function generateCustomSticker({
   saveAsCandidate = false,
 } = {}) {
   const { buf, ext, emotion: emoKey } = await generateStickerImageBuffer({ companion, emotion, promptHint, style });
-  ensureDirs();
+  const { stickersDir, candidatesDir } = ensureDirs();
   const stamp = Date.now().toString(36);
   const rand = crypto.randomBytes(2).toString('hex');
   const slug = slugifyAscii(emoKey, 'emo');
   const id = `ai_${slug}_${stamp}_${rand}`;
   const outName = `${id}.${ext}`;
-  const destDir = saveAsCandidate ? CANDIDATES_DIR : STICKERS_DIR;
+  const destDir = saveAsCandidate ? candidatesDir : stickersDir;
   writeFileSync(path.join(destDir, outName), buf);
+  const r2 = await mirrorBufferToR2Quietly(
+    getStickerR2Key(outName, { candidate: saveAsCandidate }),
+    buf,
+    mimeFromFilename(outName),
+  );
 
   const finalTags = normalizeTags([emoKey, 'ai', style, ...normalizeTags(tags)]);
   const desc = promptHint ? String(promptHint).slice(0, 40) : `AI 定制 · ${emoKey}`;
@@ -812,7 +854,9 @@ export async function generateCustomSticker({
   if (saveAsCandidate) {
     return {
       file: outName,
-      url: `/api/stickers/candidate/${encodeURIComponent(outName)}`,
+      url: buildStickerPublicOrProxyUrl(outName, r2?.publicUrl, { candidate: true }),
+      public_url: r2?.publicUrl || null,
+      r2_ref: r2?.storageRef || null,
       tags: finalTags,
       emotion: emoKey,
       description: desc,
@@ -828,13 +872,15 @@ export async function generateCustomSticker({
     description: desc,
     source: 'ai-generated',
     disabled: false,
+    public_url: r2?.publicUrl || null,
+    r2_ref: r2?.storageRef || null,
     created_at: new Date().toISOString(),
   };
   const manifest = readManifestRaw();
   manifest.stickers.unshift(entry);
   writeManifestRaw(manifest);
-  log('info', `[StickerStudio] AI generated sticker id=${id} emotion=${emoKey}`);
-  return { ...entry, url: `/api/stickers/file/${encodeURIComponent(outName)}` };
+  log('info', `[StickerStudio] AI generated sticker id=${id} emotion=${emoKey} r2=${Boolean(r2?.storageRef)}`);
+  return { ...entry, url: buildStickerPublicOrProxyUrl(outName, entry.public_url, { candidate: false }) };
 }
 
 // ─── 4. 心愿收藏箱（聊天缺标签时后台异步记录 & 收集候选） ───────────────────
@@ -917,12 +963,19 @@ async function searchCuratedCandidateForTag(tag) {
     const buf = await fetchBufferWithLimit(rawUrl, MAX_REMOTE_BYTES, 15000);
     const ext = path.extname(matched.name).toLowerCase() || '.png';
     const fname = `cand_${slugifyAscii(lower, 'tag')}_${Date.now().toString(36)}${ext}`;
-    ensureDirs();
-    writeFileSync(path.join(CANDIDATES_DIR, fname), buf);
+    const { candidatesDir } = ensureDirs();
+    writeFileSync(path.join(candidatesDir, fname), buf);
+    const r2 = await mirrorBufferToR2Quietly(
+      getStickerR2Key(fname, { candidate: true }),
+      buf,
+      mimeFromFilename(fname),
+    );
     const tags = normalizeTags([lower, ...deriveTagsFromName(matched.name, pack.baseTags)]);
     return {
       file: fname,
-      url: `/api/stickers/candidate/${encodeURIComponent(fname)}`,
+      url: buildStickerPublicOrProxyUrl(fname, r2?.publicUrl, { candidate: true }),
+      public_url: r2?.publicUrl || null,
+      r2_ref: r2?.storageRef || null,
       tags,
       emotion: pickPrimaryEmotion(tags, lower),
       description: matched.name.replace(/\.[^.]+$/, '').slice(0, 50),
@@ -954,10 +1007,13 @@ export async function fulfillStickerWish(wishId, { strategy = 'auto', companion 
   if (wish.candidate?.file && wish.candidate.file !== candidate.file) {
     const oldPath = resolveStickerFilePath(wish.candidate.file, { candidate: true });
     if (oldPath) { try { unlinkSync(oldPath); } catch { /* ignore */ } }
+    if (wish.candidate.r2_ref) deleteAsset(wish.candidate.r2_ref).catch(() => {});
   }
 
   wish.candidate = {
     file: candidate.file,
+    public_url: candidate.public_url || null,
+    r2_ref: candidate.r2_ref || null,
     tags: candidate.tags,
     emotion: candidate.emotion,
     description: candidate.description,
@@ -968,17 +1024,23 @@ export async function fulfillStickerWish(wishId, { strategy = 'auto', companion 
   writeWishlistRaw(wl);
 
   if (wl.auto_approve) {
-    const approved = approveStickerWish(wish.id);
+    const approved = await approveStickerWish(wish.id);
     return { auto_approved: true, sticker: approved };
   }
 
   return {
     auto_approved: false,
-    wish: { ...wish, candidate: { ...wish.candidate, url: `/api/stickers/candidate/${encodeURIComponent(candidate.file)}` } },
+    wish: {
+      ...wish,
+      candidate: {
+        ...wish.candidate,
+        url: buildStickerPublicOrProxyUrl(candidate.file, candidate.public_url, { candidate: true }),
+      },
+    },
   };
 }
 
-export function approveStickerWish(wishId, overrides = {}) {
+export async function approveStickerWish(wishId, overrides = {}) {
   const wl = readWishlistRaw();
   const idx = wl.wishes.findIndex(w => w.id === wishId);
   if (idx === -1) throw new Error('心愿记录不存在');
@@ -988,10 +1050,25 @@ export function approveStickerWish(wishId, overrides = {}) {
   const candPath = resolveStickerFilePath(wish.candidate.file, { candidate: true });
   if (!candPath) throw new Error('候选图片已丢失，请重新收集');
 
+  const { stickersDir } = ensureDirs();
   const ext = path.extname(wish.candidate.file) || '.png';
   const id = `wish_${slugifyAscii(wish.tag, 'tag')}_${Date.now().toString(36)}`;
   const destName = `${id}${ext}`;
-  renameSync(candPath, path.join(STICKERS_DIR, destName));
+  const destPath = path.join(stickersDir, destName);
+  renameSync(candPath, destPath);
+
+  let r2 = null;
+  try {
+    const buf = readFileSync(destPath);
+    r2 = await mirrorBufferToR2Quietly(
+      getStickerR2Key(destName, { candidate: false }),
+      buf,
+      mimeFromFilename(destName),
+    );
+  } catch { /* fail-open */ }
+  if (wish.candidate.r2_ref) {
+    deleteAsset(wish.candidate.r2_ref).catch(() => {});
+  }
 
   const tags = normalizeTags(overrides.tags || wish.candidate.tags || [wish.tag]);
   const emotion = String(overrides.emotion || wish.candidate.emotion || wish.tag || 'cute').toLowerCase();
@@ -1003,6 +1080,8 @@ export function approveStickerWish(wishId, overrides = {}) {
     description: String(overrides.description || wish.candidate.description || wish.tag).slice(0, 60),
     source: wish.candidate.source || 'wishlist',
     disabled: false,
+    public_url: r2?.publicUrl || null,
+    r2_ref: r2?.storageRef || null,
     created_at: new Date().toISOString(),
   };
 
@@ -1012,8 +1091,8 @@ export function approveStickerWish(wishId, overrides = {}) {
 
   wl.wishes.splice(idx, 1);
   writeWishlistRaw(wl);
-  log('info', `[StickerWish] approved wish=${wishId} -> sticker=${id}`);
-  return { ...entry, url: `/api/stickers/file/${encodeURIComponent(destName)}` };
+  log('info', `[StickerWish] approved wish=${wishId} -> sticker=${id} r2=${Boolean(r2?.storageRef)}`);
+  return { ...entry, url: buildStickerPublicOrProxyUrl(destName, entry.public_url, { candidate: false }) };
 }
 
 export function dismissStickerWish(wishId) {
@@ -1025,6 +1104,9 @@ export function dismissStickerWish(wishId) {
   if (removed?.candidate?.file) {
     const full = resolveStickerFilePath(removed.candidate.file, { candidate: true });
     if (full) { try { unlinkSync(full); } catch { /* ignore */ } }
+  }
+  if (removed?.candidate?.r2_ref) {
+    deleteAsset(removed.candidate.r2_ref).catch(() => {});
   }
   return true;
 }

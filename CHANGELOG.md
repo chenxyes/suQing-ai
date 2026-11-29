@@ -4,7 +4,14 @@
 
 ---
 
-## [Unreleased] - 2026-11-28
+## [Unreleased] - 2026-11-29
+
+### Added
+- **全站静态媒体全面接入 Cloudflare R2 双写与 CDN 直连加速（抖音工作台、表情包工坊、约会照、角色定妆照与本人形象照）**：
+  - **个人抖音工作台（`src/plugins/publishers/douyin_studio.mjs`、`src/db.mjs`、`src/api.mjs`、`public/app/studio.*`）**：合成的配图（`img_*.png`）、口播配音（`voiceover.mp3`）与 9:16 短视频（`douyin_9x16.mp4`）在保留本地热缓存供 Sidecar 极速上传的同时自动双写至 R2 并持久化 `media_public_urls_json`；前端直出 CDN 预览/播放/下载，彻底解决跨洋隧道拉大图卡「加载中…」，且在 R2 不可用或未配置时自动无感回退鉴权代理；同步在 CSP 头放行 `media-src https:`。
+  - **表情包工坊与心愿收藏箱（`src/stickers.mjs`、`src/sticker_studio.mjs`、`src/api.mjs`）**：手动上传、精选拉取、AI 定制与心愿候选图全部双写至 R2（`stickers/`、`stickers/candidates/`）并直出 CDN，删除或拒绝心愿时同步清理 R2 对象；同时在容器环境（`XIYU_DATA_DIR`）自动将可写目录迁移至 `${XIYU_DATA_DIR}/stickers` 并幂等拷贝内置存量表情包，修复只读 `/app/assets/stickers` `EACCES` 与容器重建丢失风险。
+  - **约会剧场照片、本人形象照与角色定妆照（`src/date_mode.mjs`、`src/api.mjs`、`public/app/dashboard.*`）**：锁脸上传/锁定角色定妆照、本人形象照与约会打卡照/赛博合影均双写至 R2 并透出 CDN 直链，控制台左侧大舞台与约会面板优先直连 CDN 并在异常时自动回退鉴权代理，后端代理端点亦支持本地缺档时自动从 R2 回源。
+  - **存量媒体一键同步工具与回归测试（`scripts/sync_media_to_r2.mjs`、`scripts/phase4_assets_check.mjs`）**：新增幂等 CLI `scripts/sync_media_to_r2.mjs`（支持 `--dry` 预览）一键将历史本地静态媒体镜像至 R2 并回填直链，并在 `phase4_assets_check.mjs` 补齐抖音素材、表情包与约会/形象照 R2 双写断言。
 
 ### Fixed
 - **修复自定义 Vision「测试连接」报错 `undefined/chat/completions`（`src/providers/vision.mjs`）**：
