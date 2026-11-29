@@ -386,6 +386,54 @@ try {
     '抖音工作台配音必须镜像至 R2 并返回 CDN 直链',
   );
 
+  // 6a-2. 抖音工作台「人物一律 Q 版小人」约束 + 苏晴/本人 Q 版三视图 R2 双写与参考图自动绑定
+  const compChibiSaved = await douyinStudio.saveSocialChibiRef(99, 'companion', Buffer.alloc(180, 11), 'image/png');
+  const userChibiSaved = await douyinStudio.saveSocialChibiRef(99, 'user', Buffer.alloc(180, 22), 'image/png');
+  assert.equal(compChibiSaved.configured, true);
+  assert.ok(compChibiSaved.public_url.startsWith('https://assets.example.com/social_studio/c_99/chibi_refs/companion_'));
+  assert.equal(userChibiSaved.configured, true);
+  assert.ok(userChibiSaved.public_url.startsWith('https://assets.example.com/social_studio/c_99/chibi_refs/user_'));
+
+  const chibiDraft = database.createSocialDraft(99, {
+    platform: 'douyin',
+    format: 'image_post',
+    title: '周末一起吃火锅',
+    caption: '两个人吃得超开心',
+    visual_prompts: [
+      'A happy couple eating hotpot together at a cozy table',
+      'Close-up of a steaming hotpot pot on a wooden table, no people',
+    ],
+  });
+  const capturedStudioGenCalls = [];
+  await douyinStudio.renderDouyinDraftAssets(compPublic, chibiDraft, {
+    deps: {
+      generateImage: async (p, opts) => {
+        capturedStudioGenCalls.push({ prompt: p, opts });
+        return tinyPngDataUrl;
+      },
+      synthesizeTts: async () => null,
+      detectFfmpeg: () => ({ available: false, version: null }),
+    },
+  });
+  assert.equal(capturedStudioGenCalls.length, 2);
+  assert.ok(
+    capturedStudioGenCalls[0].prompt.includes('MANDATORY Q-VERSION CHIBI CHARACTER RULE'),
+    '含双人人物的抖音配图必须注入 Q 版小人铁律',
+  );
+  assert.ok(
+    Array.isArray(capturedStudioGenCalls[0].opts.referenceImage) && capturedStudioGenCalls[0].opts.referenceImage.length === 2,
+    '双人同框场景必须自动挂载苏晴 + 本人两张 Q 版三视图参考图',
+  );
+  assert.equal(capturedStudioGenCalls[0].opts.skipBeautify, true, 'Q 版插画必须跳过人像美颜滤镜');
+  assert.ok(
+    capturedStudioGenCalls[1].prompt.includes('Q-version chibi'),
+    '纯静物画面也应携带人物 Q 版化兜底约束',
+  );
+  assert.equal(capturedStudioGenCalls[1].opts.referenceImage, undefined, '无人静物画面不应硬传人物三视图');
+  assert.equal(douyinStudio.deleteSocialChibiRef(99, 'companion'), true);
+  assert.equal(douyinStudio.deleteSocialChibiRef(99, 'user'), true);
+  assert.equal(douyinStudio.getSocialChibiRefs(99).companion.configured, false);
+
   // 6b. 表情包工坊双写至 R2 + CDN 直链展示 + 删除联动清理 R2
   process.env.STICKERS_DIR = join(tmpDir, 'stickers');
   const stickerStudio = await import('../src/sticker_studio.mjs');

@@ -98,9 +98,59 @@
             <button type="button" data-filter="active" class="draft-filter-btn px-3 py-1 text-xs rounded-full border border-line bg-white text-mute">草稿 / 待发布 (<span id="cntActive">0</span>)</button>
             <button type="button" data-filter="published" class="draft-filter-btn px-3 py-1 text-xs rounded-full border border-line bg-white text-mute">✅ 已发布归档 (<span id="cntPublished">0</span>)</button>
           </div>
-          <span class="text-[11px] text-mute">严格隔离 1v1 私人记忆 · 支持预览放大、下载、Sidecar 推送与单向回流</span>
+          <span class="text-[11px] text-mute">严格隔离 1v1 私人记忆 · 人物配图强制 Q 版小人 · 支持 Sidecar 私密推送</span>
         </div>
       </div>
+
+      <!-- Q 版人物三视图配置（公域抖音人物一律 Q 版化） -->
+      <details id="chibiRefPanel" class="card p-3.5 text-xs">
+        <summary class="flex items-center justify-between gap-2 flex-wrap cursor-pointer list-none select-none">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="font-bold text-ink">🎨 Q 版小人三视图配置</span>
+            <span class="pill bg-sakura-soft text-sakura-deep">铁律：凡含人物一律 Q 版化</span>
+            <span id="chibiCompanionPill" class="pill bg-gray-100 text-mute">苏晴三视图 · 未配置</span>
+            <span id="chibiUserPill" class="pill bg-gray-100 text-mute">我的三视图 · 未配置</span>
+          </div>
+          <span class="text-[11px] text-sakura-deep font-semibold">展开 / 上传 ▾</span>
+        </summary>
+        <div class="mt-3 pt-3 border-t border-line space-y-2.5">
+          <p class="text-[11px] text-mute leading-relaxed">
+            抖音配图若出现苏晴、苏晴与你同框、或任何其他人物形象，均强制统一绘制为 Q 版小人。上传下方三视图后，生图将自动绑定参考图保持人物形象高度一致（同步存 R2 CDN）。
+          </p>
+          <div class="grid sm:grid-cols-2 gap-3">
+            <!-- 苏晴 Q 版三视图 -->
+            <div class="p-3 rounded-xl bg-cloud border border-line flex items-center gap-3">
+              <div id="chibiThumbCompanion" class="w-20 h-20 rounded-xl border border-line bg-white flex items-center justify-center text-[10px] text-mute overflow-hidden shrink-0">未上传</div>
+              <div class="min-w-0 flex-1 space-y-1.5">
+                <div class="font-bold text-ink">👧 苏晴 Q 版小人三视图</div>
+                <div id="chibiMetaCompanion" class="text-[11px] text-mute truncate">未配置（纯文本 Q 版绘制）</div>
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <label class="px-2.5 py-1 text-[11px] rounded-full border border-sakura text-sakura-deep bg-white hover:bg-sakura-soft/40 font-semibold cursor-pointer">
+                    上传 / 更换
+                    <input id="chibiInputCompanion" type="file" accept="image/png,image/jpeg,image/webp" class="hidden" />
+                  </label>
+                  <button id="chibiDelCompanion" type="button" class="hidden px-2 py-1 text-[11px] text-mute hover:text-red-600">清除</button>
+                </div>
+              </div>
+            </div>
+            <!-- 我的 Q 版三视图 -->
+            <div class="p-3 rounded-xl bg-cloud border border-line flex items-center gap-3">
+              <div id="chibiThumbUser" class="w-20 h-20 rounded-xl border border-line bg-white flex items-center justify-center text-[10px] text-mute overflow-hidden shrink-0">未上传</div>
+              <div class="min-w-0 flex-1 space-y-1.5">
+                <div class="font-bold text-ink">🧑 我的形象 Q 版小人三视图</div>
+                <div id="chibiMetaUser" class="text-[11px] text-mute truncate">未配置（双人同框时自动绑定）</div>
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <label class="px-2.5 py-1 text-[11px] rounded-full border border-sakura text-sakura-deep bg-white hover:bg-sakura-soft/40 font-semibold cursor-pointer">
+                    上传 / 更换
+                    <input id="chibiInputUser" type="file" accept="image/png,image/jpeg,image/webp" class="hidden" />
+                  </label>
+                  <button id="chibiDelUser" type="button" class="hidden px-2 py-1 text-[11px] text-mute hover:text-red-600">清除</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </details>
 
       <div id="draftList" class="grid lg:grid-cols-2 gap-3.5 text-sm text-mute">加载中…</div>
     </section>
@@ -207,7 +257,7 @@
           </label>
           <label class="flex items-center gap-2 cursor-pointer">
             <input id="scDraftOnly" type="checkbox" class="accent-sakura-deep" checked />
-            <span>仅上传到抖音草稿箱（取消勾选则直接公开发布）</span>
+            <span>仅推送为私密作品「仅自己可见」（可在内容管理/手机抖音查看后改公开；取消则直接公开发布）</span>
           </label>
           <div class="flex items-center justify-between gap-2 pt-1">
             <span class="text-mute">每日自主发稿上限（1-3 条）</span>
@@ -256,6 +306,6 @@
     </div>
   </div>
 
-  <script src="/app/studio.js?v=2" defer></script>
+  <script src="/app/studio.js?v=3" defer></script>
 </body>
 </html>
