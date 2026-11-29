@@ -52,7 +52,7 @@ import { recordStickerWish } from './sticker_studio.mjs';
 import { detectTeaching, buildShapingConfirmHint, buildShapingPromptHint } from './shaping.mjs';
 import { buildWorksPromptHint } from './current_works.mjs';   // v1.21.4 PR-W2 表达层注入
 import { buildRealityFacts, isNightShanghai } from './utils/reality_facts.mjs';   // v1.21.4 PR-W3 统一真实世界事实层
-import { uploadFile, readMediaBuffer } from './media.mjs';
+import { uploadFile, readMediaBuffer, downloadInboundImage } from './media.mjs';
 import { safeOutboundReply, inboundIsBlocked, detectSafetyRisk, detectCrisisLevel, buildCrisisReply, scrubPersonaLeak, scrubPhotoImpersonation, scrubConflictRedline, scrubFabricatedIllness, scrubPeriodDisclosure } from './moderation.mjs';
 import { runArcSignalTick, getArcExpressionContext } from './relationship_arc_runtime.mjs';
 import { applyCrisisOverride, userRaisedMemoryTopic } from './relationship_arc.mjs';
@@ -568,19 +568,19 @@ export async function handleMessage(rawMsg, botContext = {}) {
       userText = msg.text;
 
     } else if (msg.msgType === 'image') {
-      const cdnUrl = msg.imageItem?.cdn_url
-        ?? msg.imageItem?.thumb_cdn_url
-        ?? msg.imageItem?.url
-        ?? null;
-      if (cdnUrl) {
-        log('info', `[Bot] 下载图片 ${cdnUrl.slice(0, 60)}`);
-        const buf = await fetchBuffer(cdnUrl);
-        if (buf) inboundImage = { buffer: buf, mime: 'image/jpeg' };
-        userText = buf
-          ? `[他发了一张图片，内容：${await recognizeImage(buf, 'image/jpeg')}]`
-          : '[他发了一张图片，但下载失败]';
-      } else {
-        userText = '[他发了一张图片]';
+      try {
+        const downloaded = await downloadInboundImage(msg.imageItem);
+        if (downloaded?.buffer?.length) {
+          inboundImage = { buffer: downloaded.buffer, mime: downloaded.mime || 'image/jpeg' };
+          log('info', `[Bot] 入站图片下载成功 bytes=${downloaded.buffer.length} mime=${inboundImage.mime} decrypted=${downloaded.decrypted}`);
+          userText = `[他发了一张图片，内容：${await recognizeImage(downloaded.buffer, inboundImage.mime)}]`;
+        } else {
+          log('warn', `[Bot] 入站图片无可用下载地址 imageItemKeys=${Object.keys(msg.imageItem || {}).join(',')}`);
+          userText = '[他发了一张图片]';
+        }
+      } catch (imgErr) {
+        log('warn', `[Bot] 入站图片下载/解密失败: ${imgErr.message}`);
+        userText = '[他发了一张图片，但下载失败]';
       }
 
     } else if (msg.msgType === 'voice') {
@@ -1243,6 +1243,7 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
             generateWardrobeTryonImage(companion, tryonItem, {
               composeWithWearing: true,
               poseId: wardrobeOutcome.poseId || null,
+              preferFullBody: wardrobeOutcome.intent === 'today_ootd_photo' || wardrobeOutcome.intent === 'autonomous_style',
             }),
             PHOTO_GEN_TIMEOUT_MS,
             'wardrobe tryon gen',
@@ -1490,16 +1491,4 @@ async function postProcess(companion, userMsg, botReply, memoryOptions = {}) {
     await extractAndUpdateUserProfile(companion.id, companion.user_id, userMsg, memoryOptions);
   }
 
-}
-
-async function fetchBuffer(url) {
-  try {
-    const { default: fetch } = await import('node-fetch');
-    const resp = await fetch(url, { signal: AbortSignal.timeout(20_000) });
-    if (!resp.ok) return null;
-    return Buffer.from(await resp.arrayBuffer());
-  } catch (e) {
-    log('warn', `[Bot] fetchBuffer 失败: ${e.message}`);
-    return null;
-  }
 }

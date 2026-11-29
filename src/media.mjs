@@ -41,6 +41,71 @@ function encryptAesEcb(plaintext, key) {
   return Buffer.concat([cipher.update(plaintext), cipher.final()]);
 }
 
+function decryptAesEcb(ciphertext, key) {
+  const decipher = crypto.createDecipheriv('aes-128-ecb', key, null);
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+}
+
+function parseInboundAesKey(imageItem) {
+  const rawHex = String(imageItem?.aeskey || imageItem?.aes_key || '').trim();
+  if (/^[0-9a-fA-F]{32}$/.test(rawHex)) return Buffer.from(rawHex, 'hex');
+  const b64 = String(imageItem?.media?.aes_key || imageItem?.aes_key || '').trim();
+  if (!b64) return null;
+  if (/^[0-9a-fA-F]{32}$/.test(b64)) return Buffer.from(b64, 'hex');
+  const decoded = Buffer.from(b64, 'base64');
+  if (decoded.length === 16) return decoded;
+  const asUtf8 = decoded.toString('utf8').trim();
+  if (/^[0-9a-fA-F]{32}$/.test(asUtf8)) return Buffer.from(asUtf8, 'hex');
+  return null;
+}
+
+function detectImageMime(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 12) return null;
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) return 'image/gif';
+  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+  return null;
+}
+
+/**
+ * 入站微信图片下载与解密（对称于 uploadFile / voice_inbound.mjs）：
+ * 支持 media.full_url、media.encrypt_query_param（拼接 CDN download）及旧版明文 cdn_url/url；
+ * 若带 aeskey / media.aes_key 且密文尚未是明文图片头，自动执行 AES-128-ECB 解密。
+ */
+export async function downloadInboundImage(imageItem, { timeoutMs = 25_000, cdnBaseUrl = CDN_BASE_URL } = {}) {
+  if (!imageItem || typeof imageItem !== 'object') return null;
+  const encryptParam = String(imageItem?.media?.encrypt_query_param || imageItem?.encrypt_query_param || '').trim();
+  const url = String(
+    imageItem?.media?.full_url
+    || imageItem?.full_url
+    || (encryptParam ? `${cdnBaseUrl.replace(/\/+$/, '')}/download?encrypted_query_param=${encodeURIComponent(encryptParam)}` : '')
+    || imageItem?.cdn_url
+    || imageItem?.thumb_cdn_url
+    || imageItem?.url
+    || '',
+  ).trim();
+  if (!url) return null;
+
+  const res = await fetchWithTimeout(url, { method: 'GET' }, timeoutMs);
+  if (!res.ok) throw new Error(`inbound image download HTTP ${res.status}`);
+  let buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length < 16) throw new Error(`inbound image too small (${buf.length}B)`);
+
+  let mime = detectImageMime(buf);
+  const aesKey = parseInboundAesKey(imageItem);
+  if (!mime && aesKey && buf.length % 16 === 0) {
+    buf = decryptAesEcb(buf, aesKey);
+    mime = detectImageMime(buf);
+  }
+  return {
+    buffer: buf,
+    mime: mime || 'image/jpeg',
+    decrypted: Boolean(aesKey),
+    url,
+  };
+}
+
 function classifyMedia(fileName, mediaTypeOverride = null) {
   // 显式覆盖优先（caller 说"这是 voice"就当 voice，不靠后缀猜）
   if (mediaTypeOverride === 'voice') {

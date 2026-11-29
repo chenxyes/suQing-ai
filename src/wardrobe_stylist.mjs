@@ -71,16 +71,83 @@ export function detectAutonomousStyleRequest(text = '') {
   };
 }
 
+const OOTD_SUBJECT_RE = /(?:今日|今天|今儿|现在|身上|这身|这一套).{0,6}(?:穿[了的着啥什么]|穿搭|打扮|造型|衣服|套装|裙子|战袍)|今日穿搭|今天的穿搭|今天穿搭|这身穿搭|全身穿搭|ootd|OOTD/u;
+const OOTD_SHOW_RE = /看看|瞅瞅|瞧瞧|给我看|发(?:我|给|一?张|来|过来)?|拍(?:一?张|个|给)?|自拍|照片|上身|晒|展示|来一?张|欣赏/u;
+const WARDROBE_SOFT_CUE_RE = /穿|穿搭|衣服|裙子?|外套|裤子?|鞋|包|搭配|造型|打扮|OOTD|ootd|一身|套装|战袍|换身/u;
+
 /**
- * 识别对话中“想看她今日穿搭照片”的自然口令（微信 + 网页双端共享）。
+ * 识别对话中“想看她今日穿搭照片”的自然口令（柔性语义双线索，兼容任意语序和语气词）。
  */
 export function detectTodayOotdPhotoRequest(text = '') {
   const s = String(text || '').trim();
-  if (!s || s.length > 100) return null;
-  const hit = /(拍|发|给|看看|瞅瞅|晒).{0,10}(今日穿搭|今天穿[的了啥什么]|今天这身|OOTD|ootd)/u.test(s)
-    || /(今日穿搭|今天穿[的了啥什么]|今天这身|OOTD|ootd).{0,10}(拍|发|照片|自拍|看看|给我看)/u.test(s);
-  if (!hit) return null;
-  return { kind: 'today_ootd_photo' };
+  if (!s || s.length > 140) return null;
+  if (OOTD_SUBJECT_RE.test(s) && OOTD_SHOW_RE.test(s)) {
+    return { kind: 'today_ootd_photo' };
+  }
+  if (/(?:看看|拍|发|晒|展示).{0,6}(?:穿搭|OOTD|ootd)/u.test(s)) {
+    return { kind: 'today_ootd_photo' };
+  }
+  return null;
+}
+
+/**
+ * 柔性快判 + 轻量 LLM 兜底的穿搭/主理人意图分类器（仅在含软关键词且快判未命中时触发 LLM，普通闲聊零额外成本）。
+ */
+export async function classifyWardrobeTalkIntentSmart(text = '', deps = {}) {
+  const s = String(text || '').trim();
+  if (!s || s.length > 160) return null;
+
+  const autoFast = detectAutonomousStyleRequest(s);
+  if (autoFast) return autoFast;
+
+  const ootdFast = detectTodayOotdPhotoRequest(s);
+  if (ootdFast) return ootdFast;
+
+  if (!WARDROBE_SOFT_CUE_RE.test(s)) return null;
+  if (deps.allowLlm === false) return null;
+
+  const askLlm = deps.extractJson || extractStructuredInfo;
+  try {
+    const prompt = [
+      '判断下面这句发给虚拟伴侣的话是否属于以下衣橱穿搭拍照意图之一：',
+      '1. "today_ootd_photo"：想看她今天/现在穿了什么、想看她今日穿搭/打扮/造型照片（例如“你今天穿了什么啊，给我看看呗”“展示一下你今天的战袍”“今天打扮成啥样了发来看看”）。',
+      '2. "autonomous_style"：把今天穿什么/怎么搭的决定权交给她自己挑选（如果同时想看照片则 want_photo=true）。',
+      '3. "none"：只是普通聊衣服、回忆或无关闲聊，并没有要求看今日穿搭照也没有让她自己挑衣服。',
+      `原话：「${s}」`,
+      '只返回严格 JSON：{"kind":"today_ootd_photo|autonomous_style|none","want_photo":false}',
+    ].join('\n');
+    const raw = await Promise.race([
+      askLlm(prompt, { maxTokens: 60 }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 5000)),
+    ]);
+    const parsed = parseStylistJson(typeof raw === 'string' ? raw : JSON.stringify(raw || ''));
+    if (parsed?.kind === 'today_ootd_photo') {
+      log('info', `[WardrobeStylist] LLM 意图兜底命中 today_ootd_photo text="${s.slice(0, 40)}"`);
+      return { kind: 'today_ootd_photo', viaLlm: true };
+    }
+    if (parsed?.kind === 'autonomous_style') {
+      log('info', `[WardrobeStylist] LLM 意图兜底命中 autonomous_style wantPhoto=${Boolean(parsed.want_photo)} text="${s.slice(0, 40)}"`);
+      return { kind: 'autonomous_style', wantPhoto: Boolean(parsed.want_photo), occasion: s.slice(0, 40), viaLlm: true };
+    }
+  } catch { /* fail-open */ }
+  return null;
+}
+
+/**
+ * 判断姿势是否适合展示完整全身/大半身穿搭（过滤掉上半身特写与 CLOSE_SELFIE，避免今日穿搭被拍成大头照）。
+ */
+export function isFullBodyFriendlyPose(pose) {
+  if (!pose) return false;
+  if (pose.shotMode === 'CLOSE_SELFIE') return false;
+  const framing = String(pose.framingLabel || '');
+  if (/上半身|特写|大头|近景/.test(framing)) return false;
+  const id = String(pose.id || '').toLowerCase();
+  if (id.includes('upper') || id.includes('closeup') || id.includes('selfie_face')) return false;
+  const prompt = String(pose.posePrompt || '').toLowerCase();
+  if (/^\s*(?:upper body|close-?up|portrait|headshot)\b/.test(prompt) && !/full[- ]body|head[- ]to[- ]toe|standing/.test(prompt)) {
+    return false;
+  }
+  return true;
 }
 
 function currentSeasonZh(now = new Date()) {
@@ -152,10 +219,11 @@ export async function decideSuQingOutfitAndPose(companion, {
   const allPresets = allowPresets ? listOutfitPresets() : [];
   const allPoses = listPoses({ kind: 'solo' });
 
-  // 采样候选控制上下文体积（保持 LLM 响应快且多样）
+  // 采样候选控制上下文体积；姿势优先筛选全身/镜面构图，避免晨间自主穿搭被上半身特写占满
   const seasonalPresets = allPresets.filter(p => p.color === season || (p.styleTags || []).includes(season));
   const presetPool = [...seasonalPresets.slice(0, 14), ...allPresets.filter(p => !seasonalPresets.includes(p)).slice(0, 10)].slice(0, 20);
-  const posePool = allPoses.slice(0, 28);
+  const fullBodyPoses = allPoses.filter(isFullBodyFriendlyPose);
+  const posePool = (fullBodyPoses.length >= 4 ? fullBodyPoses : allPoses).slice(0, 28);
 
   let todayScheduleText = '';
   try {

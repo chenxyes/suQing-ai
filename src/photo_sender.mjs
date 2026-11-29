@@ -176,16 +176,15 @@ function aspectPromptHint(aspect) {
 
 const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
 
-async function writeConvertedPhoto(url, companionId, aspect = '3:4') {
+async function writeConvertedPhoto(url, companionId, aspect = '3:4', { preserveFullFrame = false } = {}) {
   const targetDir = resolveWritablePhotoDir();
   const ts = Date.now();
   const outName = `scene_${companionId}_${ts}.webp`;
   const outPath = path.join(targetDir, outName);
   const tmpPath = outPath + '.tmp';
-  // 目标尺寸按机位比例（曾无条件 1157^→crop 1024x1024：provider 出什么比例落地都成 1:1，
-  // photo 功能上线(v1.10.0)起全量方图——本函数是所有照片必经，这里是 1:1 的总根因）
+  // 目标尺寸按机位比例；普通自拍用精确 ${tw}x${th}^ 最小覆盖裁切，不再额外放大 1.13 倍白裁掉下半身；
+  // 衣橱全身试穿图与约会双人合影（preserveFullFrame=true）严禁裁剪，仅等比压 WebP 完整保留全身构图。
   const [tw, th] = (ASPECT_SIZE[aspect] || ASPECT_SIZE['3:4']).split('x').map(Number);
-  const cover = Math.ceil(Math.max(tw, th) * 1.13);
 
   try {
     let buf;
@@ -200,14 +199,17 @@ async function writeConvertedPhoto(url, companionId, aspect = '3:4') {
     }
     if (buf.length > MAX_PHOTO_BYTES) throw new Error(`图片过大 ${buf.length}B`);
     writeFileSync(tmpPath, buf);
+    const convertArgs = preserveFullFrame
+      ? [tmpPath, '-auto-orient', '-resize', '1080x1620>', '-strip', '-quality', '88', outPath]
+      : [
+          tmpPath, '-auto-orient',
+          '-resize', `${tw}x${th}^`,
+          '-gravity', 'north',                       // north：竖裁保住头部
+          '-crop', `${tw}x${th}+0+0`, '+repage',
+          '-strip', '-quality', '85', outPath,
+        ];
     await new Promise((resolve, reject) => {
-      const proc = spawn('convert', [
-        tmpPath, '-auto-orient',
-        '-resize', `${cover}x${cover}^`,
-        '-gravity', 'north',                       // north：竖裁保住头部
-        '-crop', `${tw}x${th}+0+0`, '+repage',
-        '-strip', '-quality', '85', outPath,
-      ]);
+      const proc = spawn('convert', convertArgs);
       proc.on('close', code => code === 0 ? resolve() : reject(new Error('convert code=' + code)));
       proc.on('error', reject);
     });
@@ -218,8 +220,8 @@ async function writeConvertedPhoto(url, companionId, aspect = '3:4') {
 }
 
 // 测试钩子（photo_aspect_smoke 专用）：转码卡口是比例防回归的核心断言点
-export async function __testWriteConvertedPhoto(url, companionId, aspect) {
-  return writeConvertedPhoto(url, companionId, aspect);
+export async function __testWriteConvertedPhoto(url, companionId, aspect, opts) {
+  return writeConvertedPhoto(url, companionId, aspect, opts);
 }
 
 function cooldownState(companion) {
@@ -545,7 +547,8 @@ export async function sendCompanionPhoto({
 
   let converted;
   try {
-    converted = await writeConvertedPhoto(generated.url, companion.id, aspect);
+    const preserveFullFrame = Boolean(preGeneratedImagePath && existsSync(preGeneratedImagePath));
+    converted = await writeConvertedPhoto(generated.url, companion.id, aspect, { preserveFullFrame });
     // v1.21.2: 尺寸落库（比例防回归数据源；arc-digest 出分布）
     try {
       const meta = await sharp(converted.outPath).metadata();
