@@ -3909,8 +3909,12 @@ router.patch('/companions/:id/wardrobe/:itemId', requireAuth, async (req, res) =
   const body = req.body || {};
   const existing = getWardrobeItem(id, itemId);
   if (!existing) return err(res, '衣橱单品不存在', 404);
-  const { isFullOutfitItem } = await import('./wardrobe.mjs');
-  const isFull = isFullOutfitItem(existing);
+  const { isFullOutfitItem, waitPendingWardrobeExtraction } = await import('./wardrobe.mjs');
+  if (body.action === 'wear') {
+    await waitPendingWardrobeExtraction(itemId);
+  }
+  const latestExisting = getWardrobeItem(id, itemId) || existing;
+  const isFull = isFullOutfitItem(latestExisting);
   const updated = body.action === 'wear'
     ? wearWardrobeItem(id, itemId, { replaceAllWearing: isFull || body.replace_wearing === true })
     : body.action === 'unwear'

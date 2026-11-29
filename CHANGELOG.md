@@ -18,6 +18,10 @@
   - **存量媒体一键同步工具与回归测试（`scripts/sync_media_to_r2.mjs`、`scripts/phase4_assets_check.mjs`）**：新增幂等 CLI `scripts/sync_media_to_r2.mjs`（支持 `--dry` 预览）一键将历史本地静态媒体镜像至 R2 并回填直链，并在 `phase4_assets_check.mjs` 补齐抖音素材、表情包与约会/形象照 R2 双写断言。
 
 ### Fixed
+- **升级聊天发图送礼为「整套多件识别 + 自动去人物去背透明平铺图 + 拆箱穿/上衣连衣裙互斥自动脱下」（`src/wardrobe.mjs`、`src/garment_extractor.mjs`、`src/db.mjs`、`src/api.mjs`、`scripts/wardrobe_tryon_check.mjs`）**：
+  - `analyzeWardrobeItem()` 升级为多件服饰拆解：发送整套穿搭（如「棒球服外套 + 百褶短裙 + 过膝袜」）或附言「一套/整套/套装」时，完整合并识别所有单品为 `整套穿搭`（`isFullOutfit=true`），不再退化成单件「上衣 · 衣服」。
+  - `handleInboundWardrobeTurn()` 新增自动去人物 + 去背景透明平铺 PNG 提取（在途快递后台异步提取并自动同步 R2，点击「提前拆箱穿」或试穿时平滑等待完成；即时试穿同步提取），展示柜与试穿照不再残留原图陌生模特与杂乱背景。
+  - 修复提前拆箱穿/换穿时原连衣裙仍保持「在穿」的问题：`isFullOutfitItem()` 同步识别「一套/整套/套装」，整套穿上自动脱下全部旧在穿单品；同时在 `wearWardrobeItem()` 增加连衣裙与普通上衣的槽位互斥保护。
 - **修复微信「先发文字、几秒后发图」送礼时丢图导致未创建在途快递 & 误触发自拍的问题（`src/bot.mjs`、`scripts/wardrobe_tryon_check.mjs`、`scripts/sync_media_to_r2.mjs`）**：
   - 修复 `src/bot.mjs`「发送前二次合并」递归调用 `processUserTurn` 时漏传 `_pend.inboundImages`（与 `userParts`）的 Bug，避免先发“给你买了一套新衣服，等拿到了看看合不合身”再发图时，合并重回丢失图片流导致衣橱未入库 `in_transit` 在途快递。
   - 新增入站媒体预处理计数（`inflightPreprocess`），当图片/语音仍在下载与 Vision 识别期间自动顺延同会话 burst 冲刷窗口，让「先文后图」在首轮即可自然合并。
