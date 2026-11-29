@@ -18,6 +18,11 @@
   - **存量媒体一键同步工具与回归测试（`scripts/sync_media_to_r2.mjs`、`scripts/phase4_assets_check.mjs`）**：新增幂等 CLI `scripts/sync_media_to_r2.mjs`（支持 `--dry` 预览）一键将历史本地静态媒体镜像至 R2 并回填直链，并在 `phase4_assets_check.mjs` 补齐抖音素材、表情包与约会/形象照 R2 双写断言。
 
 ### Fixed
+- **修复微信「先发文字、几秒后发图」送礼时丢图导致未创建在途快递 & 误触发自拍的问题（`src/bot.mjs`、`scripts/wardrobe_tryon_check.mjs`、`scripts/sync_media_to_r2.mjs`）**：
+  - 修复 `src/bot.mjs`「发送前二次合并」递归调用 `processUserTurn` 时漏传 `_pend.inboundImages`（与 `userParts`）的 Bug，避免先发“给你买了一套新衣服，等拿到了看看合不合身”再发图时，合并重回丢失图片流导致衣橱未入库 `in_transit` 在途快递。
+  - 新增入站媒体预处理计数（`inflightPreprocess`），当图片/语音仍在下载与 Vision 识别期间自动顺延同会话 burst 冲刷窗口，让「先文后图」在首轮即可自然合并。
+  - 将 `wardrobeOutcome.intent === 'order_delivery'` 纳入专用流判定，防止在途快递送礼被误判为「索要现场自拍」并错误回复「稍等 我拍一张」。
+  - 同步修正 `scripts/sync_media_to_r2.mjs` 约会表查询字段名（`photo_paths`）。
 - **修复自定义 Vision「测试连接」报错 `undefined/chat/completions`（`src/providers/vision.mjs`）**：
   - `testVisionProvider('custom')` 改为走 `customVision()`（读取用户配置的 `VISION_BASE_URL` 并放宽超时至 25s 兼容思考模型），不再读取 `REGISTRY.custom.baseURL`（`undefined`）。
 - **左侧人物主舞台防显示平铺图 + 截图提取自动试穿 + 在途快递倒计时提示 + Admin 凭据 Docker 持久化（`public/app/dashboard.*`、`src/api.mjs`、`src/garment_extractor.mjs`、`src/admin.mjs`）**：
