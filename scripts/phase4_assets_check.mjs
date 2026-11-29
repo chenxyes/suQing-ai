@@ -238,18 +238,70 @@ try {
   assert.ok(stylist.getWardrobeStylistNote(99)?.note.includes('温柔学院风'), '应持久化主理人搭配笔记');
   assert.ok(!JSON.stringify(picked).includes('用户'), '主理人搭配输出严禁包含禁用称谓');
 
-  // 验证主理人搭配笔记写入常驻衣橱 Prompt，且“看看今天穿了什么拍张照”触发 today_ootd_photo 并带自选姿势
+  // 验证主理人搭配笔记写入常驻衣橱 Prompt，且多种自然口语都能命中 today_ootd_photo 并带全身姿势
   const promptBlock = wardrobe.buildWardrobePromptBlock(99);
   assert.ok(promptBlock.includes('搭配小心思：') && promptBlock.includes('温柔学院风'), '常驻衣橱 Prompt 应包含苏晴的今日搭配小心思');
   assert.ok(stylist.detectTodayOotdPhotoRequest('看看你今天穿了什么，拍一张给我')?.kind === 'today_ootd_photo');
+  assert.ok(stylist.detectTodayOotdPhotoRequest('那现在小晴可以给我看看今天的穿搭吗')?.kind === 'today_ootd_photo');
+  assert.ok(stylist.detectTodayOotdPhotoRequest('你今天穿了什么啊，给我看看呗')?.kind === 'today_ootd_photo');
+  const llmOotd = await stylist.classifyWardrobeTalkIntentSmart('展示下你今儿的战袍呗', {
+    extractJson: async () => '{"kind":"today_ootd_photo","want_photo":true}',
+  });
+  assert.equal(llmOotd?.kind, 'today_ootd_photo', '柔性 LLM 兜底应识别任意创意穿搭口语');
+  assert.equal(stylist.isFullBodyFriendlyPose({ id: 'pw_pose_upper80v2_P003', framingLabel: '上半身', shotMode: 'CLOSE_SELFIE' }), false, '上半身特写姿势不应入选全身穿搭');
+  assert.equal(stylist.isFullBodyFriendlyPose({ id: 'mirror_peace', framingLabel: '全身镜面', shotMode: 'MIRROR_SELFIE' }), true);
+  assert.equal(wardrobe.detectGiftOrTryonIntent('给你买了一套衣服，等拿到了看看合不合身', { hasInboundImage: true }).kind, 'order_delivery', '微信发图+等拿到了应识别为在途快递入柜');
+
+  // 验证 iLink 入站图片 AES-128-ECB 解密与 MIME 自动识别
+  const mediaMod = await import('../src/media.mjs');
+  const crypto = await import('node:crypto');
+  const aesKeyHex = '0123456789abcdef0123456789abcdef';
+  const aesKeyBuf = Buffer.from(aesKeyHex, 'hex');
+  const plainPng = await sharp({ create: { width: 8, height: 8, channels: 3, background: { r: 255, g: 180, b: 200 } } }).png().toBuffer();
+  const cipher = crypto.createCipheriv('aes-128-ecb', aesKeyBuf, null);
+  const encPng = Buffer.concat([cipher.update(plainPng), cipher.final()]);
+  const cdnSrv = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+    res.end(encPng);
+  });
+  await new Promise(resolve => cdnSrv.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = cdnSrv.address().port;
+    const dec1 = await mediaMod.downloadInboundImage({
+      aeskey: aesKeyHex,
+      media: { full_url: `http://127.0.0.1:${port}/img1` },
+    });
+    assert.equal(dec1.mime, 'image/png');
+    assert.equal(Buffer.compare(dec1.buffer, plainPng), 0, 'aeskey hex 解密后应还原完整 PNG');
+    const dec2 = await mediaMod.downloadInboundImage({
+      media: {
+        encrypt_query_param: 'enc_param_demo',
+        aes_key: Buffer.from(aesKeyHex, 'utf8').toString('base64'),
+      },
+    }, { cdnBaseUrl: `http://127.0.0.1:${port}` });
+    assert.equal(dec2.mime, 'image/png');
+    assert.equal(Buffer.compare(dec2.buffer, plainPng), 0, 'media.aes_key base64 解密后应还原完整 PNG');
+  } finally {
+    cdnSrv.close();
+  }
+
+  // 验证衣橱全身试穿图（preserveFullFrame=true）发微信不裁剪，保留完整 2:3 竖版比例
+  const senderMod = await import('../src/photo_sender.mjs');
+  const tallBuf = await sharp({ create: { width: 1024, height: 1536, channels: 3, background: { r: 240, g: 220, b: 230 } } }).png().toBuffer();
+  const fullOut = await senderMod.__testWriteConvertedPhoto(`data:image/png;base64,${tallBuf.toString('base64')}`, 99, '3:4', { preserveFullFrame: true });
+  const fullMeta = await sharp(fullOut.outPath).metadata();
+  assert.ok(Math.abs((fullMeta.width / fullMeta.height) - (1024 / 1536)) < 0.02, `全身试穿图不得被裁成 3:4，实际 ${fullMeta.width}x${fullMeta.height}`);
+  rmSync(fullOut.outPath, { force: true });
+
   const ootdTurn = await wardrobe.handleInboundWardrobeTurn({
     companion: comp99,
-    userText: '拍张今日穿搭给我看看呗',
+    userText: '你今天穿了什么啊，给我看看呗',
     inboundImages: [],
+    allowLlmIntent: false,
   });
   assert.equal(ootdTurn?.intent, 'today_ootd_photo');
   assert.equal(ootdTurn?.shouldSendTryonPhoto, true);
-  assert.equal(ootdTurn?.poseId, 'mirror_peace', '今日穿搭拍照应自动沿用苏晴自己选定的姿势');
+  assert.equal(ootdTurn?.poseId, 'mirror_peace', '今日穿搭拍照应自动沿用苏晴自己选定的全身友好姿势');
 
   // 验证精选预设入柜去重匹配（有 preset_id 严格按 id；旧数据按 slot+name+visual_prompt 精确匹配，同名不同款绝不误撞）
   const presetOwned = database.createWardrobeItem({

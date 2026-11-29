@@ -7,6 +7,11 @@
 ## [Unreleased] - 2026-11-28
 
 ### Fixed
+- **微信入站加密图片解密 + 柔性语义/LLM 穿搭意图识别 + 微信发图防裁剪全身保留（`src/media.mjs`、`src/bot.mjs`、`src/photo_sender.mjs`、`src/wardrobe_stylist.mjs`、`src/wardrobe.mjs`、`scripts/phase4_assets_check.mjs`）**：
+  - 新增 `downloadInboundImage()` 对称实现微信 iLink 入站加密 CDN（`media.full_url` / `encrypt_query_param`）下载与 AES-128-ECB 解密及 MIME 识别，修复微信发图送礼（如“给你买了一套衣服，等拿到了看看合不合身”）收不到图片流导致未入衣橱的问题，并同步入柜商品图至 R2 CDN。
+  - 将今日穿搭与主理人自主搭配识别升级为「双线索柔性语义匹配 + 轻量 LLM 意图兜底」（`classifyWardrobeTalkIntentSmart`），自然覆盖“那现在小晴可以给我看看今天的穿搭吗”“你今天穿了什么啊，给我看看呗”等任意口语与创意表达。
+  - 修复 `writeConvertedPhoto()` 对 2:3 竖图额外放大 1.13 倍再裁切导致切掉 41% 下半身的问题：衣橱试穿图与约会合影（`preserveFullFrame=true`）发微信改为无裁剪等比转 WebP 完整保留头到脚全身画面；普通照片改为精确最小覆盖裁切。
+  - 新增 `isFullBodyFriendlyPose()`，苏晴晨间自主穿搭与今日穿搭拍照自动过滤上半身特写（`CLOSE_SELFIE` / `upper`）姿势并强化全身头到脚构图。
 - **线上衣橱商品图/试穿照直连 R2 CDN 加速 + 修复展柜加载裂图 Bug（`src/db.mjs`、`src/wardrobe.mjs`、`src/api.mjs`、`src/wardrobe_stylist.mjs`、`public/app/dashboard.*`、`src/auth.mjs`）**：
   - `companion_wardrobe` 增量新增 `source_public_url` 与 `tryon_public_url` 字段并自动回填预设 CDN 链；试穿照与商品图上传 R2 时持久化公开直链，展柜/今日上身台/灯箱/左侧人物主舞台优先直出 Cloudflare R2 CDN（异常时自动回退鉴权代理），解决跨洋 SSH 隧道拉取大 PNG 超慢卡住的问题。
   - 修复 `dashboard.css` 中 `.wardrobe-stage-img { display: block }` 覆盖 Tailwind `.hidden` 导致图片加载期间显示裂图图标的样式优先级问题。

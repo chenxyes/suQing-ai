@@ -46,8 +46,8 @@ const SLOT_LABELS = Object.freeze({
 
 const FASHION_WORDS_RE = /衣服|外套|大衣|羽绒服|卫衣|毛衣|针织|开衫|衬衫|上衣|T恤|短袖|连衣裙|半身裙|裙子|百褶裙|牛仔裤|裤子|鞋子?|小白鞋|帆布鞋|运动鞋|板鞋|短靴|长靴|靴子|马丁靴|高跟鞋|乐福鞋|袜子|包包?|斜挎包|腋下包|单肩包|手提包|双肩包|背包|围巾|帽子|发卡|发夹|耳环|耳钉|项链|手链|戒指|眼镜|穿搭/u;
 
-const ORDER_DELIVERY_RE = /(?:刚|已经|刚刚)?(?:给你|帮你|替你)?(?:下单|拍了|买好了|寄了|寄过去|发货)|等快递|快递到了|几天后到|过两天到|寄给你/u;
-const TRYON_NOW_RE = /试穿|试试看?|穿(?:上|起来|给我)?看看|上身(?:效果)?|搭不搭|配不配|合不合适|这件(?:好不好看|怎么样|咋样)|这双(?:好不好看|怎么样|咋样)|这个包(?:好不好看|怎么样|咋样)/u;
+const ORDER_DELIVERY_RE = /(?:刚|已经|刚刚)?(?:给你|帮你|替你)?(?:下单|拍了|买好了|寄了|寄过去|发货)|等(?:快递|拿到|收到|到了|到手|寄到|送到)|快递到了|到了(?:再|看看)|几天后到|过两天到|寄给你/u;
+const TRYON_NOW_RE = /试穿|试试看?|穿(?:上|起来|给我)?看看|上身(?:效果)?|搭不搭|配不配|合不合适|合不合身|这件(?:好不好看|怎么样|咋样)|这双(?:好不好看|怎么样|咋样)|这个包(?:好不好看|怎么样|咋样)/u;
 const GIFT_INSTANT_RE = /(?:送你|送给(?:你|小晴|宝贝)|给你买(?:了|的)?|买给你|挑了(?:一件|一双|一个|条)|这是你的新|新(?:衣服|外套|裙子|鞋|靴子|包|围巾|帽子))/u;
 const WEAR_REQUEST_RE = /(?:今天|明天|出门|待会儿?|一会儿?|现在)?(?:穿|换上|换|背|拎|戴)(?:上|着)?(?:我|哥哥)?(?:之前|上次|刚)?(?:送|买)?(?:你|的)?(?:那件|那双|那个|那条|这套|这件|这双|这个)?/u;
 
@@ -336,52 +336,59 @@ export async function handleInboundWardrobeTurn({
   inboundImages = [],
   recognize = recognizeImage,
   visualRoot = DEFAULT_VISUAL_ROOT,
+  allowLlmIntent = true,
+  extractJson = null,
 } = {}) {
   if (!companion?.id) return null;
   const hasInboundImage = Array.isArray(inboundImages) && inboundImages.length > 0;
   if (!hasInboundImage) {
     try {
       const {
-        detectAutonomousStyleRequest,
-        detectTodayOotdPhotoRequest,
+        classifyWardrobeTalkIntentSmart,
         decideSuQingOutfitAndPose,
         getWardrobeStylistNote,
+        isFullBodyFriendlyPose,
       } = await import('./wardrobe_stylist.mjs');
-      const autoReq = detectAutonomousStyleRequest(userText);
-      if (autoReq) {
+      const talkIntent = await classifyWardrobeTalkIntentSmart(userText, {
+        allowLlm: allowLlmIntent,
+        extractJson: extractJson || undefined,
+      });
+      if (talkIntent?.kind === 'autonomous_style') {
         const picked = await decideSuQingOutfitAndPose(companion, {
-          occasion: autoReq.occasion,
+          occasion: talkIntent.occasion || userText,
           allowPresets: true,
         });
         if (picked?.items?.length) {
           const names = picked.items.map(i => i.name).join(' + ');
           const poseLbl = picked.pose?.label ? `，拍照姿势选了「${picked.pose.label}」` : '';
           const noteLine = picked.stylistNote?.note ? `（你的搭配想法：${picked.stylistNote.note}）` : '';
+          const safePoseId = picked.pose && isFullBodyFriendlyPose(picked.pose) ? picked.pose.id : null;
           return {
             intent: 'autonomous_style',
             item: picked.items[0],
             items: picked.items,
-            poseId: picked.pose?.id || null,
+            poseId: safePoseId,
             stylistNote: picked.stylistNote,
-            shouldSendTryonPhoto: autoReq.wantPhoto,
+            shouldSendTryonPhoto: talkIntent.wantPhoto,
             contextNote: `[系统提示：作为衣橱主理人，你刚刚自己挑好了今天的穿搭「${names}」${poseLbl}${noteLine}。用你自己的第一人称自然和他分享你的搭配小心思。]`,
           };
         }
       }
-      const ootdReq = detectTodayOotdPhotoRequest(userText);
-      if (ootdReq) {
+      if (talkIntent?.kind === 'today_ootd_photo') {
         const wearing = listWardrobeItems(companion.id, { status: 'wearing', limit: 6 }) || [];
         if (wearing.length) {
           const stylistNote = getWardrobeStylistNote(companion.id);
+          const savedPose = stylistNote?.poseId ? getPoseById(stylistNote.poseId) : null;
+          const safePoseId = savedPose && isFullBodyFriendlyPose(savedPose) ? savedPose.id : null;
           const names = wearing.map(i => i.name).join(' + ');
           return {
             intent: 'today_ootd_photo',
             item: wearing[0],
             items: wearing,
-            poseId: stylistNote?.poseId || null,
+            poseId: safePoseId,
             stylistNote,
             shouldSendTryonPhoto: true,
-            contextNote: `[系统提示：他想看你今天身上这身穿搭「${names}」，系统马上会自动发一张你的今日穿搭照给他，自然聊聊这身穿搭和感受即可，不用口头说回头再拍。]`,
+            contextNote: `[系统提示：他想看你今天身上这身穿搭「${names}」，系统马上会自动发一张你的完整全身今日穿搭照给他，自然聊聊这身穿搭和感受即可，不用口头说回头再拍。]`,
           };
         }
       }
@@ -412,6 +419,11 @@ export async function handleInboundWardrobeTurn({
   if (!parsed?.isFashionItem) return null;
 
   const sourceImagePath = saveWardrobeProductImage(companion.id, img.buffer, img.mime || 'image/jpeg', visualRoot);
+  let sourcePublicUrl = null;
+  if (sourceImagePath) {
+    const mirrored = await mirrorBufferToR2Quietly(`companions/${companion.id}/wardrobe/${path.basename(sourceImagePath)}`, img.buffer, img.mime || 'image/jpeg');
+    sourcePublicUrl = mirrored?.publicUrl || null;
+  }
   const status = intent.kind === 'order_delivery'
     ? 'in_transit'
     : intent.kind === 'gift_instant'
@@ -429,6 +441,7 @@ export async function handleInboundWardrobeTurn({
     styleTags: parsed.styleTags,
     visualPrompt: parsed.visualPrompt,
     sourceImagePath,
+    sourcePublicUrl,
     giftedBy: 'user',
     giftedNote: userText,
     status,
@@ -672,14 +685,20 @@ export function buildLayeredTryonPrompt({
   fallbackIdentityPrompt = '',
   imageBindings = [],
   singlePartPreserveRest = false,
+  preferFullBody = false,
   companion = {},
   poseId = null,
   poseRefIndex = null,
 } = {}) {
   const chosenPose = poseId ? getPoseById(poseId) : null;
   const fallbackFrame = pickLayeredFraming(items);
-  const shotMode = chosenPose?.shotMode || fallbackFrame.shotMode;
-  const framing = chosenPose?.framingPrompt || fallbackFrame.framing;
+  const fullBodyOotdFrame = 'Full-body head-to-toe vertical mirror selfie or candid standing OOTD shot in a cozy sunlit room, showing her ENTIRE outfit from head to feet with generous headroom and foot margin so neither her head nor her skirt/pants/shoes are cropped.';
+  const shotMode = preferFullBody
+    ? (chosenPose?.shotMode && chosenPose.shotMode !== 'CLOSE_SELFIE' ? chosenPose.shotMode : 'FULL_BODY_LOW_MIRROR')
+    : (chosenPose?.shotMode || fallbackFrame.shotMode);
+  const framing = preferFullBody && (!chosenPose || chosenPose.shotMode === 'CLOSE_SELFIE')
+    ? fullBodyOotdFrame
+    : (chosenPose?.framingPrompt || fallbackFrame.framing);
   const autoStyling = pickTryonExpressionAndStyling(companion, items);
   const expression = chosenPose?.expressionPrompt || autoStyling.expression;
   const makeupCue = chosenPose?.makeupCue || autoStyling.makeupCue;
@@ -838,7 +857,8 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
     hasFaceRef,
     fallbackIdentityPrompt: hasFaceRef ? '' : buildIdentityPrompt(visual?.identity),
     imageBindings,
-    singlePartPreserveRest: ordered.length === 1,
+    singlePartPreserveRest: ordered.length === 1 && !options.preferFullBody,
+    preferFullBody: Boolean(options.preferFullBody),
     companion,
     poseId: options.poseId || null,
     poseRefIndex,
@@ -904,7 +924,12 @@ export async function generateWardrobeTryonImage(companion, item, deps = {}) {
   return generateOutfitTryonImage(
     companion,
     combo,
-    { primaryItemId: item.id, filePrefix: `tryon_${item.id}`, poseId: deps.poseId || null },
+    {
+      primaryItemId: item.id,
+      filePrefix: `tryon_${item.id}`,
+      poseId: deps.poseId || null,
+      preferFullBody: Boolean(deps.preferFullBody),
+    },
     deps,
   );
 }
