@@ -288,34 +288,80 @@ try {
   });
   assert.ok(fullPrompt.prompt.includes('FULL OUTFIT TRANSFER RULE'), '整套穿搭应使用整套迁移规则而非单部位替换');
 
-  // ── 10. 微信先文后图送礼（“给你买了一套新衣服，等拿到了看看合不合身”）在途入库回归 ──
-  const mergedGiftText = '给你买了一套新衣服，等拿到了看看合不合身 \n[他发了一张图片，内容：浅蓝白拼色棒球服和百褶裙]';
+  // ── 10. 微信先文后图送礼（“给你买了一套新衣服，等拿到了看看合不合身”）在途入库 + 多件整套拆解 + 去人物去背 + 拆箱穿自动脱下旧连衣裙 ──
+  const mergedGiftText = '给你买了一套新衣服，等拿到了看看合不合身 \n[他发了一张图片，内容：浅蓝白拼色棒球服、灰粉百褶短裙和过膝袜]';
   assert.equal(
     wardrobe.detectGiftOrTryonIntent(mergedGiftText, { hasInboundImage: true }).kind,
     'order_delivery',
     '先文后图合并后的「等拿到了看看合不合身」必须命中 order_delivery 在途快递分支',
   );
+  // 先穿一件红丝绒短款连衣裙，模拟用户截图里的旧穿搭
+  const oldDress = database.createWardrobeItem({
+    companionId: 1,
+    slot: 'bottom_or_dress',
+    category: '裙子',
+    name: '短款连衣裙',
+    visualPrompt: 'red velvet mini dress',
+    status: 'wearing',
+    replaceAllWearing: true,
+  });
+  assert.equal(database.getWardrobeItem(1, oldDress.id).status, 'wearing');
+
+  let flatlayCalled = false;
+  const fakeFlatlayBuf = Buffer.alloc(320, 9);
   const inTransitRes = await wardrobe.handleInboundWardrobeTurn({
     companion: database.getCompanionById(1),
     userText: mergedGiftText,
     inboundImages: [{ buffer: Buffer.alloc(256, 5), mime: 'image/jpeg' }],
     visualRoot: join(tmpDir, 'visuals'),
+    extractFlatlay: async (_buf, _mime, spec) => {
+      flatlayCalled = true;
+      assert.equal(spec.isFullOutfit, true, '整套送礼必须以 isFullOutfit=true 走整套去人物去背平铺提取');
+      return { buffer: fakeFlatlayBuf, contentType: 'image/png' };
+    },
     recognize: async () => JSON.stringify({
       is_fashion_item: true,
+      is_full_outfit: true,
       slot: 'outerwear',
-      category: '外套',
-      name: '浅蓝白拼色棒球服套装',
+      category: '整套穿搭',
+      name: '浅蓝白拼色棒球服 + 灰粉百褶短裙 + 过膝袜',
       color: '浅蓝白',
       material: '棉质',
       style_tags: ['学院', '软妹'],
-      visual_prompt: 'light blue and white varsity jacket with pink-grey pleated skirt',
-      reaction_detail: '蓝白拼色棒球服配百褶裙超有反差萌',
+      visual_prompt: 'light blue and white varsity jacket with pink-grey pleated mini skirt and over-knee socks',
+      reaction_detail: '蓝白拼色棒球服配百褶裙和过膝袜超有反差萌',
+      items: [
+        { slot: 'outerwear', category: '外套', name: '浅蓝白拼色棒球服', visual_prompt: 'light blue and white varsity jacket' },
+        { slot: 'bottom_or_dress', category: '裙子', name: '灰粉百褶短裙', visual_prompt: 'grey and pink pleated mini skirt' },
+        { slot: 'shoes', category: '袜子', name: '白色过膝袜', visual_prompt: 'white over-knee socks' },
+      ],
     }),
   });
   assert.equal(inTransitRes?.intent, 'order_delivery');
   assert.equal(inTransitRes?.item?.status, 'in_transit', '下单等收货必须落库为在途快递 status=in_transit');
   assert.ok(inTransitRes?.item?.eta_at, '在途快递必须带有预计送达时间 eta_at');
   assert.equal(inTransitRes?.shouldSendTryonPhoto, false, '在途快递送达前不应立即触发试穿发图');
+  assert.ok(inTransitRes.item.name.includes('棒球服') && inTransitRes.item.name.includes('百褶短裙') && inTransitRes.item.name.includes('过膝袜'), '整套送礼必须完整识别外套+短裙+过膝袜');
+  assert.equal(wardrobe.isFullOutfitItem(inTransitRes.item), true, '整套送礼必须被识别为 isFullOutfitItem');
+
+  // 等待后台去人物+去背景透明平铺图提取落盘
+  await wardrobe.waitPendingWardrobeExtraction(inTransitRes.item.id);
+  assert.equal(flatlayCalled, true, '入站送礼必须自动触发去人物+去背景平铺图提取');
+  const upgradedItem = database.getWardrobeItem(1, inTransitRes.item.id);
+  assert.ok(upgradedItem.source_image_path.endsWith('.png'), '后台提取完成后商品图应自动替换为透明 PNG 平铺图');
+
+  // 提前拆箱穿整套：必须自动脱下原来的红丝绒短款连衣裙
+  const wornFull = database.wearWardrobeItem(1, upgradedItem.id, { replaceAllWearing: wardrobe.isFullOutfitItem(upgradedItem) });
+  assert.equal(wornFull.status, 'wearing');
+  assert.equal(database.getWardrobeItem(1, oldDress.id).status, 'owned', '拆箱穿上整套新衣后，原短款连衣裙必须自动脱下变为珍藏');
+
+  // 连衣裙 vs 上衣单件互斥校验：穿着连衣裙时穿上普通上衣，也应自动脱下连衣裙
+  database.wearWardrobeItem(1, oldDress.id, { replaceAllWearing: true });
+  const plainTop = database.createWardrobeItem({
+    companionId: 1, slot: 'top', category: '上衣', name: '白色卫衣', visualPrompt: 'white hoodie', status: 'owned',
+  });
+  database.wearWardrobeItem(1, plainTop.id);
+  assert.equal(database.getWardrobeItem(1, oldDress.id).status, 'owned', '穿上普通上衣时，原连衣裙必须自动脱下避免上衣+连衣裙双挂');
 
   console.log('wardrobe_tryon_check: all wardrobe, try-on, delivery, face-lock, layering and Phase 4-A pose/preset assertions passed');
 } finally {

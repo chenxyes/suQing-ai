@@ -4728,6 +4728,8 @@ export function listWardrobeItems(companionId, { status = null, slot = null, lim
   `).all(...params).map(parseWardrobeRow);
 }
 
+const ONE_PIECE_DRESS_RE = /连衣裙|长裙|礼服|旗袍|背带裙|汉服|吊带裙|one-piece|\bdress\b/i;
+
 export function wearWardrobeItem(companionId, itemId, { replaceAllWearing = false, replaceSlots = null } = {}) {
   const db = getDb();
   const tx = db.transaction(() => {
@@ -4749,11 +4751,29 @@ export function wearWardrobeItem(companionId, itemId, { replaceAllWearing = fals
         `).run(companionId, ...validSlots, itemId);
       }
     } else {
+      const slotsToClear = [item.slot];
+      const itemSig = `${item.name || ''} ${item.category || ''} ${item.visual_prompt || ''}`;
+      // 穿上连衣裙/礼服时，同步脱下现有上衣，避免“上衣+连衣裙”双挂冲突
+      if (item.slot === 'bottom_or_dress' && ONE_PIECE_DRESS_RE.test(itemSig)) {
+        slotsToClear.push('top');
+      }
       db.prepare(`
         UPDATE companion_wardrobe
         SET status = 'owned', updated_at = CURRENT_TIMESTAMP
-        WHERE companion_id = ? AND slot = ? AND status = 'wearing' AND id != ?
-      `).run(companionId, item.slot, itemId);
+        WHERE companion_id = ? AND slot IN (${slotsToClear.map(() => '?').join(',')}) AND status = 'wearing' AND id != ?
+      `).run(companionId, ...slotsToClear, itemId);
+      // 穿上普通上衣时，若当前穿着一体式连衣裙/礼服，同步脱下该连衣裙（外搭外套除外）
+      if (item.slot === 'top') {
+        const curBottoms = db.prepare(`
+          SELECT id, name, category, visual_prompt FROM companion_wardrobe
+          WHERE companion_id = ? AND slot = 'bottom_or_dress' AND status = 'wearing' AND id != ?
+        `).all(companionId, itemId);
+        for (const b of curBottoms) {
+          if (ONE_PIECE_DRESS_RE.test(`${b.name || ''} ${b.category || ''} ${b.visual_prompt || ''}`)) {
+            db.prepare("UPDATE companion_wardrobe SET status = 'owned', updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(b.id);
+          }
+        }
+      }
     }
     db.prepare(`
       UPDATE companion_wardrobe
@@ -4784,6 +4804,7 @@ export function updateWardrobeItem(companionId, itemId, fields = {}) {
   if (fields.color !== undefined) { sets.push('color = ?'); params.push(String(fields.color).trim().slice(0, 30)); }
   if (fields.material !== undefined) { sets.push('material = ?'); params.push(String(fields.material).trim().slice(0, 40)); }
   if (fields.visualPrompt !== undefined) { sets.push('visual_prompt = ?'); params.push(String(fields.visualPrompt).trim().slice(0, 500)); }
+  if (fields.sourceImagePath !== undefined) { sets.push('source_image_path = ?'); params.push(fields.sourceImagePath ? String(fields.sourceImagePath).slice(0, 300) : null); }
   if (fields.tryonImagePath !== undefined) { sets.push('tryon_image_path = ?'); params.push(fields.tryonImagePath ? String(fields.tryonImagePath).slice(0, 300) : null); }
   if (fields.sourcePublicUrl !== undefined) { sets.push('source_public_url = ?'); params.push(fields.sourcePublicUrl ? String(fields.sourcePublicUrl).trim().slice(0, 500) : null); }
   if (fields.tryonPublicUrl !== undefined) { sets.push('tryon_public_url = ?'); params.push(fields.tryonPublicUrl ? String(fields.tryonPublicUrl).trim().slice(0, 500) : null); }

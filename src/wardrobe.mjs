@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import {
   WARDROBE_SLOTS,
   createWardrobeItem,
+  getWardrobeItem,
   listWardrobeItems,
   wearWardrobeItem,
   updateWardrobeItem,
@@ -111,19 +112,31 @@ export function resolveWardrobeImagePath(companionId, storedPath, visualRoot = D
 }
 
 const WARDROBE_VISION_PROMPT = `你是时尚穿搭单品解析助手。查看这张图片，判断图中主要物品是否是可穿戴的服饰、鞋袜、包包或配饰。
+如果画面里是一整套完整穿搭（例如外套/上衣 + 裙子/裤子 + 过膝袜/鞋子等），请把每一件清晰可见的服饰都列进 items 数组，并将 is_full_outfit 设为 true。
 只输出严格 JSON（不要 markdown 代码围栏，不要额外解释）：
 {
   "is_fashion_item": true,
+  "is_full_outfit": true,
   "slot": "outerwear|top|bottom_or_dress|shoes|bag|accessory",
-  "category": "外套|上衣|裙子|裤子|鞋子|袜子|包包|配饰",
-  "name": "6-16字中文单品名，如奶白色针织开衫、复古黑色腋下包、厚底小白鞋",
+  "category": "整套穿搭|外套|上衣|裙子|裤子|鞋子|袜子|包包|配饰",
+  "name": "主单品名，或整套合并名（如 蓝白拼色棒球服 + 灰粉百褶短裙 + 过膝袜）",
   "color": "主色调中文",
   "material": "材质中文，看不清留空",
   "style_tags": ["风格词1", "风格词2"],
-  "visual_prompt": "concise detailed English visual description of this exact fashion item (color, cut, silhouette, fabric texture, key details like buttons/straps/sole) for photorealistic virtual try-on",
-  "reaction_detail": "1句中文亮点描述，方便女孩夸奖细节"
+  "visual_prompt": "concise detailed English visual description of the COMPLETE outfit or exact fashion item (every visible piece: jacket/top, skirt/pants, socks/shoes, colors, cut, fabric texture, key details; NO person/model/background)",
+  "reaction_detail": "1句中文亮点描述，方便女孩夸奖细节",
+  "items": [
+    {
+      "slot": "outerwear|top|bottom_or_dress|shoes|bag|accessory",
+      "category": "外套|上衣|裙子|裤子|袜子|鞋子|包包|配饰",
+      "name": "单品中文名（4-14字）",
+      "visual_prompt": "English garment description ONLY (no person/background)"
+    }
+  ]
 }
 如果图片不是服饰/鞋袜/包包/配饰（比如风景、食物、聊天截图），返回 {"is_fashion_item":false}。`;
+
+const FULL_OUTFIT_TEXT_RE = /一套|整套|套装|全身穿搭|搭配一套/u;
 
 function parseVisionJson(raw) {
   if (!raw || typeof raw !== 'string') return null;
@@ -140,54 +153,105 @@ function parseVisionJson(raw) {
 }
 
 export async function analyzeWardrobeItem(buffer, mime = 'image/jpeg', userText = '', { recognize = recognizeImage } = {}) {
-  const fallbackName = String(userText || '').match(FASHION_WORDS_RE)?.[0] || '新单品';
+  const rawUserText = String(userText || '');
+  const userSaysFullSet = FULL_OUTFIT_TEXT_RE.test(rawUserText);
+  const fallbackName = userSaysFullSet
+    ? '整套新穿搭'
+    : (rawUserText.match(FASHION_WORDS_RE)?.[0] || '新单品');
+
   try {
-    const raw = await recognize(buffer, mime, { prompt: WARDROBE_VISION_PROMPT });
+    const raw = await recognize(buffer, mime, { prompt: WARDROBE_VISION_PROMPT, timeoutMs: 45_000 });
     const parsed = parseVisionJson(raw);
     if (parsed) {
       if (parsed.is_fashion_item === false) return { isFashionItem: false };
-      const slot = normalizeWardrobeSlot(parsed.slot, parsed.category, parsed.name);
+
+      const pieces = Array.isArray(parsed.items)
+        ? parsed.items
+          .filter(it => it && typeof it === 'object' && (it.name || it.visual_prompt))
+          .map(it => ({
+            slot: normalizeWardrobeSlot(it.slot, it.category, it.name),
+            category: String(it.category || '').trim().slice(0, 16),
+            name: String(it.name || '').trim().slice(0, 30),
+            visualPrompt: String(it.visual_prompt || it.name || '').trim().slice(0, 220),
+          }))
+          .filter(it => it.name || it.visualPrompt)
+          .slice(0, 5)
+        : [];
+
+      const uniqueSlots = new Set(pieces.map(p => p.slot));
+      const isFullOutfit = Boolean(
+        parsed.is_full_outfit
+        || uniqueSlots.size >= 2
+        || pieces.length >= 2
+        || userSaysFullSet
+        || /\+|整套|套装/.test(String(parsed.name || '')),
+      );
+
+      const primarySlot = pieces.find(p => p.slot === 'outerwear')?.slot
+        || pieces.find(p => p.slot === 'top')?.slot
+        || pieces.find(p => p.slot === 'bottom_or_dress')?.slot
+        || normalizeWardrobeSlot(parsed.slot, parsed.category, parsed.name);
+
+      const combinedName = pieces.length >= 2
+        ? pieces.map(p => p.name).filter(Boolean).slice(0, 3).join(' + ')
+        : String(parsed.name || fallbackName).trim();
+
+      const combinedPrompt = pieces.length >= 2
+        ? `complete coordinated outfit set: ${pieces.map(p => p.visualPrompt || p.name).filter(Boolean).join('; ')}`
+        : (isFullOutfit && !/complete.*outfit/i.test(String(parsed.visual_prompt || ''))
+          ? `complete coordinated outfit: ${String(parsed.visual_prompt || parsed.name || fallbackName).trim()}`
+          : String(parsed.visual_prompt || parsed.name || fallbackName).trim());
+
       return {
         isFashionItem: true,
-        slot,
-        category: String(parsed.category || SLOT_LABELS[slot] || '衣服').trim().slice(0, 30),
-        name: String(parsed.name || fallbackName).trim().slice(0, 80),
+        isFullOutfit,
+        pieces,
+        slot: primarySlot,
+        category: isFullOutfit ? '整套穿搭' : String(parsed.category || SLOT_LABELS[primarySlot] || '衣服').trim().slice(0, 30),
+        name: combinedName.slice(0, 80),
         color: String(parsed.color || '').trim().slice(0, 30),
         material: String(parsed.material || '').trim().slice(0, 40),
         styleTags: Array.isArray(parsed.style_tags) ? parsed.style_tags.map(String).slice(0, 6) : [],
-        visualPrompt: String(parsed.visual_prompt || parsed.name || fallbackName).trim().slice(0, 480),
+        visualPrompt: combinedPrompt.slice(0, 480),
         reactionDetail: String(parsed.reaction_detail || '').trim().slice(0, 120),
       };
     }
     // Vision 返回了纯文本描述：按关键词兜底解析，不丢单品
     const prose = String(raw || '').trim();
-    const combined = `${prose} ${userText}`;
+    const combined = `${prose} ${rawUserText}`;
     if (!FASHION_WORDS_RE.test(combined)) return { isFashionItem: false };
     const slot = normalizeWardrobeSlot('', '', combined);
+    const isFullOutfit = userSaysFullSet || (/(外套|棒球服|卫衣|衬衫|上衣)/.test(combined) && /(裙|裤)/.test(combined));
     return {
       isFashionItem: true,
+      isFullOutfit,
+      pieces: [],
       slot,
-      category: SLOT_LABELS[slot] || '衣服',
-      name: fallbackName,
+      category: isFullOutfit ? '整套穿搭' : (SLOT_LABELS[slot] || '衣服'),
+      name: isFullOutfit ? '整套新穿搭' : fallbackName,
       color: '',
       material: '',
       styleTags: [],
-      visualPrompt: prose.slice(0, 400) || fallbackName,
+      visualPrompt: (isFullOutfit ? 'complete coordinated outfit worn in Image 1: ' : '') + (prose.slice(0, 360) || fallbackName),
       reactionDetail: prose.slice(0, 100),
     };
   } catch (e) {
     log('warn', `[Wardrobe] Vision 解析失败，走文本兜底: ${e.message}`);
-    if (!FASHION_WORDS_RE.test(String(userText || ''))) return { isFashionItem: false };
-    const slot = normalizeWardrobeSlot('', '', userText);
+    if (!FASHION_WORDS_RE.test(rawUserText)) return { isFashionItem: false };
+    const slot = normalizeWardrobeSlot('', '', rawUserText);
     return {
       isFashionItem: true,
+      isFullOutfit: userSaysFullSet,
+      pieces: [],
       slot,
-      category: SLOT_LABELS[slot] || '衣服',
+      category: userSaysFullSet ? '整套穿搭' : (SLOT_LABELS[slot] || '衣服'),
       name: fallbackName,
       color: '',
       material: '',
       styleTags: [],
-      visualPrompt: `${SLOT_LABELS[slot] || 'fashion item'} (${fallbackName})`,
+      visualPrompt: userSaysFullSet
+        ? `complete coordinated outfit set worn by the person in Image 1 (${fallbackName})`
+        : `${SLOT_LABELS[slot] || 'fashion item'} (${fallbackName})`,
       reactionDetail: '',
     };
   }
@@ -325,9 +389,17 @@ export function matchWardrobeItemByText(companionId, text) {
   return bestScore >= 2 ? best : null;
 }
 
+const pendingFlatlayExtractions = new Map();
+
+export async function waitPendingWardrobeExtraction(itemId) {
+  const p = pendingFlatlayExtractions.get(Number(itemId));
+  if (!p) return;
+  try { await p; } catch { /* fail-open */ }
+}
+
 /**
  * 微信单轮消息的衣橱协调器：
- *  - 发图 + 试穿/送礼/下单 → 解析单品、存档原图、入库，并返回给文本模型与试穿生图任务的上下文；
+ *  - 发图 + 试穿/送礼/下单 → 解析整套/单品、自动去人物+去背景透明平铺图、入库，并返回上下文；
  *  - 纯文本点名换穿 → 匹配衣橱单品并切换当前槽位。
  */
 export async function handleInboundWardrobeTurn({
@@ -335,6 +407,7 @@ export async function handleInboundWardrobeTurn({
   userText,
   inboundImages = [],
   recognize = recognizeImage,
+  extractFlatlay = undefined,
   visualRoot = DEFAULT_VISUAL_ROOT,
   allowLlmIntent = true,
   extractJson = null,
@@ -403,7 +476,7 @@ export async function handleInboundWardrobeTurn({
   if (intent.kind === 'wear_request') {
     const matched = matchWardrobeItemByText(companion.id, userText);
     if (!matched) return null;
-    const worn = wearWardrobeItem(companion.id, matched.id);
+    const worn = wearWardrobeItem(companion.id, matched.id, { replaceAllWearing: isFullOutfitItem(matched) });
     if (!worn) return null;
     return {
       intent: 'wear_request',
@@ -418,18 +491,54 @@ export async function handleInboundWardrobeTurn({
   const parsed = await analyzeWardrobeItem(img.buffer, img.mime || 'image/jpeg', userText, { recognize });
   if (!parsed?.isFashionItem) return null;
 
-  const sourceImagePath = saveWardrobeProductImage(companion.id, img.buffer, img.mime || 'image/jpeg', visualRoot);
-  let sourcePublicUrl = null;
-  if (sourceImagePath) {
-    const mirrored = await mirrorBufferToR2Quietly(`companions/${companion.id}/wardrobe/${path.basename(sourceImagePath)}`, img.buffer, img.mime || 'image/jpeg');
-    sourcePublicUrl = mirrored?.publicUrl || null;
-  }
+  // 若配置了生图模型（或测试注入），自动去人物+去背景提取真透明 PNG 平铺商品图
+  const shouldExtractFlatlay = extractFlatlay !== false && (
+    typeof extractFlatlay === 'function'
+    || (await import('./providers/image.mjs').then(m => m.getActiveImageProvider().configured).catch(() => false))
+  );
+  const runFlatlayExtraction = async () => {
+    const fn = typeof extractFlatlay === 'function'
+      ? extractFlatlay
+      : (await import('./garment_extractor.mjs')).extractGarmentFlatlayImage;
+    return fn(img.buffer, img.mime || 'image/jpeg', {
+      slot: parsed.slot,
+      name: parsed.name,
+      visualPrompt: parsed.visualPrompt,
+      isFullOutfit: Boolean(parsed.isFullOutfit),
+    });
+  };
+
+  let displayBuf = img.buffer;
+  let displayMime = img.mime || 'image/jpeg';
   const status = intent.kind === 'order_delivery'
     ? 'in_transit'
     : intent.kind === 'gift_instant'
       ? 'wearing'
       : 'tryon_only';
+
+  // 即时试穿/立刻穿上：同步等平铺去背完成（避免把原图陌生模特脸传进试穿）；在途快递则先快入库再后台异步替换平铺图
+  if (shouldExtractFlatlay && status !== 'in_transit') {
+    try {
+      const flat = await runFlatlayExtraction();
+      if (flat?.buffer?.length > 128) {
+        displayBuf = flat.buffer;
+        displayMime = flat.contentType || 'image/png';
+      }
+    } catch (e) {
+      log('warn', `[Wardrobe] 入站送礼平铺去背失败，降级保留原图: ${e.message}`);
+    }
+  }
+
+  const sourceImagePath = saveWardrobeProductImage(companion.id, displayBuf, displayMime, visualRoot);
+  let sourcePublicUrl = null;
+  if (sourceImagePath) {
+    const mirrored = await mirrorBufferToR2Quietly(`companions/${companion.id}/wardrobe/${path.basename(sourceImagePath)}`, displayBuf, displayMime);
+    sourcePublicUrl = mirrored?.publicUrl || null;
+  }
   const etaAt = status === 'in_transit' ? computeDeliveryEta() : null;
+  const giftedNote = parsed.isFullOutfit
+    ? `整套穿搭 · ${String(userText || '').slice(0, 180)}`
+    : String(userText || '').slice(0, 200);
 
   const item = createWardrobeItem({
     companionId: companion.id,
@@ -443,10 +552,39 @@ export async function handleInboundWardrobeTurn({
     sourceImagePath,
     sourcePublicUrl,
     giftedBy: 'user',
-    giftedNote: userText,
+    giftedNote,
     status,
     etaAt,
+    replaceAllWearing: status === 'wearing' && Boolean(parsed.isFullOutfit),
   });
+
+  // 在途快递后台异步执行去人物+去背景透明平铺图替换（不阻塞回复速度；点击提前拆箱/试穿时自动等待完成）
+  if (shouldExtractFlatlay && status === 'in_transit' && item?.id) {
+    const job = (async () => {
+      try {
+        const flat = await runFlatlayExtraction();
+        if (!flat?.buffer?.length || flat.buffer.length < 128) return;
+        const flatMime = flat.contentType || 'image/png';
+        const flatPath = saveWardrobeProductImage(companion.id, flat.buffer, flatMime, visualRoot);
+        if (!flatPath) return;
+        const mirrored = await mirrorBufferToR2Quietly(
+          `companions/${companion.id}/wardrobe/${path.basename(flatPath)}`,
+          flat.buffer,
+          flatMime,
+        );
+        updateWardrobeItem(companion.id, item.id, {
+          sourceImagePath: flatPath,
+          sourcePublicUrl: mirrored?.publicUrl || null,
+        });
+        log('info', `[Wardrobe] 在途礼物 #${item.id} 后台去人物透明平铺图已就绪 r2=${Boolean(mirrored?.publicUrl)}`);
+      } catch (e) {
+        log('warn', `[Wardrobe] 在途礼物 #${item.id} 后台去背失败(保留原图): ${e.message}`);
+      } finally {
+        pendingFlatlayExtractions.delete(item.id);
+      }
+    })();
+    pendingFlatlayExtractions.set(item.id, job);
+  }
 
   const detail = parsed.reactionDetail ? `亮点：${parsed.reactionDetail}。` : '';
   const statusLine = status === 'in_transit'
@@ -476,7 +614,8 @@ export async function runWardrobeDeliveryTick(now = new Date(), deps = {}) {
   let notified = 0;
   for (const row of dueItems) {
     try {
-      const worn = wearWardrobeItem(row.companion_id, row.id);
+      await waitPendingWardrobeExtraction(row.id);
+      const worn = wearWardrobeItem(row.companion_id, row.id, { replaceAllWearing: isFullOutfitItem(row) });
       if (!worn) continue;
       delivered++;
       const text = `快递到啦！我刚去驿站把你买的「${worn.name}」抱回来拆开了，这就换上试试看～`;
@@ -599,11 +738,13 @@ const SLOT_LAYER_ROLE = {
 export function isFullOutfitItem(item = {}) {
   const id = String(item?.id || '');
   const name = String(item?.name || '');
+  const category = String(item?.category || '');
   const prompt = String(item?.visual_prompt || item?.visualPrompt || '');
   const note = String(item?.gifted_note || item?.giftedNote || '');
   if (id.startsWith('pw_cos_')) return true;
-  if (/\+|套装|整套|礼服/.test(name) || /\b(spring|summer|autumn|winter|party)\s+outfit\b/i.test(prompt)) return true;
-  if (/整套穿搭/.test(note)) return true;
+  if (/\+|套装|整套|礼服/.test(name) || /整套穿搭|套装/.test(category)) return true;
+  if (/\b(spring|summer|autumn|winter|party)\s+outfit\b|complete\s+coordinated\s+outfit/i.test(prompt)) return true;
+  if (/整套穿搭|一套|整套|套装/.test(note)) return true;
   return false;
 }
 
@@ -784,8 +925,12 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
   const rawList = Array.isArray(targetItems) ? targetItems.filter(Boolean) : [];
   if (!rawList.length) throw new Error('至少需要一件衣橱单品才能生成穿搭照');
 
+  // 若有在途礼物后台正在执行去人物/去背景平铺图提取，先等待其落盘并刷新最新 source_image_path
+  await Promise.all(rawList.map(it => (it?.id ? waitPendingWardrobeExtraction(it.id) : null)));
+  const refreshedList = rawList.map(it => (it?.id ? (getWardrobeItem(companion.id, it.id) || it) : it));
+
   const bySlot = new Map();
-  for (const it of rawList) {
+  for (const it of refreshedList) {
     const slot = normalizeWardrobeSlot(it.slot, it.category, it.name);
     bySlot.set(slot, it);
   }
