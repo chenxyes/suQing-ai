@@ -98,7 +98,7 @@
   - [x] 衣橱展示柜、约会剧场、时光胶囊、离线留言、角色备份、故事时间轴、情绪曲线、里程碑原生化：删除 `dashboard.css`「清透极光 / 暗夜液态玻璃」皮肤段，其余全部样式（含「精品玻璃展示柜」）按 `--gw-*` tokens 换算（粉 → 蓝、零圆角零阴影零模糊；保留姿势插画色），浅色 / 深色逐 Tab 验收
   - [x] `dashboard.js`：5 套转义函数合并为唯一的 `escapeHtml`（委托 `shared.js` 的 `XiyuUI.escapeHtml`，移除只转义 `<>&` 的不安全变体）；逐处审计 42 个 `innerHTML` 站点，补上头像候选（`file_name` / `url` / `vibe`）与成就日期两处未转义插值；`shared.js` 新增自动转义的 `XiyuUI.html` 标签模板供新代码使用；装饰 emoji 已在上一提交移除（单品图标 → 文字，勾选 / 删除 → 内联 SVG）
   - [x] 模型配置抽屉 `dashboard-model-drawer.js` 换为网格样式（随 `dashboard.css` token 化与 emoji 清理落地：线框面板、方形输入 / 状态点、实心蓝保存、线框测试按钮；浅色 / 深色展开态截图验收）
-  - [ ] 默认头像提供方形无黑框版本（当前 `default-avatar.webp` 自带黑底圆框，靠 CSS 放大裁切）
+  - [x] 默认头像 `public/default-avatar.webp` 换为方形无黑框版本（从原素材圆框内接正方形裁出并放大至 512²），移除 `grid.css` / `playground.html` 中的 `scale(1.42)` 裁切补丁
   - [ ] 补齐字典未收录的控制台文案英文词条（如「插件与自主冲浪」「沉默陪伴」各模块说明）
 - [ ] **4-E · 落地页与静态页**
   - [ ] `index.html` 按 Persuade 模式重做首屏与功能叙事（需走 impeccable new-work 的落地页方向确认）

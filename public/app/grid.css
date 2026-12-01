@@ -512,8 +512,7 @@ body.gw .gw-shell:not(.hidden) {
 .gw-band-slash { clip-path: inset(0 0 0 0); animation: gw-draw .9s var(--gw-ease) .15s backwards; }
 @keyframes gw-draw { from { clip-path: inset(0 100% 0 0); } }
 @media (prefers-reduced-motion: reduce) { .gw-band-slash { animation: none; } }
-/* 默认头像素材自带黑底圆框：放大裁去圆外部分，只露出画面 */
-.gw-portrait > img[src*="default-avatar"] { transform: scale(1.42); }
+/* 默认头像 default-avatar.webp 已换为方形无黑框版本（v1.24），无需再放大裁切 */
 
 .gw-name { font-family: var(--gw-font-display); font-weight: 900; font-size: 44px; line-height: 1; letter-spacing: -.01em; color: var(--gw-ink); margin: 0; overflow-wrap: anywhere; }
 .gw-band .gw-sub { margin: 10px 0 0; font-size: 15px; color: var(--gw-ink); line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
