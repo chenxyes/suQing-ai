@@ -93,7 +93,7 @@
 - [ ] **4-C · 日常使用页面**
   - [x] `playground.html`：聊天室迁移至 Grid World（线框顶 / 底栏、方形消息气泡：她 = 线框 / 你 = 实心蓝、工具坞方形按钮、约会剧场面板与姿势卡、暗房显影卡改为扫描线、灯箱）；去除标记与脚本字符串中全部 emoji，语音 / 朗读 / 主题按钮改为文字
   - [x] `diary.html`、`memories.html`、`verify-letter.html` 迁移至 Grid World（共享线框顶栏、线框卡片与方形筛选标签；记忆权重改为 5 格方块、置顶 / 锁定 / 不提及改为文字标签；验签结果改为方块判定标记）
-  - [ ] `stickers.html` + `stickers.js` / `stickers.css`、`studio.html` + `studio.js`、`plugins.html`
+  - [x] `stickers.html` + `stickers.js` / `stickers.css`、`studio.html` + `studio.js`、`plugins.html` 迁移至 Grid World（共享线框顶栏 / 样张图版、方框 Tab、线框卡片与状态胶囊；移除全部 emoji）
 - [ ] **4-D · 控制台内部原生化（去掉换皮层）**
   - [ ] 衣橱展示柜、约会剧场、时光胶囊、离线留言、角色备份、故事时间轴、情绪曲线、里程碑：按 Grid World 原生重写标记，删除 `dashboard.css` 中「精品玻璃展示柜」「清透极光玻璃」等皮肤段
   - [ ] `dashboard.js` 中 42 处 `innerHTML` 模板改为统一的 `escapeHtml` + 模板函数（合并现有至少 5 套转义函数），122 处 emoji 改 lucide 图标

@@ -10,40 +10,41 @@
   <link rel="stylesheet" href="/app/tailwind.css?v=36" />
   <link rel="stylesheet" href="/app/glass.css?v=36" />
   <style>
-    html { -webkit-font-smoothing: antialiased; }
-    .card { background:#fff; border-radius:20px; box-shadow:0 4px 20px rgba(0,0,0,0.04); border:1px solid #F0F0F2; }
-    [data-theme="dark"] .card { background:#18181C; border-color:rgba(255,255,255,0.08); }
-    .btn-primary { background: linear-gradient(135deg, #FFB6D9 0%, #FF8FB8 100%); color:#fff; border-radius:999px; font-weight:600; transition:all .15s; }
-    .btn-primary:hover:not(:disabled) { opacity:.92; }
-    .btn-primary:disabled { opacity:.5; cursor:not-allowed; }
-    .pill { display:inline-flex; align-items:center; gap:4px; padding:2px 10px; border-radius:999px; font-size:11px; font-weight:600; white-space:nowrap; }
-    .studio-tabs { display:flex; gap:6px; padding:5px; border-radius:16px; background:rgba(255,255,255,0.85); border:1px solid #F0F0F2; overflow-x:auto; }
-    [data-theme="dark"] .studio-tabs { background:#18181C; border-color:rgba(255,255,255,0.08); }
-    .studio-tab { display:inline-flex; align-items:center; gap:6px; padding:8px 16px; border-radius:12px; font-size:13px; font-weight:600; color:#6E6E73; white-space:nowrap; transition:all .15s; }
-    .studio-tab:hover { color:#1D1D1F; background:rgba(255,182,217,0.14); }
-    [data-theme="dark"] .studio-tab:hover { color:#F5F5F7; }
-    .studio-tab.active { background:linear-gradient(135deg, #FFB6D9 0%, #FF8FB8 100%); color:#fff; box-shadow:0 4px 14px rgba(255,143,184,0.28); }
-    .studio-tab-badge { font-size:10px; padding:1px 6px; border-radius:999px; background:rgba(0,0,0,0.06); }
-    .studio-tab.active .studio-tab-badge { background:rgba(255,255,255,0.26); color:#fff; }
+    /* Grid World · 个人抖音工作台（依赖 body.gw 上的 --gw-* tokens，见 grid.css；类名与 studio.js 保持不变） */
+    .card { background: var(--gw-paper-2); border: 1px solid var(--gw-rule); border-radius: 0; box-shadow: none; }
+    body.gw .btn-primary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; background: var(--gw-blue) !important; color: var(--gw-on-blue) !important; border: 1px solid var(--gw-blue); border-radius: 0; font-weight: 700; }
+    body.gw .btn-primary:hover:not(:disabled) { background: var(--gw-blue-ink) !important; }
+    body.gw .btn-primary:disabled { background: var(--gw-rule-soft) !important; color: var(--gw-mute) !important; cursor: not-allowed; }
+    .pill { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; min-height: 22px; font-size: 12px; font-weight: 700; white-space: nowrap; border: 1px solid var(--gw-rule-soft); }
+    .studio-tabs { display: flex; gap: 0; border: 1px solid var(--gw-rule); background: var(--gw-paper-2); overflow-x: auto; scrollbar-width: none; }
+    .studio-tab { display: inline-flex; align-items: center; gap: 8px; min-height: 46px; padding: 0 18px; font-size: 15px; font-weight: 700; color: var(--gw-ink); white-space: nowrap; border-left: 1px solid var(--gw-rule); background: none; }
+    .studio-tab:first-child { border-left: 0; }
+    .studio-tab:hover { color: var(--gw-blue); }
+    .studio-tab.active { background: var(--gw-blue); color: var(--gw-on-blue); }
+    .studio-tab-badge { font-family: var(--gw-font-num); font-size: 12px; padding: 0 5px; border: 1px solid currentColor; }
   </style>
   <script src="/app/theme.js" defer></script>
+  <link rel="stylesheet" href="/app/fonts/fonts.css?v=2" />
+  <link rel="stylesheet" href="/app/grid.css?v=11" />
+  <script src="/app/grid-world.js?v=2" defer></script>
 </head>
-<body class="min-h-screen bg-cloud font-sans text-ink antialiased">
+<body class="gw min-h-screen font-sans text-ink antialiased">
 
   <!-- 顶栏：与新版控制台一致的紧凑黏性导航 -->
-  <header class="border-b border-line bg-white/85 backdrop-blur-xl sticky top-0 z-20">
-    <div class="max-w-[1160px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
-      <div class="flex items-center gap-3 min-w-0">
-        <a href="/app/dashboard.html" class="text-xs font-semibold text-mute hover:text-sakura-deep whitespace-nowrap">← 控制台</a>
-        <span class="text-line">/</span>
-        <h1 class="text-[15px] font-bold tracking-tight truncate">🎬 个人抖音工作台</h1>
-        <span class="hidden sm:inline-flex pill bg-sakura-soft text-sakura-deep">public_mode 已隔离</span>
+  <header class="gw-topbar">
+    <div class="gw-topbar-inner max-w-[1160px] mx-auto px-4 sm:px-6">
+      <div class="flex items-center gap-4 min-w-0">
+        <a href="/app/dashboard.html" class="gw-wordmark"><b>溪语AI</b><span class="gw-slash" aria-hidden="true"></span></a>
+        <h1 class="gw-page-title truncate">个人抖音工作台</h1>
+        <span class="hidden sm:inline-flex pill" style="border-color:var(--gw-blue);color:var(--gw-blue)">public_mode 已隔离</span>
       </div>
-      <div class="flex items-center gap-2 shrink-0">
-        <span id="ffmpegBadge" class="hidden md:inline-flex pill bg-gray-100 text-mute">检测 ffmpeg…</span>
-        <span id="sidecarStatusPill" class="pill bg-gray-100 text-mute">未配置 Sidecar</span>
-        <span id="companionBadge" class="hidden sm:inline text-xs text-mute"></span>
-        <a href="/app/plugins.html" class="text-xs font-medium text-mute hover:text-sakura-deep whitespace-nowrap">插件冲浪 ↗</a>
+      <div class="gw-topbar-actions">
+        <span class="hidden md:inline-flex"><span id="ffmpegBadge" class="pill">检测 ffmpeg…</span></span>
+        <span><span id="sidecarStatusPill" class="pill">未配置 Sidecar</span></span>
+        <span id="companionBadge" class="hidden sm:inline-flex" style="font-weight:600;color:var(--gw-mute)"></span>
+        <a href="/app/dashboard.html">控制台</a>
+        <a href="/app/plugins.html">插件冲浪</a>
+        <button type="button" id="btn-gw-theme" title="切换浅色 / 深色">深色</button>
       </div>
     </div>
   </header>
@@ -57,22 +58,22 @@
     <div class="flex items-center justify-between gap-3 flex-wrap">
       <nav class="studio-tabs" role="tablist" aria-label="抖音工作台分区">
         <button type="button" role="tab" class="studio-tab active" data-studio-tab="works" aria-selected="true">
-          <span>🎬 作品与发布</span>
+          <span>作品与发布</span>
           <span id="tabCntWorks" class="studio-tab-badge">0</span>
         </button>
         <button type="button" role="tab" class="studio-tab" data-studio-tab="comments" aria-selected="false">
-          <span>💬 评论与私信</span>
+          <span>评论与私信</span>
           <span id="tabCntComments" class="studio-tab-badge">0</span>
         </button>
         <button type="button" role="tab" class="studio-tab" data-studio-tab="autonomy" aria-selected="false">
-          <span>🤖 自主运行 &amp; Sidecar</span>
+          <span>自主运行 &amp; Sidecar</span>
         </button>
       </nav>
       <div class="flex items-center gap-2 text-xs">
-        <a href="/app/memories.html" class="px-3 py-1.5 rounded-full border border-line bg-white hover:border-sakura text-mute hover:text-sakura-deep">🧠 记忆回流</a>
+        <a href="/app/memories.html" class="px-3 py-1.5 rounded-full border border-line bg-white hover:border-sakura text-mute hover:text-sakura-deep">记忆回流</a>
         <a href="https://creator.douyin.com/creator-micro/content/upload" target="_blank" rel="noopener noreferrer"
            class="px-3 py-1.5 rounded-full border border-sakura/50 bg-sakura-soft/40 text-sakura-deep font-semibold hover:bg-sakura-soft">
-          📤 抖音创作者中心 ↗
+          抖音创作者中心 ↗
         </a>
       </div>
     </div>
@@ -82,21 +83,21 @@
       <div class="card p-4 space-y-3">
         <div class="grid sm:grid-cols-12 gap-2.5 items-center">
           <select id="draftFormat" class="sm:col-span-3 px-3 py-2 text-xs rounded-xl border border-line bg-cloud">
-            <option value="image_post">📷 图文笔记 (image_post)</option>
-            <option value="voice_video">🎬 配音短视频 (voice_video)</option>
+            <option value="image_post">图文笔记 (image_post)</option>
+            <option value="voice_video">配音短视频 (voice_video)</option>
           </select>
           <input id="draftTopic" type="text" placeholder="可选：灵感方向（留空由她按今日公开日程与冲浪见闻自选）"
                  class="sm:col-span-5 px-3 py-2 text-xs rounded-xl border border-line bg-cloud outline-none focus:border-sakura" />
-          <button id="btnGenDraft" type="button" class="sm:col-span-2 btn-primary px-3 py-2 text-xs">✨ 让她想一条</button>
+          <button id="btnGenDraft" type="button" class="sm:col-span-2 btn-primary px-3 py-2 text-xs">让她想一条</button>
           <button id="btnQuickAutoPost" type="button" class="sm:col-span-2 px-3 py-2 text-xs rounded-full border border-sakura text-sakura-deep bg-white hover:bg-sakura-soft/40 font-semibold">
-            🚀 自主试跑
+            自主试跑
           </button>
         </div>
         <div class="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-line/70">
           <div class="flex items-center gap-1.5 flex-wrap" id="draftFilterBar">
             <button type="button" data-filter="all" class="draft-filter-btn px-3 py-1 text-xs rounded-full border border-sakura bg-sakura-soft text-sakura-deep font-semibold">全部 (<span id="cntAll">0</span>)</button>
             <button type="button" data-filter="active" class="draft-filter-btn px-3 py-1 text-xs rounded-full border border-line bg-white text-mute">草稿 / 待发布 (<span id="cntActive">0</span>)</button>
-            <button type="button" data-filter="published" class="draft-filter-btn px-3 py-1 text-xs rounded-full border border-line bg-white text-mute">✅ 已发布归档 (<span id="cntPublished">0</span>)</button>
+            <button type="button" data-filter="published" class="draft-filter-btn px-3 py-1 text-xs rounded-full border border-line bg-white text-mute">已发布归档 (<span id="cntPublished">0</span>)</button>
           </div>
           <span class="text-[11px] text-mute">严格隔离 1v1 私人记忆 · 人物配图强制 Q 版小人 · 支持 Sidecar 私密推送</span>
         </div>
@@ -106,7 +107,7 @@
       <details id="chibiRefPanel" class="card p-3.5 text-xs">
         <summary class="flex items-center justify-between gap-2 flex-wrap cursor-pointer list-none select-none">
           <div class="flex items-center gap-2 flex-wrap">
-            <span class="font-bold text-ink">🎨 Q 版小人三视图配置</span>
+            <span class="font-bold text-ink">Q 版小人三视图配置</span>
             <span class="pill bg-sakura-soft text-sakura-deep">铁律：凡含人物一律 Q 版化</span>
             <span id="chibiCompanionPill" class="pill bg-gray-100 text-mute">苏晴三视图 · 未配置</span>
             <span id="chibiUserPill" class="pill bg-gray-100 text-mute">我的三视图 · 未配置</span>
@@ -122,7 +123,7 @@
             <div class="p-3 rounded-xl bg-cloud border border-line flex items-center gap-3">
               <div id="chibiThumbCompanion" class="w-20 h-20 rounded-xl border border-line bg-white flex items-center justify-center text-[10px] text-mute overflow-hidden shrink-0">未上传</div>
               <div class="min-w-0 flex-1 space-y-1.5">
-                <div class="font-bold text-ink">👧 苏晴 Q 版小人三视图</div>
+                <div class="font-bold text-ink">苏晴 Q 版小人三视图</div>
                 <div id="chibiMetaCompanion" class="text-[11px] text-mute truncate">未配置（纯文本 Q 版绘制）</div>
                 <div class="flex items-center gap-1.5 flex-wrap">
                   <label class="px-2.5 py-1 text-[11px] rounded-full border border-sakura text-sakura-deep bg-white hover:bg-sakura-soft/40 font-semibold cursor-pointer">
@@ -137,7 +138,7 @@
             <div class="p-3 rounded-xl bg-cloud border border-line flex items-center gap-3">
               <div id="chibiThumbUser" class="w-20 h-20 rounded-xl border border-line bg-white flex items-center justify-center text-[10px] text-mute overflow-hidden shrink-0">未上传</div>
               <div class="min-w-0 flex-1 space-y-1.5">
-                <div class="font-bold text-ink">🧑 我的形象 Q 版小人三视图</div>
+                <div class="font-bold text-ink">我的形象 Q 版小人三视图</div>
                 <div id="chibiMetaUser" class="text-[11px] text-mute truncate">未配置（双人同框时自动绑定）</div>
                 <div class="flex items-center gap-1.5 flex-wrap">
                   <label class="px-2.5 py-1 text-[11px] rounded-full border border-sakura text-sakura-deep bg-white hover:bg-sakura-soft/40 font-semibold cursor-pointer">
@@ -160,7 +161,7 @@
       <!-- 左栏：手动拟稿助手 -->
       <div class="card p-4 space-y-3">
         <div>
-          <h2 class="text-sm font-bold">💬 手动评论 / 私信 3 档拟稿</h2>
+          <h2 class="text-sm font-bold">手动评论 / 私信 3 档拟稿</h2>
           <p class="text-[11px] text-mute mt-0.5">贴文字或上传截图，自动拦截提示词注入与骚扰，绝不污染私聊情绪。</p>
         </div>
         <div class="grid sm:grid-cols-3 gap-2">
@@ -169,7 +170,7 @@
             <option value="dm">陌生网友私信</option>
           </select>
           <label class="sm:col-span-2 flex items-center gap-2 px-3 py-1.5 text-[11px] rounded-xl border border-dashed border-sakura/60 bg-sakura-soft/20 cursor-pointer">
-            <span>📷 传截图（≤4MB）</span>
+            <span>传截图（≤4MB）</span>
             <input id="replyScreenshot" type="file" accept="image/*" class="text-[11px] ml-auto max-w-[155px]" />
           </label>
         </div>
@@ -186,11 +187,11 @@
       <div class="card p-4 space-y-3">
         <div class="flex items-center justify-between gap-2 flex-wrap">
           <div>
-            <h2 class="text-sm font-bold">🔍 评论区巡检与待批队列</h2>
+            <h2 class="text-sm font-bold">评论区巡检与待批队列</h2>
             <p id="scCommentStateNote" class="text-[11px] text-mute mt-0.5">尚未巡检过评论区。</p>
           </div>
           <button id="btnRunComments" type="button" class="px-3.5 py-1.5 text-xs rounded-full border border-sakura text-sakura-deep bg-white hover:bg-sakura-soft/40 font-semibold">
-            🔍 立即巡检
+            立即巡检
           </button>
         </div>
         <div id="commentLogsList" class="space-y-2 max-h-[520px] overflow-y-auto pr-1 text-xs text-mute">暂无记录</div>
@@ -202,7 +203,7 @@
       <!-- 左栏：Sidecar 连接配置 -->
       <div class="card p-4 space-y-3.5 text-xs">
         <div>
-          <h2 class="text-sm font-bold">🔌 外部 Sidecar 桥接配置（路线 1）</h2>
+          <h2 class="text-sm font-bold">外部 Sidecar 桥接配置（路线 1）</h2>
           <p class="text-[11px] text-mute mt-0.5">对接外部开源发布器（如 social-auto-upload / douyin-mcp），不污染主服务镜像。</p>
         </div>
 
@@ -235,7 +236,7 @@
 
         <div class="flex items-center gap-2 flex-wrap pt-1">
           <button id="btnSaveSidecar" type="button" class="btn-primary px-4 py-1.5 text-xs">保存配置</button>
-          <button id="btnTestSidecar" type="button" class="px-3.5 py-1.5 text-xs rounded-full border border-line bg-white hover:border-sakura">🔌 检测连通与登录态</button>
+          <button id="btnTestSidecar" type="button" class="px-3.5 py-1.5 text-xs rounded-full border border-line bg-white hover:border-sakura">检测连通与登录态</button>
         </div>
         <div id="sidecarHealthMsg" class="text-xs text-mute"></div>
       </div>
@@ -244,7 +245,7 @@
       <div class="card p-4 space-y-3.5 text-xs">
         <div class="p-3.5 rounded-xl bg-cloud border border-line space-y-2">
           <div class="flex items-center justify-between gap-2">
-            <span class="font-bold text-ink">🎬 自主构思与发稿节奏</span>
+            <span class="font-bold text-ink">自主构思与发稿节奏</span>
             <button id="btnRunAutoPost" type="button" class="px-2.5 py-1 text-[11px] rounded-full border border-sakura text-sakura-deep bg-white hover:bg-sakura-soft/40">试跑一次</button>
           </div>
           <label class="flex items-center gap-2 cursor-pointer">
@@ -268,7 +269,7 @@
         </div>
 
         <div class="p-3.5 rounded-xl bg-cloud border border-line space-y-2">
-          <div class="font-bold text-ink">💬 评论区自动巡检策略</div>
+          <div class="font-bold text-ink">评论区自动巡检策略</div>
           <label class="flex items-center gap-2 cursor-pointer">
             <input id="scCommentPatrol" type="checkbox" class="accent-sakura-deep" />
             <span>开启不定时巡检未回复评论（需 HTTP Sidecar）</span>

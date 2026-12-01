@@ -23,6 +23,7 @@
   - 沉浸对话 `playground.html` 迁移至 Grid World：内联样式以 `--gw-*` tokens 重写（类名不变），消息气泡改为方形（她 = 线框、你 = 实心蓝），工具坞 / 约会剧场面板 / 姿势卡 / 暗房显影卡 / 灯箱统一线框语法；移除标记与脚本字符串中全部 emoji（约 60 处），语音、朗读与主题按钮改为文字标签；`grid.css` 中和 `glass.css` 的 header / footer 毛玻璃与 `.pill` 粉色样式。
   - 日记 / 记忆管理 / 验证离线留言（`diary.html`、`memories.html`、`verify-letter.html`）迁移至 Grid World：共享线框顶栏、线框卡片与方形筛选标签；记忆权重 ★☆ 改为 5 格方块，📌🔒🚫 改为文字标签，验签 ✅❌⚠️ 改为方块判定标记；修复日记页标题选择器随顶栏改版失效。`grid.css` 在 `body.gw` 上重定义 `--glass-*` 自定义属性，彻底中和 `glass.css` 中特异度 0,5,0 + `!important` 的玻璃卡片规则。
   - 表情包工坊（`stickers.html` / `stickers.css` / `stickers.js`，同时作用于控制台「表情包」Tab）迁移至 Grid World：`stickers.css` 全量换算为 `--gw-*` tokens（粉色强调 → 蓝、淡粉底 → 蓝色淡底、零圆角零阴影），共享线框顶栏，移除 `stickers.js` 中情绪标签、Tab、状态文案的全部 emoji。
+  - 个人抖音工作台（`studio.html` / `studio.js`）与插件冲浪（`plugins.html`）迁移至 Grid World：共享线框顶栏与样张图版、方框 Tab、线框卡片，移除全部 emoji；`grid.css` 新增语义色映射——tailwind `*-50` 状态底改为白底 + 状态色内描边，`emerald` / `amber` / `rose` / `blue` 文字色统一到 Grid World 的成功 / 警示 / 错误 / 蓝，实心绿「已开启」按钮改为实心蓝。
 
 ### Docs
 - **新增代码质量报告 `docs/CODE_QUALITY_REPORT.md`**：基于 GitNexus 知识图谱（8,490 节点 / 20,177 边 / 300 执行流）与静态检查的全仓评估，含分维度评分、架构与循环依赖、热点复杂度、死代码候选、安全 / 可靠性 / 性能 / 测试 / 前端问题及 P0–P2 改进清单（均附 `file:line` 证据）。

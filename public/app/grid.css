@@ -814,3 +814,18 @@ html body.gw .shadow-card:not(#gw-x), html body.gw .shadow-sakura:not(#gw-x):not
 }
 html body.gw a.shadow-card:not(#gw-x):hover, html body.gw a.shadow-sakura:not(#gw-x):hover, html body.gw button.shadow-sakura:not(#gw-x):hover { border-color: var(--gw-blue) !important; transform: none !important; }
 html body.gw .glass-chip { background: var(--gw-paper-2) !important; border: 1px solid var(--gw-rule-soft) !important; color: var(--gw-ink-2) !important; border-radius: 0 !important; box-shadow: none !important; }
+
+/* ── 12. 语义色淡底（tailwind *-50 状态框 / 胶囊）→ 白底 + 状态色内描边 + 状态色文字 ───── */
+html body.gw .bg-emerald-50, html body.gw .bg-green-50 { background: var(--gw-paper-2) !important; box-shadow: inset 0 0 0 1px var(--gw-ok) !important; }
+html body.gw .bg-amber-50, html body.gw .bg-yellow-50, html body.gw .bg-orange-50 { background: var(--gw-paper-2) !important; box-shadow: inset 0 0 0 1px #A15C00 !important; }
+html body.gw .bg-red-50, html body.gw .bg-rose-50 { background: var(--gw-paper-2) !important; box-shadow: inset 0 0 0 1px var(--gw-danger) !important; }
+html body.gw .bg-blue-50, html body.gw .bg-indigo-50, html body.gw .bg-purple-50 { background: var(--gw-paper-2) !important; box-shadow: inset 0 0 0 1px var(--gw-blue) !important; }
+html body.gw .bg-gray-50, html body.gw .bg-gray-100, html body.gw .bg-neutral-50 { background: var(--gw-paper) !important; box-shadow: inset 0 0 0 1px var(--gw-rule-soft) !important; }
+html body.gw [class*="text-emerald-"], html body.gw [class*="text-green-"] { color: var(--gw-ok) !important; }
+html body.gw [class*="text-amber-"], html body.gw [class*="text-yellow-"], html body.gw [class*="text-orange-"] { color: #A15C00 !important; }
+html[data-theme="dark"] body.gw [class*="text-amber-"], html[data-theme="dark"] body.gw [class*="text-yellow-"], html[data-theme="dark"] body.gw [class*="text-orange-"] { color: #F5B544 !important; }
+html[data-theme="dark"] body.gw .bg-amber-50, html[data-theme="dark"] body.gw .bg-yellow-50, html[data-theme="dark"] body.gw .bg-orange-50 { box-shadow: inset 0 0 0 1px #F5B544 !important; }
+html body.gw [class*="text-rose-"], html body.gw .text-red-600, html body.gw .text-red-700 { color: var(--gw-danger) !important; }
+html body.gw [class*="text-blue-"], html body.gw [class*="text-indigo-"], html body.gw [class*="text-purple-"] { color: var(--gw-blue) !important; }
+/* 实心绿色「已开启」类按钮：Grid World 中开启态统一为实心蓝 */
+html body.gw .bg-emerald-500, html body.gw .bg-emerald-600, html body.gw .bg-green-500 { background-color: var(--gw-blue) !important; color: var(--gw-on-blue) !important; border-color: var(--gw-blue) !important; }
