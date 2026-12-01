@@ -44,8 +44,8 @@ export async function beautifyImage(buf, opts = {}) {
         saturation: opts.saturation ?? envNum('IMAGE_BEAUTIFY_SATURATION', 1.07),
       })
       .linear(opts.contrast ?? envNum('IMAGE_BEAUTIFY_CONTRAST', 1.03), opts.contrastOffset ?? envNum('IMAGE_BEAUTIFY_CONTRAST_OFFSET', -4));
-    // sharp 的 blur sigma 合法区间 0.3–1000；<0.3 视为「不模糊」，直接跳过（避免崩 + 保留肤质）。
-    const blur = opts.blur ?? envNum('IMAGE_BEAUTIFY_BLUR', 0.3);
+    // 默认关闭全图高斯模糊（blur=0），保留清晰发丝、眼神光与衣物纹理；如需磨皮可通过 IMAGE_BEAUTIFY_BLUR>=0.3 显式开启。
+    const blur = opts.blur ?? envNum('IMAGE_BEAUTIFY_BLUR', 0);
     if (blur >= 0.3) pipe = pipe.blur(blur);
     const out = await pipe.png({ quality: 92, compressionLevel: 6 }).toBuffer();
     log('debug', `[beautify] ok ${buf.length}→${out.length} blur=${blur} ${Date.now() - t0}ms`);
