@@ -47,6 +47,18 @@
       .replace(/'/g, '&#39;');
   }
 
+  // 安全模板：html`<b>${userText}</b>` —— 插值默认 escapeHtml；确需插入已转义片段时用 html.raw(fragment)
+  function html(strings, ...values) {
+    let out = strings[0];
+    values.forEach((v, i) => {
+      const piece = Array.isArray(v) ? v.map(x => (x && x.__gwRaw) ? x.value : escapeHtml(x)).join('')
+        : (v && v.__gwRaw) ? v.value : escapeHtml(v);
+      out += piece + strings[i + 1];
+    });
+    return out;
+  }
+  html.raw = (value) => ({ __gwRaw: true, value: String(value == null ? '' : value) });
+
   function renderIcons(root) {
     if (typeof global.lucide === 'undefined' || !global.lucide.createIcons) return;
     try {
@@ -69,6 +81,7 @@
     setToken,
     authHeaders,
     escapeHtml,
+    html,
     renderIcons,
     registerSW,
   };

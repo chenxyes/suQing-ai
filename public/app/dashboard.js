@@ -426,11 +426,6 @@ async function load() {
   const btnCapsuleRefresh = document.getElementById('btn-capsule-refresh');
   const capsuleMsg = document.getElementById('capsule-msg');
   const capsuleList = document.getElementById('capsule-list');
-  function escapeHtmlSafe(s) {
-    return String(s).replace(/[&<>"']/g, c => (
-      { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
-    ));
-  }
   function formatCapsuleTime(sec) {
     if (!sec) return '';
     const d = new Date(sec * 1000);
@@ -454,21 +449,21 @@ async function load() {
         headers: { Authorization: 'Bearer ' + tk },
       });
       const d = await r.json();
-      if (!d.ok) { capsuleList.innerHTML = `<div class="text-mute">加载失败：${escapeHtmlSafe(d.error || d.message || '')}</div>`; return; }
+      if (!d.ok) { capsuleList.innerHTML = `<div class="text-mute">加载失败：${escapeHtml(d.error || d.message || '')}</div>`; return; }
       const items = d.data?.capsules || [];
       if (!items.length) { capsuleList.innerHTML = '<div class="text-mute">还没有胶囊。封一个吧 ↑</div>'; return; }
       capsuleList.innerHTML = items.map(cap => {
         const opened = !!cap.opened_at;
-        const titleLine = cap.title ? `<div class="font-semibold mb-1">${escapeHtmlSafe(cap.title)}</div>` : '';
-        const bodySnippet = cap.body.length > 80 ? escapeHtmlSafe(cap.body.slice(0, 80)) + '…' : escapeHtmlSafe(cap.body);
+        const titleLine = cap.title ? `<div class="font-semibold mb-1">${escapeHtml(cap.title)}</div>` : '';
+        const bodySnippet = cap.body.length > 80 ? escapeHtml(cap.body.slice(0, 80)) + '…' : escapeHtml(cap.body);
         if (opened) {
           const reactionHtml = cap.her_reaction
-            ? `<div class="mt-2 p-2 rounded-lg bg-sakura-soft/60 text-ink/90 leading-relaxed">${escapeHtmlSafe(cap.her_reaction)}</div>`
+            ? `<div class="mt-2 p-2 rounded-lg bg-sakura-soft/60 text-ink/90 leading-relaxed">${escapeHtml(cap.her_reaction)}</div>`
             : `<div class="mt-2 text-mute italic">她还在写感想…</div>`;
           return `
             <div class="p-3 rounded-xl border border-line bg-white/60">
               ${titleLine}
-              <div class="text-mute leading-relaxed whitespace-pre-wrap">${escapeHtmlSafe(cap.body)}</div>
+              <div class="text-mute leading-relaxed whitespace-pre-wrap">${escapeHtml(cap.body)}</div>
               ${reactionHtml}
               <div class="mt-2 text-[11px] text-mute/70">封存：${formatCapsuleTime(cap.created_at)} · 解封：${formatCapsuleTime(cap.opened_at)}</div>
             </div>`;
@@ -512,7 +507,7 @@ async function load() {
         });
       });
     } catch (e) {
-      capsuleList.innerHTML = `<div class="text-mute">加载失败：${escapeHtmlSafe(e.message)}</div>`;
+      capsuleList.innerHTML = `<div class="text-mute">加载失败：${escapeHtml(e.message)}</div>`;
     }
   }
   if (btnCapsuleRefresh) btnCapsuleRefresh.addEventListener('click', refreshCapsules);
@@ -696,7 +691,7 @@ async function load() {
     const body = document.getElementById('shaping-body');
     if (!card || !body) return;
     const LABEL = { nickname:'她这样叫你', style:'说话风格', pact:'你们的约定', taboo:'雷区', fact:'她记得你', lexicon:'专属梗' };
-    const esc = s => String(s).replace(/[<>&]/g, c => ({ '<':'&lt;', '>':'&gt;', '&':'&amp;' }[c]));
+    const esc = escapeHtml;
     fetch('/api/companions/' + companionId + '/shaping').then(r => r.json()).then(d => {
       const sh = ((d && d.data) || d || {}).shaping || {};
       let html = '', total = 0;
@@ -848,12 +843,12 @@ document.getElementById('btn-ai-suggest').addEventListener('click', async () => 
     if (!r.ok || !d.ok) throw new Error(d.error || '匹配失败');
     const grid = document.getElementById('ai-grid');
     grid.innerHTML = d.data.matches.map(m => `
-      <button class="ai-cand relative aspect-square rounded-2xl overflow-hidden border-2 border-line hover:border-sakura-deep transition-all" data-file="${m.file_name}">
-        <img src="${m.url}" class="w-full h-full object-cover" loading="lazy" />
+      <button class="ai-cand relative aspect-square rounded-2xl overflow-hidden border-2 border-line hover:border-sakura-deep transition-all" data-file="${escapeHtml(m.file_name)}">
+        <img src="${escapeHtml(m.url)}" alt="" class="w-full h-full object-cover" loading="lazy" />
         <div class="absolute inset-0 bg-black/0 hover:bg-black/30 transition-all flex items-center justify-center opacity-0 hover:opacity-100">
           <span class="text-white text-[13px] font-semibold bg-sakura-deep px-3 py-1 rounded-full">选这张</span>
         </div>
-        <span class="absolute bottom-1.5 left-1.5 px-2 py-0.5 bg-white/90 rounded-full text-[10px] font-semibold text-sakura-deep">${m.vibe}</span>
+        <span class="absolute bottom-1.5 left-1.5 px-2 py-0.5 bg-white/90 rounded-full text-[10px] font-semibold text-sakura-deep">${escapeHtml(m.vibe)}</span>
       </button>
     `).join('');
     document.getElementById('ai-candidates').classList.remove('hidden');
@@ -1144,7 +1139,9 @@ function formatDateShort(s) {
   if (diffDays < 7) return diffDays + ' 天前';
   return `${d.getMonth() + 1}月${d.getDate()}日`;
 }
+// 全文件唯一的 HTML 转义：委托 shared.js 的 XiyuUI.escapeHtml（转义 & < > " '），shared.js 未加载时用同等实现兜底
 function escapeHtml(s) {
+  if (window.XiyuUI && typeof window.XiyuUI.escapeHtml === 'function') return window.XiyuUI.escapeHtml(s);
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
@@ -1289,7 +1286,7 @@ async function loadP2Section(companionId) {
         <div class="flex items-start gap-2.5 py-2 border-b border-line/50 last:border-0">
           <div class="flex-1 min-w-0">
             <p class="text-[13px] font-semibold leading-snug truncate">${escapeHtml(a.title)}</p>
-            <p class="text-[11px] text-mute">${escapeHtml(a.description || '')} · ${(a.unlocked_at || '').slice(0, 10)}</p>
+            <p class="text-[11px] text-mute">${escapeHtml(a.description || '')} · ${escapeHtml((a.unlocked_at || '').slice(0, 10))}</p>
           </div>
         </div>`).join('');
     }
@@ -1779,7 +1776,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     return catalogPromise;
   };
 
-  const escHtml = s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  const escHtml = escapeHtml;
   const STATUS_TEXT = {
     wearing: '在穿',
     in_transit: '在途',
@@ -2848,8 +2845,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
 
 // ─── 三层相处框架：相处底盘 & 可结算约会剧场 & 赛博合影 ────────────────────────
 (function initDateModePanel() {
-  const escHtml = (s) => String(s == null ? '' : s)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const escHtml = escapeHtml;
 
   const pmodeBtns = Array.from(document.querySelectorAll('#presence-mode-options .pmode-opt'));
   const pmodeDesc = document.getElementById('presence-mode-desc');

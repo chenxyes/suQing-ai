@@ -96,7 +96,7 @@
   - [x] `stickers.html` + `stickers.js` / `stickers.css`、`studio.html` + `studio.js`、`plugins.html` 迁移至 Grid World（共享线框顶栏 / 样张图版、方框 Tab、线框卡片与状态胶囊；移除全部 emoji）
 - [ ] **4-D · 控制台内部原生化（去掉换皮层）**
   - [x] 衣橱展示柜、约会剧场、时光胶囊、离线留言、角色备份、故事时间轴、情绪曲线、里程碑原生化：删除 `dashboard.css`「清透极光 / 暗夜液态玻璃」皮肤段，其余全部样式（含「精品玻璃展示柜」）按 `--gw-*` tokens 换算（粉 → 蓝、零圆角零阴影零模糊；保留姿势插画色），浅色 / 深色逐 Tab 验收
-  - [ ] `dashboard.js` 中 42 处 `innerHTML` 模板改为统一的 `escapeHtml` + 模板函数（合并现有至少 5 套转义函数），122 处 emoji 改 lucide 图标
+  - [x] `dashboard.js`：5 套转义函数合并为唯一的 `escapeHtml`（委托 `shared.js` 的 `XiyuUI.escapeHtml`，移除只转义 `<>&` 的不安全变体）；逐处审计 42 个 `innerHTML` 站点，补上头像候选（`file_name` / `url` / `vibe`）与成就日期两处未转义插值；`shared.js` 新增自动转义的 `XiyuUI.html` 标签模板供新代码使用；装饰 emoji 已在上一提交移除（单品图标 → 文字，勾选 / 删除 → 内联 SVG）
   - [ ] 模型配置抽屉 `dashboard-model-drawer.js` 换为网格样式
   - [ ] 默认头像提供方形无黑框版本（当前 `default-avatar.webp` 自带黑底圆框，靠 CSS 放大裁切）
   - [ ] 补齐字典未收录的控制台文案英文词条（如「插件与自主冲浪」「沉默陪伴」各模块说明）

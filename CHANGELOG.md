@@ -25,6 +25,7 @@
   - 表情包工坊（`stickers.html` / `stickers.css` / `stickers.js`，同时作用于控制台「表情包」Tab）迁移至 Grid World：`stickers.css` 全量换算为 `--gw-*` tokens（粉色强调 → 蓝、淡粉底 → 蓝色淡底、零圆角零阴影），共享线框顶栏，移除 `stickers.js` 中情绪标签、Tab、状态文案的全部 emoji。
   - 个人抖音工作台（`studio.html` / `studio.js`）与插件冲浪（`plugins.html`）迁移至 Grid World：共享线框顶栏与样张图版、方框 Tab、线框卡片，移除全部 emoji；`grid.css` 新增语义色映射——tailwind `*-50` 状态底改为白底 + 状态色内描边，`emerald` / `amber` / `rose` / `blue` 文字色统一到 Grid World 的成功 / 警示 / 错误 / 蓝，实心绿「已开启」按钮改为实心蓝。
   - 控制台内部原生化：删除 `dashboard.css`「清透极光 / 暗夜液态玻璃」双主题皮肤段，其余 1.8k 行样式按 `--gw-*` tokens 换算（多行 `box-shadow` / `background` 同步清理，深色规则中的浅色文字改回墨色）；`dashboard.js` / `dashboard.html` / `dashboard-model-drawer.js` 去除装饰性 emoji 前缀，单品部位图标改为文字、姿势勾选与移出展柜改为内联 SVG，`dashboard.i18n.js` 键名同步去 emoji 保持匹配；紫色渐变「让苏晴自己搭」改为实心蓝。
+  - 前端 XSS 面收敛（代码质量报告 P1）：`dashboard.js` 的 5 套 HTML 转义函数合并为唯一 `escapeHtml`（委托 `shared.js`，移除不转义引号的变体），审计全部 42 处 `innerHTML` 后补齐头像候选与成就日期两处未转义的接口数据；`shared.js` 新增自动转义标签模板 `XiyuUI.html` / `html.raw`。
 
 ### Docs
 - **新增代码质量报告 `docs/CODE_QUALITY_REPORT.md`**：基于 GitNexus 知识图谱（8,490 节点 / 20,177 边 / 300 执行流）与静态检查的全仓评估，含分维度评分、架构与循环依赖、热点复杂度、死代码候选、安全 / 可靠性 / 性能 / 测试 / 前端问题及 P0–P2 改进清单（均附 `file:line` 证据）。
