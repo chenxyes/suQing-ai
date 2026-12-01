@@ -32,6 +32,45 @@
     function onTurnstileExpired() { window.__xiyuTurnstileToken = null; }
   </script>
   <script src="/app/theme.js" defer></script>
+  <!-- v1.24 双语：找回密码页中文→英文字典 -->
+  <script>
+    window.XIYU_I18N_TEXT = {
+      "找回密码": "Reset password",
+      "通过注册邮箱验证后重置密码。": "Verify your sign-up email to reset your password.",
+      "本地模式无邮箱通道。": "Local mode has no email channel.",
+      "本地模式不支持邮件重置": "Email reset isn't available in local mode",
+      "当前是本地自托管模式，没有邮件通道。如果忘记了本地账号密码，可以让服务管理员 直接进数据库改": "This is a local self-hosted install with no email channel. If you forgot the local password, ask the server admin to edit the",
+      "表的": "table's",
+      "， 或者备份后清空 SQLite 让 Setup Wizard 重新初始化。": ", or back up and clear the SQLite database so the Setup Wizard can re-initialize.",
+      "返回登录": "Back to sign in",
+      "注册邮箱": "Sign-up email",
+      "邮箱验证码": "Email code",
+      "6 位数字": "6 digits",
+      "发送验证码": "Send code",
+      "发送": "Send",
+      "请先完成人机验证": "Please complete the human verification first",
+      "新密码": "New password",
+      "至少 8 位": "At least 8 characters",
+      "确认新密码": "Confirm new password",
+      "再次输入新密码": "Enter the new password again",
+      "重置密码": "Reset password",
+      "想起来了？": "Remembered it?",
+      "处理中...": "Processing...",
+      "发送中...": "Sending...",
+      "请先填写正确的邮箱地址": "Please enter a valid email first",
+      "请先完成下方人机验证": "Please complete the verification below first",
+      "发送失败，请稍后再试": "Send failed, please try again",
+      "验证码已发送至邮箱，5 分钟内有效": "Code sent to your email, valid for 5 minutes",
+      "两次输入的密码不一致": "The two passwords don't match",
+      "密码至少 8 位": "Password must be at least 8 characters",
+      "重置失败": "Reset failed",
+      "密码已重置，3 秒后跳转登录...": "Password reset. Redirecting to sign in in 3 seconds...",
+      "网络异常，请检查网络后重试": "Network error, please check and retry",
+      "深色": "Dark",
+      "浅色": "Light"
+    };
+  </script>
+  <script src="/app/i18n.js" defer></script>
 </head>
 
 <body class="gw min-h-screen font-sans text-ink antialiased">
@@ -143,7 +182,7 @@
 
     function showMsg(text, kind) {
       const el = document.getElementById('msg');
-      el.textContent = text;
+      el.textContent = (window.XiyuI18n && window.XiyuI18n.t) ? window.XiyuI18n.t(text, text) : text;
       el.className = 'text-[13px] font-medium px-3 py-2 rounded-xl ' +
         (kind === 'error' ? 'bg-red-50 text-danger' :
          kind === 'success' ? 'bg-emerald-50 text-emerald-600' :

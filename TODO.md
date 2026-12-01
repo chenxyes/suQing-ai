@@ -85,7 +85,7 @@
   - [x] `dashboard.html` 外壳重写（样张横带 + 竖向导航 + 工作区），浅色 / 深色 / 手机 / 英文验收截图
 - [ ] **4-B · 首次体验链路（auth → forgot → setup → create → bind）**
   - [x] `auth.html`、`forgot.html` 接入 Grid World（左样张图版 + 右表单；分段 tab、验证码、错误态、协议勾选、本地模式单 tab / 无邮件通道提示；页内语言 / 主题开关）
-  - [ ] `forgot.html` 补充页面级 i18n 字典（目前该页未加载 `i18n.js`，英文模式无翻译）
+  - [x] `forgot.html` 补充页面级 i18n 字典（目前该页未加载 `i18n.js`，英文模式无翻译）
   - [ ] `setup.html` + `setup.js` + `setup.css`：5 步向导的步骤条、能力折叠项、连通测试结果态；替换 34 处 emoji 图标
   - [ ] `create.html`：4 步「定义她」流程（身份标签、外观、性格、预览）；原生网格样式取代粉色胶囊
   - [ ] `bind.html`：扫码绑定状态机（等待 / 已扫 / 成功 / 失败）
