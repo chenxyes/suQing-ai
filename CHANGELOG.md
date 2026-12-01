@@ -28,6 +28,7 @@
   - 前端 XSS 面收敛（代码质量报告 P1）：`dashboard.js` 的 5 套 HTML 转义函数合并为唯一 `escapeHtml`（委托 `shared.js`，移除不转义引号的变体），审计全部 42 处 `innerHTML` 后补齐头像候选与成就日期两处未转义的接口数据；`shared.js` 新增自动转义标签模板 `XiyuUI.html` / `html.raw`。
   - 模型配置抽屉（`dashboard-model-drawer.js` 渲染的能力清单与详情面板）验收为 Grid World 样式：线框面板、方形输入与状态点、实心蓝保存按钮；能力标题与测试结果去 emoji。
   - 默认头像 `public/default-avatar.webp` 换为方形无黑框版本（原素材自带黑底圆框，现取圆内接正方形裁出并放大至 512×512），移除控制台与沉浸对话中的放大裁切补丁。
+  - 控制台英文补齐：扫描 `dashboard.html` 全部文本节点与 placeholder / title / aria-label，补齐 171 条缺失英文词条（`dashboard.i18n.js` 252 → 423 条）。
 
 ### Docs
 - **新增代码质量报告 `docs/CODE_QUALITY_REPORT.md`**：基于 GitNexus 知识图谱（8,490 节点 / 20,177 边 / 300 执行流）与静态检查的全仓评估，含分维度评分、架构与循环依赖、热点复杂度、死代码候选、安全 / 可靠性 / 性能 / 测试 / 前端问题及 P0–P2 改进清单（均附 `file:line` 证据）。

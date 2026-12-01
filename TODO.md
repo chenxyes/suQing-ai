@@ -99,7 +99,7 @@
   - [x] `dashboard.js`：5 套转义函数合并为唯一的 `escapeHtml`（委托 `shared.js` 的 `XiyuUI.escapeHtml`，移除只转义 `<>&` 的不安全变体）；逐处审计 42 个 `innerHTML` 站点，补上头像候选（`file_name` / `url` / `vibe`）与成就日期两处未转义插值；`shared.js` 新增自动转义的 `XiyuUI.html` 标签模板供新代码使用；装饰 emoji 已在上一提交移除（单品图标 → 文字，勾选 / 删除 → 内联 SVG）
   - [x] 模型配置抽屉 `dashboard-model-drawer.js` 换为网格样式（随 `dashboard.css` token 化与 emoji 清理落地：线框面板、方形输入 / 状态点、实心蓝保存、线框测试按钮；浅色 / 深色展开态截图验收）
   - [x] 默认头像 `public/default-avatar.webp` 换为方形无黑框版本（从原素材圆框内接正方形裁出并放大至 512²），移除 `grid.css` / `playground.html` 中的 `scale(1.42)` 裁切补丁
-  - [ ] 补齐字典未收录的控制台文案英文词条（如「插件与自主冲浪」「沉默陪伴」各模块说明）
+  - [x] 补齐控制台静态文案英文词条：脚本扫描 `dashboard.html` 文本节点与 placeholder / title / aria-label，171 条缺失词条全部补齐（字典 252 → 423 条）；运行时由 `dashboard.js` 拼接的动态文案仍依赖 `i18n.js` 的浏览器本地机器翻译兜底
 - [ ] **4-E · 落地页与静态页**
   - [ ] `index.html` 按 Persuade 模式重做首屏与功能叙事（需走 impeccable new-work 的落地页方向确认）
   - [ ] `privacy*.html`、`terms*.html`、`upgrade.html` 接入 Read 模式排版
