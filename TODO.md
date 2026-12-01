@@ -89,7 +89,7 @@
   - [x] `setup.html` + `setup.js` + `setup.css`：网格样张页头、5 格步骤条（完成 = 墨 / 当前 = 蓝 / 锁定 = 淡）、能力清单改为规格行 + 蓝框详情面板、线框按钮与输入；去除全部 emoji 图标与 ✅ ❌ ⏳ 状态前缀（改为 CSS 方块标记）
   - [x] `create.html`：4 步「定义她」流程迁移至 Grid World（线框顶栏 + 网格样张图版、4 格编号步骤条、方形标签选择、线框表单与按钮，浅色 / 深色 / 手机验收）
   - [x] `bind.html`：扫码绑定迁移至 Grid World（共享 `.gw-topbar` / `.gw-plate` 骨架；方框二维码 + 蓝色定位角与扫描线、编号步骤列表、等待 / 成功 / 失败 / 重新绑定状态）
-  - [ ] 每页补齐 `dashboard.i18n.js` / `i18n.js` 英文词条与 CSS `content` 文案的 `html[lang="en"]` 版本
+  - [x] 每页补齐英文词条：`auth.html`（她在线 / 主题）、`create.html`（主题）、`bind.html`（新副标题、重新绑定说明、全部 `showMsg` 文案并改走 `XiyuI18n.t()`）、`forgot.html`（整页字典）；英文模式截图验收。注：`setup.html` 自始未接入 i18n，不在本项范围
 - [ ] **4-C · 日常使用页面**
   - [ ] `playground.html`（956 行、60 处 emoji）：聊天室气泡、工具坞（约会剧场 / 发图送礼 / 合影）、暗房显影卡片、灯箱
   - [ ] `diary.html`、`memories.html`、`verify-letter.html`

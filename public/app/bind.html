@@ -72,7 +72,13 @@
       "页面会等待你的微信第一条消息，并自动把它绑定到当前 Web 账号。": "The page waits for your first WeChat message and automatically binds it to your current web account.",
       "应急绑定码（一般无需用到）：": "Emergency binding code (rarely needed):",
       "深色": "Dark",
-      "浅色": "Light"
+      "浅色": "Light",
+      "用微信扫码并在手机上点「确认登录」即可接入微信；也可以直接跳过，使用网页版聊天。": "Scan with WeChat and tap \"Confirm login\" on your phone to connect — or skip and use web chat.",
+      "用新微信扫码添加好友，发送任意消息后会替换当前 Web 账号的微信身份。": "Scan with the new WeChat and add her; your next message replaces this web account's WeChat identity.",
+      "用微信扫码添加「溪语AI」为好友，添加后发任意消息即可自动绑定": "Scan with WeChat to add \"Xiyu AI\", then send any message to bind automatically",
+      "已收到绑定请求，请稍候...": "Binding request received, please wait...",
+      "绑定成功但人设保存失败：": "Bound, but saving the persona failed: ",
+      "正在准备网页聊天...": "Preparing web chat..."
     };
   </script>
   <script src="/app/i18n.js" defer></script>
@@ -205,7 +211,7 @@
 
     function showMsg(text, kind = 'info') {
       const el = document.getElementById('msg');
-      el.textContent = text;
+      el.textContent = (window.XiyuI18n && window.XiyuI18n.t) ? window.XiyuI18n.t(text, text) : text;
       el.className = 'text-center text-[14px] font-medium mt-6 px-4 py-3 rounded-xl max-w-lg mx-auto ' +
         (kind === 'error' ? 'bg-red-50 text-red-500' :
          kind === 'success' ? 'bg-emerald-50 text-emerald-600' :
