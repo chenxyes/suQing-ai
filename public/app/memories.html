@@ -18,12 +18,6 @@
   <link rel="stylesheet" href="/app/glass.css" />
   <style>
     html { -webkit-font-smoothing: antialiased; }
-    body {
-      background:
-        radial-gradient(ellipse 80% 50% at 50% -10%, rgba(255,182,217,.28), transparent 60%),
-        #FAFAFA;
-      background-attachment: fixed;
-    }
     .layer-badge {
       display:inline-block;
       padding:1px 6px;
@@ -42,19 +36,24 @@
     .tag-btn:hover:not(.active) { border-color:#FFB6D9; color:#FF8FB8; }
   </style>
   <script src="/app/theme.js" defer></script>
+  <link rel="stylesheet" href="/app/fonts/fonts.css?v=2" />
+  <link rel="stylesheet" href="/app/grid.css?v=11" />
+  <script src="/app/grid-world.js?v=2" defer></script>
 </head>
-<body class="min-h-screen font-sans text-ink">
+<body class="gw min-h-screen font-sans text-ink">
 <a href="#main-content" class="skip-link">跳到主要内容</a>
 
-<!-- Nav -->
-<header class="sticky top-0 z-50 bg-white/80 backdrop-blur border-b border-line px-6 h-14 flex items-center justify-between">
-  <div class="flex items-center gap-3">
-    <a href="/app/dashboard.html" class="text-mute hover:text-ink transition-colors text-sm">← 控制台</a>
-    <span class="text-line">|</span>
-    <span class="font-semibold text-sakura-deep text-sm">记忆管理</span>
-  </div>
-  <div class="flex items-center gap-2">
-    <button id="btnAdd" class="text-xs bg-sakura text-white px-3 py-1.5 rounded-lg hover:bg-sakura-deep transition-colors">+ 新增记忆</button>
+<header class="gw-topbar">
+  <div class="gw-topbar-inner px-4 sm:px-6">
+    <div class="flex items-center gap-4">
+      <a href="/app/dashboard.html" class="gw-wordmark"><b>溪语AI</b><span class="gw-slash" aria-hidden="true"></span></a>
+      <span class="gw-page-title">记忆管理</span>
+    </div>
+    <div class="gw-topbar-actions">
+      <a href="/app/dashboard.html">控制台</a>
+      <button id="btnAdd" type="button" style="background:var(--gw-blue);color:var(--gw-on-blue)">+ 新增记忆</button>
+      <button type="button" id="btn-gw-theme" title="切换浅色 / 深色">深色</button>
+    </div>
   </div>
 </header>
 
@@ -274,10 +273,10 @@ function renderCard(m) {
   const layerCls = LAYER_COLORS[layer] || 'bg-gray-100 text-gray-600';
   const layerLabel = LAYER_LABELS[layer] || layer;
   const weight = m.memory_weight ?? 3;
-  const stars = '★'.repeat(weight) + '☆'.repeat(Math.max(0, 5 - weight));
-  const pinned = m.pinned ? '📌' : '';
-  const locked = m.locked ? '🔒' : '';
-  const dnm = m.do_not_mention ? '🚫' : '';
+  const stars = '<span class="gw-weight" role="img" aria-label="权重 ' + weight + ' / 5">' + '<i class="on"></i>'.repeat(Math.min(5, weight)) + '<i></i>'.repeat(Math.max(0, 5 - weight)) + '</span>';
+  const pinned = m.pinned ? '置顶' : '';
+  const locked = m.locked ? '锁定' : '';
+  const dnm = m.do_not_mention ? '不提及' : '';
   const source = SOURCE_LABELS[m.memory_source] || m.memory_source || '';
   const useCount = m.use_count ?? 0;
   const lastUsed = m.last_used_at ? new Date(m.last_used_at).toLocaleDateString('zh-CN') : '-';
@@ -288,10 +287,10 @@ function renderCard(m) {
       <div class="flex-1 min-w-0">
         <div class="flex flex-wrap items-center gap-1.5 mb-1.5">
           <span class="layer-badge ${layerCls}">${layerLabel}</span>
-          <span class="text-xs text-mute">${stars}</span>
-          ${pinned ? `<span title="已置顶">${pinned}</span>` : ''}
-          ${locked ? `<span title="已锁定">${locked}</span>` : ''}
-          ${dnm ? `<span title="不主动提及">${dnm}</span>` : ''}
+          ${stars}
+          ${pinned ? `<span class="gw-tag is-blue" title="已置顶">${pinned}</span>` : ''}
+          ${locked ? `<span class="gw-tag" title="已锁定">${locked}</span>` : ''}
+          ${dnm ? `<span class="gw-tag" title="不主动提及">${dnm}</span>` : ''}
           ${source ? `<span class="text-xs text-mute border border-line rounded px-1">${escHtml(source)}</span>` : ''}
           ${m.memory_origin === 'synthetic' || m.memory_source === 'synthetic' ? '<span class="text-xs text-mute border border-line rounded px-1">虚构设定 · 不用于真实记忆</span>' : ''}
           ${m.recall_blocked ? '<span class="text-xs text-mute border border-line rounded px-1">已隔离 · 不用于聊天</span>' : ''}

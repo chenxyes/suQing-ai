@@ -18,37 +18,28 @@
   <link rel="stylesheet" href="/app/glass.css" />
   <style>
     html { -webkit-font-smoothing: antialiased; }
-    body {
-      background:
-        radial-gradient(ellipse 80% 50% at 50% -10%, rgba(255,182,217,.28), transparent 60%),
-        #FAFAFA;
-      background-attachment: fixed;
-      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
-      color: var(--ink, #1D1D1F);
-    }
-    .btn-primary {
-      background: linear-gradient(135deg, #FFB6D9 0%, #FF8FB8 100%);
-      color: #fff; font-weight: 600; padding: 12px 24px;
-      border-radius: 24px; transition: all .25s;
-    }
-    .btn-primary:hover:not(:disabled) {
-      transform: translateY(-1px); box-shadow: 0 12px 32px rgba(255,143,184,.32);
-    }
-    .btn-primary:disabled { opacity: .6; cursor: not-allowed; }
+    body.gw .btn-primary { display:inline-flex; align-items:center; gap:10px; min-height:44px; padding:0 18px; font-weight:700; background: var(--gw-blue) !important; color: var(--gw-on-blue) !important; border:1px solid var(--gw-blue); }
+    body.gw .btn-primary:hover:not(:disabled) { background: var(--gw-blue-ink) !important; }
+    body.gw .btn-primary:disabled { background: var(--gw-rule-soft) !important; color: var(--gw-mute) !important; }
+    body.gw .glass-card { background: var(--gw-paper-2); border: 1px solid var(--gw-rule); }
     textarea {
       font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
       font-size: 12px; line-height: 1.6;
     }
   </style>
   <script src="/app/theme.js" defer></script>
+  <link rel="stylesheet" href="/app/fonts/fonts.css?v=2" />
+  <link rel="stylesheet" href="/app/grid.css?v=11" />
+  <script src="/app/grid-world.js?v=2" defer></script>
 </head>
-<body class="min-h-screen">
+<body class="gw min-h-screen">
   <div class="max-w-2xl mx-auto px-4 py-10">
 
-    <header class="text-center mb-8">
-      <h1 class="text-2xl font-bold tracking-tight">验证离线留言</h1>
-      <p class="text-[13px] text-mute mt-2">
-        粘贴 <code class="px-1.5 py-0.5 rounded bg-sakura-soft text-sakura-deep text-[12px]">xiyu-letter-*.txt</code>
+    <header class="gw-plate">
+      <svg class="gw-band-slash" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><line x1="0" y1="100" x2="100" y2="0" vector-effect="non-scaling-stroke"/></svg>
+      <h1>验证离线留言</h1>
+      <p class="sub">
+        粘贴 <code>xiyu-letter-*.txt</code>
         全部内容，验证此留言确实由本服务器签发。
       </p>
     </header>
@@ -68,7 +59,7 @@
     <div id="result" class="hidden glass-card rounded-3xl p-6 shadow-card"></div>
 
     <footer class="text-center text-[12px] text-mute mt-10">
-      <a href="/" class="hover:text-sakura-deep">← 回到首页</a>
+      <a href="/" class="gw-link">回到首页</a>
       <span class="mx-2">·</span>
       <a href="/app/dashboard.html" class="hover:text-sakura-deep">Dashboard</a>
     </footer>
@@ -125,7 +116,7 @@
       if (d.kind === 'error') {
         result.innerHTML = `
           <div class="flex items-start gap-3">
-            <div class="text-2xl">⚠️</div>
+            <div class="gw-verdict is-warn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="square" aria-hidden="true"><path d="M12 4v10M12 18v2"/></svg></div>
             <div>
               <div class="font-bold text-[15px]">无法验证</div>
               <div class="text-[13px] text-mute mt-1">${escapeHtml(d.msg)}</div>
@@ -137,9 +128,9 @@
         const name = d.companion?.name || '（未在本服务器找到对应 companion）';
         result.innerHTML = `
           <div class="flex items-start gap-3">
-            <div class="text-2xl">✅</div>
+            <div class="gw-verdict is-ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="square" aria-hidden="true"><path d="M4 12.5l5 5L20 6.5"/></svg></div>
             <div class="flex-1">
-              <div class="font-bold text-[15px] text-sakura-deep">签名有效</div>
+              <div class="font-bold text-[15px]" style="color:var(--gw-ok)">签名有效</div>
               <div class="text-[13px] text-mute mt-2 leading-relaxed">
                 这封留言确实由本服务器签发，且正文内容未被篡改。
               </div>
@@ -154,7 +145,7 @@
         const reason = d.reason ? `<div class="text-[13px] text-mute mt-2">${escapeHtml(d.reason)}</div>` : '';
         result.innerHTML = `
           <div class="flex items-start gap-3">
-            <div class="text-2xl">❌</div>
+            <div class="gw-verdict is-err"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="square" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></div>
             <div>
               <div class="font-bold text-[15px]">签名无效</div>
               <div class="text-[13px] text-mute mt-1">
