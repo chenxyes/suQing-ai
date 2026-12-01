@@ -651,3 +651,84 @@ html[lang="en"] body.gw .toggle input:checked + .slider::after { content: "On"; 
 html[lang="en"] .gw-now-line { grid-template-columns: auto minmax(0, 1fr) auto; }
 html[lang="en"] .gw-now-k { white-space: nowrap; }
 html[lang="en"] .gw-band .gw-stage > * { font-size: 12px; text-align: center; line-height: 1.1; padding: 0 2px; }
+
+/* ── 8. 认证页（auth / forgot）：左样张图版 + 右表单 ───────────────── */
+body.gw .spinner { animation: gw-spin .8s linear infinite; }
+@keyframes gw-spin { to { transform: rotate(360deg); } }
+.gw-btn-block { width: 100%; margin-top: 8px; min-height: 50px; font-size: 16px; }
+.gw-btn:disabled { background: var(--gw-rule-soft) !important; border-color: var(--gw-rule-soft) !important; color: var(--gw-mute) !important; cursor: not-allowed; }
+.gw-field-label { display: block; font-size: 14px; font-weight: 700; color: var(--gw-ink); margin-bottom: 8px; }
+body.gw .gw-input { width: 100%; height: 48px; padding: 0 14px; font-size: 16px; }
+
+/* 分段 tab：两格方框，选中 = 蓝底 */
+.gw-seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border: 1px solid var(--gw-rule); margin: 24px 0; }
+.gw-seg > button { height: 46px; font-size: 16px; font-weight: 700; letter-spacing: .06em; background: var(--gw-paper-2); color: var(--gw-ink) !important; border: 0; border-left: 1px solid var(--gw-rule); cursor: pointer; }
+.gw-seg > button:first-child { border-left: 0; }
+.gw-seg > button:hover { color: var(--gw-blue) !important; }
+.gw-seg > button.tab-active { background: var(--gw-blue); color: var(--gw-on-blue) !important; }
+.gw-seg > button[style*="display: none"] + button, .gw-seg > button:only-child { border-left: 0; }
+
+/* JS 设置的提示条（bg-red-50 / bg-emerald-50 / bg-sakura-soft）→ 线框提示 */
+body.gw #msg:not(.hidden), body.gw [id^="msg-"]:not(.hidden) { border: 1px solid currentColor; border-radius: 0 !important; background: var(--gw-paper-2) !important; padding: 10px 12px !important; font-size: 14px !important; }
+body.gw #msg.text-danger, body.gw #msg.text-red-500, body.gw [id^="msg-"].text-danger, body.gw [id^="msg-"].text-red-500, body.gw [id^="msg-"].text-red-600 { color: var(--gw-danger) !important; }
+body.gw #msg.text-emerald-600, body.gw [id^="msg-"].text-emerald-600, body.gw [id^="msg-"].text-emerald-700 { color: var(--gw-ok) !important; }
+body.gw .text-red-500 { color: var(--gw-danger) !important; }
+
+.gw-auth { min-height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr); }
+.gw-auth-plate {
+  position: relative; overflow: hidden;
+  margin: 12px 12px 0; padding: 18px 18px 20px;
+  border: 1px solid var(--gw-blue);
+  background-color: var(--gw-paper-2);
+  background-image: radial-gradient(var(--gw-dot) 1px, transparent 1.2px); background-size: 12px 12px; background-position: 6px 6px;
+  display: flex; flex-direction: column; gap: 14px;
+}
+.gw-auth-plate > *:not(.gw-band-slash) { position: relative; z-index: 1; }
+.gw-auth-plate .gw-wordmark { display: inline-flex; align-items: center; gap: 10px; color: var(--gw-ink); text-decoration: none; align-self: flex-start; }
+.gw-auth-plate .gw-wordmark b { font-family: var(--gw-font-display); font-weight: 900; font-size: 22px; line-height: 1; }
+.gw-auth-plate .gw-wordmark .gw-slash { color: var(--gw-blue); }
+.gw-auth-title { margin: 0; font-family: var(--gw-font-display); font-weight: 900; font-size: 34px; line-height: 1.08; letter-spacing: -.01em; color: var(--gw-ink); text-wrap: balance; }
+.gw-auth-figure { display: none; margin: 0; }
+.gw-auth-note { margin: 0; font-size: 14px; line-height: 1.65; color: var(--gw-ink-2); max-width: 36em; }
+
+.gw-auth-form { position: relative; padding: 8px 12px 40px; }
+.gw-auth-util { display: flex; justify-content: flex-end; border-bottom: 1px solid var(--gw-rule-soft); margin-bottom: 20px; }
+.gw-auth-util .gw-account-btn { height: 40px; border-left: 1px solid var(--gw-rule-soft); }
+.gw-auth-util .gw-account-btn:first-child { border-left: 0; }
+.gw-auth-inner { max-width: 440px; margin: 0 auto; }
+.gw-auth-h1 { margin: 0; font-family: var(--gw-font-display); font-weight: 900; font-size: 32px; line-height: 1.1; color: var(--gw-ink); }
+.gw-auth-sub { margin: 10px 0 0; font-size: 15px; color: var(--gw-ink-2); }
+.gw-auth-form form > * + * { margin-top: 18px; }
+.gw-auth-form a:not(.gw-btn) { color: var(--gw-blue) !important; }
+.gw-auth-form label[for="terms-accept"] { font-size: 14px !important; color: var(--gw-ink-2) !important; line-height: 1.6; }
+.gw-auth-form .cf-turnstile { margin-top: 12px; }
+.gw-auth-help { margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--gw-rule-soft); font-size: 14px; color: var(--gw-mute); }
+.gw-auth-help a { margin-left: 6px; }
+
+@media (min-width: 960px) {
+  .gw-auth { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); height: 100vh; min-height: 640px; }
+  .gw-auth-plate { margin: 16px 0 16px 16px; padding: 28px 32px; gap: 0; display: grid; grid-template-rows: auto auto 1fr auto; }
+  .gw-auth-title { font-size: clamp(48px, 4.6vw, 72px); margin-top: 36px; max-width: 9em; }
+  .gw-auth-figure {
+    display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); align-items: end; gap: 0;
+    align-self: end; margin: 28px 0 0; border: 1px solid var(--gw-rule); background: var(--gw-paper-2); max-width: 640px;
+  }
+  .gw-auth-figure img { width: 100%; aspect-ratio: 1 / 1; object-fit: cover; display: block; border-right: 1px solid var(--gw-rule); }
+  .gw-auth-figure figcaption { padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; align-self: stretch; justify-content: flex-end; }
+  .gw-auth-quote { font-size: 18px; line-height: 1.55; font-weight: 600; color: var(--gw-ink); }
+  .gw-auth-note { margin-top: 20px; font-size: 15px; }
+  .gw-auth-form { padding: 16px 32px 32px; overflow-y: auto; display: flex; flex-direction: column; }
+  .gw-auth-inner { margin: auto 0; width: 100%; max-width: 420px; align-self: center; padding: 24px 0; }
+  .gw-auth-h1 { font-size: 40px; }
+}
+/* 本地模式隐藏「注册」后只剩一个 tab：整组分段控件不再显示 */
+.gw-seg:has(> button[style*="display: none"]) { display: none; }
+.gw-auth-title, .gw-auth-h1 { word-break: keep-all; overflow-wrap: anywhere; }
+.gw-auth { align-content: start; }
+.gw-seg { margin: 24px 0 0; }
+.gw-auth-inner form { margin-top: 28px; }
+@media (min-width: 960px) { .gw-auth { align-content: stretch; } }
+.gw-auth-card { padding: 22px; }
+.gw-auth-card .gw-auth-sub { line-height: 1.7; margin-bottom: 20px; }
+.gw-auth-h1-sm { font-size: 24px !important; }
+body.gw .gw-auth code { font-family: var(--gw-font-num); font-size: 13px; padding: 1px 5px; border: 1px solid var(--gw-rule-soft); background: var(--gw-paper); color: var(--gw-ink); }

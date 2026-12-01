@@ -4,6 +4,7 @@
  * 1. gridnum：在构成网格上逐格搭建数字（本世界的签名动作）
  * 2. 语言切换代理：i18n.js 注入的浮动按钮在 Grid World 中隐藏，
  *    由左栏账号行的 #btn-gw-lang 代为点击并同步标签。
+ * 3. 通用主题开关 #btn-gw-theme（浅色 / 深色）。
  *
  * 用法：<div data-gridnum-source="aff-val" id="aff-figure"></div>
  *   读取 source 元素的文本（只取数字），渲染成 5×7 网格字形；source 文本变化
@@ -82,9 +83,25 @@
     window.addEventListener('load', sync);
   }
 
+  // 3. 通用主题开关（非控制台页面使用；控制台的 #btn-dash-theme 由 dashboard.js 处理）
+  function initThemeButton() {
+    const btn = document.getElementById('btn-gw-theme');
+    if (!btn) return;
+    const isDark = () => document.documentElement.getAttribute('data-theme') === 'dark';
+    const sync = () => { btn.textContent = isDark() ? '浅色' : '深色'; };
+    sync();
+    btn.addEventListener('click', () => {
+      const next = isDark() ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      try { localStorage.setItem('xiyu_theme', next); } catch {}
+      sync();
+    });
+  }
+
   function init() {
     document.querySelectorAll('[data-gridnum-source]').forEach(mount);
     initLangProxy();
+    initThemeButton();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

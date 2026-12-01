@@ -13,6 +13,7 @@
   - 新增 `grid.css` 设计系统（tokens / 原子组件 / 外壳布局）与旧组件换皮层（`.card`、`.toggle`、`.dash-*`、`.ms-*`、`.stk-*` 与 sakura 工具类），其余 4 个 Tab 内容随之统一换皮；`dashboard.js` 依赖的全部元素 ID 保留，仅改动主题按钮与关系阶段 2 行文案。
   - 自托管字体：Noto Sans SC 900（按 unicode-range 分片，仅加载页面用到的字）与 Chakra Petch 500/600（数字与拉丁字母），国内网络无需访问 Google Fonts。
   - 语言切换与主题切换并入左栏账号行；`dashboard.i18n.js` 补齐新外壳文案的英文词条，CSS 生成的「进入 / 开 / 关」随 `<html lang>` 切换英文。
+  - 首次体验链路第一步：`auth.html` / `forgot.html` 迁移至 Grid World（左侧样张图版：品牌、主张与插画；右侧线框表单：分段 tab、方形输入框、实心蓝主按钮、线框错误 / 成功提示）；本地模式仅剩登录 tab 时自动隐藏分段控件；`grid-world.js` 新增通用主题开关 `#btn-gw-theme`。
   - 设计过程产物：`PRODUCT.md`（产品事实）、`DESIGN.md`（视觉规范与迁移说明）、`.impeccable/mocks/`（已批准效果图及生成提示词）、`.impeccable/review/`（桌面 / 手机 / 深色验收截图）。
 
 ### Docs
