@@ -769,3 +769,8 @@ body.gw .gw-btn.hidden, body.gw .gw-account-btn.hidden, body.gw .gw-mini.hidden,
 .gw-steps-list p { margin: 0; }
 .gw-steps-list p:first-child { font-weight: 700; font-size: 15px; }
 .gw-steps-list p + p { margin-top: 4px; font-size: 14px; color: var(--gw-ink-2); }
+/* glass.css 的 header / footer 毛玻璃、.pill 粉色（含深色 !important）在 Grid World 中统一中和 */
+html body.gw > header, html body.gw > footer { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; box-shadow: none !important; }
+html body.gw > header.pg-glass { border-bottom: 1px solid var(--gw-blue) !important; background: var(--gw-paper) !important; }
+html body.gw > footer.pg-glass { border-top: 1px solid var(--gw-blue) !important; background: var(--gw-paper) !important; }
+html body.gw .pill { background: var(--gw-paper-2) !important; color: var(--gw-blue) !important; border: 1px solid var(--gw-blue); border-radius: 0 !important; }

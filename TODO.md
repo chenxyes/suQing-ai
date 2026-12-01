@@ -91,7 +91,7 @@
   - [x] `bind.html`：扫码绑定迁移至 Grid World（共享 `.gw-topbar` / `.gw-plate` 骨架；方框二维码 + 蓝色定位角与扫描线、编号步骤列表、等待 / 成功 / 失败 / 重新绑定状态）
   - [x] 每页补齐英文词条：`auth.html`（她在线 / 主题）、`create.html`（主题）、`bind.html`（新副标题、重新绑定说明、全部 `showMsg` 文案并改走 `XiyuI18n.t()`）、`forgot.html`（整页字典）；英文模式截图验收。注：`setup.html` 自始未接入 i18n，不在本项范围
 - [ ] **4-C · 日常使用页面**
-  - [ ] `playground.html`（956 行、60 处 emoji）：聊天室气泡、工具坞（约会剧场 / 发图送礼 / 合影）、暗房显影卡片、灯箱
+  - [x] `playground.html`：聊天室迁移至 Grid World（线框顶 / 底栏、方形消息气泡：她 = 线框 / 你 = 实心蓝、工具坞方形按钮、约会剧场面板与姿势卡、暗房显影卡改为扫描线、灯箱）；去除标记与脚本字符串中全部 emoji，语音 / 朗读 / 主题按钮改为文字
   - [ ] `diary.html`、`memories.html`、`verify-letter.html`
   - [ ] `stickers.html` + `stickers.js` / `stickers.css`、`studio.html` + `studio.js`、`plugins.html`
 - [ ] **4-D · 控制台内部原生化（去掉换皮层）**

@@ -20,6 +20,7 @@
   - 「定义她」`create.html` 迁移至 Grid World：线框顶栏（用户 / 语言 / 主题 / 登出）、网格样张图版、4 格编号步骤条（完成 = 墨 / 当前 = 蓝）、方形标签选择（选中 = 蓝底，覆盖 `glass.css` 深色 `.chip` 规则）、线框表单与按钮；`grid.css` 让 `.gw-btn` 等组件继续尊重 tailwind `.hidden`（修复 JS 隐藏的「上一步」被强制显示）。
   - 绑定微信 `bind.html` 迁移至 Grid World，并把顶栏 / 样张图版沉淀为 `grid.css` 通用骨架 `.gw-topbar` / `.gw-plate` / `.gw-note` / `.gw-steps-list`（`create.html` 同步改用）；二维码改为方框 + 蓝色定位角与扫描线，成功态改为蓝色方块勾选。
   - 首次体验链路英文补齐：`auth.html` / `create.html` / `bind.html` 补充新增文案词条，`bind.html` 修复副标题改版后字典失配并让提示条文案走 `XiyuI18n.t()`。
+  - 沉浸对话 `playground.html` 迁移至 Grid World：内联样式以 `--gw-*` tokens 重写（类名不变），消息气泡改为方形（她 = 线框、你 = 实心蓝），工具坞 / 约会剧场面板 / 姿势卡 / 暗房显影卡 / 灯箱统一线框语法；移除标记与脚本字符串中全部 emoji（约 60 处），语音、朗读与主题按钮改为文字标签；`grid.css` 中和 `glass.css` 的 header / footer 毛玻璃与 `.pill` 粉色样式。
 
 ### Docs
 - **新增代码质量报告 `docs/CODE_QUALITY_REPORT.md`**：基于 GitNexus 知识图谱（8,490 节点 / 20,177 边 / 300 执行流）与静态检查的全仓评估，含分维度评分、架构与循环依赖、热点复杂度、死代码候选、安全 / 可靠性 / 性能 / 测试 / 前端问题及 P0–P2 改进清单（均附 `file:line` 证据）。
