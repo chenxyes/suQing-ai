@@ -9,7 +9,7 @@ const PROVIDER_META = {
   zhipu:     { link: 'https://open.bigmodel.cn/usercenter/apikeys',      note: '' },
   qwen:      { link: 'https://dashscope.console.aliyun.com/apiKey',      note: '' },
   kimi:      { link: 'https://platform.moonshot.cn/console/api-keys',    note: '' },
-  doubao:    { link: 'https://console.volcengine.com/ark',               note: '⚠ 需填火山方舟接入点 ID（CHAT_MODEL=ep-xxx）' },
+  doubao:    { link: 'https://console.volcengine.com/ark',               note: '注意：需填火山方舟接入点 ID（CHAT_MODEL=ep-xxx）' },
   wenxin:    { link: 'https://qianfan.cloud.baidu.com/',                 note: '' },
   xai:       { link: 'https://console.x.ai/',                            note: '' },
   'openai-compatible': { link: '', note: '通用 OpenAI 兼容网关（OpenRouter / SiliconFlow / One API / LiteLLM 等），需自定义 Base URL + Model' },
@@ -387,14 +387,14 @@ document.getElementById('s2-btn-save').addEventListener('click', async () => {
       else parts.push('未修改旧 Key');
       if (d.data.base_url_saved) parts.push('Base URL');
       if (d.data.model_saved)    parts.push('Model');
-      setMsg('s2-msg', `✅ 已保存 ${d.data.label}（${parts.join('、')}）`, 'ok');
+      setMsg('s2-msg', `已保存 ${d.data.label}（${parts.join('、')}）`, 'ok');
       S.providerSaved = true;
       S.activeProvider = provider;
       await refreshStep2();
     } else {
-      setMsg('s2-msg', '❌ ' + (d.error || d.message || '保存失败'), 'err');
+      setMsg('s2-msg', '' + (d.error || d.message || '保存失败'), 'err');
     }
-  } catch (e) { setMsg('s2-msg', '❌ ' + e.message, 'err'); }
+  } catch (e) { setMsg('s2-msg', '' + e.message, 'err'); }
 });
 
 document.getElementById('s2-btn-next').addEventListener('click', () => {
@@ -469,14 +469,14 @@ document.getElementById('s2-chat-test')?.addEventListener('click', async () => {
     });
     const d = await r.json();
     if (d.ok && d.data?.ok) {
-      setMsg('s2-msg', `✅ 连通成功！${d.data.label || provider} · ${d.data.latency_ms ?? '--'}ms`, 'ok');
+      setMsg('s2-msg', `连通成功！${d.data.label || provider} · ${d.data.latency_ms ?? '--'}ms`, 'ok');
       S.testPassed = true;
       updateTabs();
     } else {
-      setMsg('s2-msg', '❌ ' + (d.data?.error || d.error || d.message || '连接失败').slice(0, 120), 'err');
+      setMsg('s2-msg', '' + (d.data?.error || d.error || d.message || '连接失败').slice(0, 120), 'err');
     }
   } catch (e) {
-    setMsg('s2-msg', '❌ 连接测试失败：' + e.message, 'err');
+    setMsg('s2-msg', '连接测试失败：' + e.message, 'err');
   } finally {
     btn.disabled = false;
   }
@@ -682,13 +682,13 @@ async function saveOptional(capability) {
       const parts = [d.data.label || provider];
       if (d.data.model_saved) parts.push('含 Model');
       if (d.data.key_saved)   parts.push('含 API Key');
-      setMsg(msgId, `✅ 已保存 ${parts.join(' · ')}`, 'ok');
+      setMsg(msgId, `已保存 ${parts.join(' · ')}`, 'ok');
       await refreshOptional();
     } else {
-      setMsg(msgId, '❌ ' + (d.error || d.message || '保存失败'), 'err');
+      setMsg(msgId, '' + (d.error || d.message || '保存失败'), 'err');
     }
   } catch (e) {
-    setMsg(msgId, '❌ ' + e.message, 'err');
+    setMsg(msgId, '' + e.message, 'err');
   }
 }
 
@@ -703,7 +703,7 @@ async function clearOptional(capability) {
     });
     const d = await r.json();
     if (d.ok) {
-      setMsg(msgId, '✅ 已清除', 'ok');
+      setMsg(msgId, '已清除', 'ok');
       const prefix = `s2-${capability}`;
       document.getElementById(`${prefix}-provider`).value = '';
       document.getElementById(`${prefix}-model`).value = '';
@@ -722,9 +722,9 @@ async function clearOptional(capability) {
       }
       await refreshOptional();
     } else {
-      setMsg(msgId, '❌ ' + (d.error || d.message || '清除失败'), 'err');
+      setMsg(msgId, '' + (d.error || d.message || '清除失败'), 'err');
     }
-  } catch (e) { setMsg(msgId, '❌ ' + e.message, 'err'); }
+  } catch (e) { setMsg(msgId, '' + e.message, 'err'); }
 }
 
 function updateCustomFields(cap) {
@@ -742,7 +742,7 @@ async function testOptional(cap) {
     const response = await fetch('/api/setup/test-provider', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ capability: cap, provider }) });
     const result = await response.json();
     const success = result.ok && result.data?.ok;
-    setMsg(msgId, success ? `✅ 连接成功 · ${result.data.latency_ms || 0} ms` : `❌ ${result.error || result.message || '连接失败'}`, success ? 'ok' : 'err');
+    setMsg(msgId, success ? `连接成功 · ${result.data.latency_ms || 0} ms` : `${result.error || result.message || '连接失败'}`, success ? 'ok' : 'err');
     if (cap === 'embedding') await refreshOptional();
   } catch { setMsg(msgId, '连接测试失败，请检查网络后重试', 'err'); }
   finally { button.disabled = false; }
@@ -811,12 +811,12 @@ async function saveSearch() {
       const parts = [d.data.label || provider];
       if (d.data.key_saved)      parts.push('含 API Key');
       if (d.data.base_url_saved) parts.push('Base URL');
-      setMsg('s2-search-msg', `✅ 已保存 ${parts.join(' · ')}`, 'ok');
+      setMsg('s2-search-msg', `已保存 ${parts.join(' · ')}`, 'ok');
       await refreshOptional();
     } else {
-      setMsg('s2-search-msg', '❌ ' + (d.error || d.message || '保存失败'), 'err');
+      setMsg('s2-search-msg', '' + (d.error || d.message || '保存失败'), 'err');
     }
-  } catch (e) { setMsg('s2-search-msg', '❌ ' + e.message, 'err'); }
+  } catch (e) { setMsg('s2-search-msg', '' + e.message, 'err'); }
 }
 
 async function clearSearch() {
@@ -833,12 +833,12 @@ async function clearSearch() {
       document.getElementById('s2-search-baseurl').value = '';
       document.getElementById('s2-search-key').value = '';
       toggleSearchInputs('');
-      setMsg('s2-search-msg', '✅ 已清除', 'ok');
+      setMsg('s2-search-msg', '已清除', 'ok');
       await refreshOptional();
     } else {
-      setMsg('s2-search-msg', '❌ ' + (d.error || d.message || '清除失败'), 'err');
+      setMsg('s2-search-msg', '' + (d.error || d.message || '清除失败'), 'err');
     }
-  } catch (e) { setMsg('s2-search-msg', '❌ ' + e.message, 'err'); }
+  } catch (e) { setMsg('s2-search-msg', '' + e.message, 'err'); }
 }
 
 document.getElementById('s2-search-save').addEventListener('click', saveSearch);
@@ -856,12 +856,12 @@ document.getElementById('s2-search-test')?.addEventListener('click', async () =>
     });
     const d = await r.json();
     if (d.ok && d.data?.ok) {
-      setMsg('s2-search-msg', `✅ 连接成功 · ${d.data.latency_ms ?? 0} ms`, 'ok');
+      setMsg('s2-search-msg', `连接成功 · ${d.data.latency_ms ?? 0} ms`, 'ok');
     } else {
-      setMsg('s2-search-msg', '❌ ' + (d.data?.error || d.error || d.message || '连接失败'), 'err');
+      setMsg('s2-search-msg', '' + (d.data?.error || d.error || d.message || '连接失败'), 'err');
     }
   } catch {
-    setMsg('s2-search-msg', '❌ 连接测试失败，请检查网络后重试', 'err');
+    setMsg('s2-search-msg', '连接测试失败，请检查网络后重试', 'err');
   } finally {
     btn.disabled = false;
   }
@@ -927,8 +927,8 @@ document.getElementById('s3-btn-test').addEventListener('click', async () => {
   resultsEl.innerHTML = '';
   const rowEls = items.map((it) => {
     const row = document.createElement('div');
-    row.className = 'p-3 rounded-xl bg-cloud text-[13px] flex items-center justify-between';
-    row.innerHTML = `<span><b>${it.label}</b></span><span class="text-mute">⏳ 测试中…</span>`;
+    row.className = 'p-3 text-[14px] flex items-center justify-between';
+    row.innerHTML = `<span><b>${it.label}</b></span><span class="text-mute">测试中…</span>`;
     resultsEl.appendChild(row);
     return row;
   });
@@ -951,14 +951,14 @@ document.getElementById('s3-btn-test').addEventListener('click', async () => {
       const d = await r.json();
       const okFlag = d.ok && d.data?.ok;
       const detail = okFlag
-        ? `✅ ${d.data.latency_ms ?? '--'}ms${d.data.warn ? ' (' + d.data.warn + ')' : ''}`
-        : '❌ ' + (d.data?.error || d.error || d.message || '失败').slice(0, 80);
+        ? `通过 · ${d.data.latency_ms ?? '--'}ms${d.data.warn ? ' (' + d.data.warn + ')' : ''}`
+        : '' + (d.data?.error || d.error || d.message || '失败').slice(0, 80);
       rowEls[i].lastElementChild.textContent = detail;
       rowEls[i].lastElementChild.className = okFlag ? 'msg-ok' : 'msg-err';
       if (okFlag && it.capability === 'chat') allChatOk = true;
       if (!okFlag) anyFail = true;
     } catch (e) {
-      rowEls[i].lastElementChild.textContent = '❌ ' + e.message;
+      rowEls[i].lastElementChild.textContent = '' + e.message;
       rowEls[i].lastElementChild.className = 'msg-err';
       anyFail = true;
     }
@@ -968,10 +968,10 @@ document.getElementById('s3-btn-test').addEventListener('click', async () => {
     S.testPassed = true;
     setMsg('s3-msg', anyFail
       ? '主 Chat Provider 连通成功；个别可选能力失败，可回 Step 2 修一下或继续。'
-      : '✅ 全部连通成功！', anyFail ? 'warn' : 'ok');
+      : '全部连通成功！', anyFail ? 'warn' : 'ok');
     updateStep3NextBtn();
   } else {
-    setMsg('s3-msg', '❌ Chat Provider 连通失败，请检查 API Key 或点击"跳过测试"。', 'err');
+    setMsg('s3-msg', 'Chat Provider 连通失败，请检查 API Key 或点击"跳过测试"。', 'err');
   }
   btn.disabled = false;
 });
@@ -1129,18 +1129,18 @@ document.getElementById('init-btn').addEventListener('click', async () => {
     if (d.ok && d.token) {
       saveToken(d.token);
       saveUser(d.user);  // ← 让 /app/create.html 等页面不会以为没登录而跳 auth
-      setMsg('init-msg', '✅ 账号创建成功，即将进入配置向导…', 'ok');
+      setMsg('init-msg', '账号创建成功，即将进入配置向导…', 'ok');
       // 更新状态，不刷新页面
       S.authenticated = true;
       S.initialized   = true;
       S.user          = d.user;
       setTimeout(() => renderView(), 600);
     } else {
-      setMsg('init-msg', '❌ ' + (d.message || '创建失败'), 'err');
+      setMsg('init-msg', '' + (d.message || '创建失败'), 'err');
       document.getElementById('init-btn').disabled = false;
     }
   } catch (e) {
-    setMsg('init-msg', '❌ ' + e.message, 'err');
+    setMsg('init-msg', '' + e.message, 'err');
     document.getElementById('init-btn').disabled = false;
   }
 });

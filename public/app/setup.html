@@ -16,27 +16,31 @@
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   <link rel="stylesheet" href="/app/tailwind.css" />
   <link rel="stylesheet" href="/app/glass.css" />
-  <link rel="stylesheet" href="/app/setup.css" />
+  <link rel="stylesheet" href="/app/setup.css?v=2" />
+  <link rel="stylesheet" href="/app/fonts/fonts.css?v=2" />
+  <link rel="stylesheet" href="/app/grid.css?v=6" />
+  <script src="/app/grid-world.js?v=2" defer></script>
   <script src="/app/theme.js" defer></script>
   <script src="/app/shared.js" defer></script>
 </head>
-<body class="font-sans text-ink">
+<body class="gw font-sans text-ink">
 <a href="#main-content" class="skip-link">跳到主要内容</a>
 
 <main id="main-content" class="setup-main max-w-2xl mx-auto px-4 sm:px-5 py-8 sm:py-10">
 
-  <header class="text-center mb-8 relative">
-    <img src="/assets/landing/feature-schedule.webp" alt=""
-         class="hidden sm:block w-24 h-24 mx-auto mb-3 rounded-2xl object-cover"
-         style="box-shadow: 0 10px 30px -8px rgba(255, 143, 184, 0.25);" loading="lazy" />
-    <img src="/logo-256.webp?v=2" alt="" class="w-12 h-12 mx-auto rounded-2xl shadow-sm sm:hidden" />
-    <h1 class="mt-4 text-[26px] sm:text-[30px] font-extrabold tracking-tight">溪语 AI · 配置向导</h1>
-    <p class="mt-1.5 text-[13px] text-mute">跟着步骤配置好就能聊天了</p>
+  <header class="setup-plate">
+    <svg class="gw-band-slash" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><line x1="0" y1="100" x2="100" y2="0" vector-effect="non-scaling-stroke"/></svg>
+    <a href="/" class="gw-wordmark"><b>溪语AI</b><span class="gw-slash" aria-hidden="true"></span></a>
+    <div>
+      <h1>配置向导</h1>
+      <p>跟着步骤配置好就能聊天了</p>
+    </div>
+    <button type="button" id="btn-gw-theme" class="gw-account-btn" title="切换浅色 / 深色">深色</button>
   </header>
 
   <!-- ─── 加载中 ───────────────────────────────────────────────────────────── -->
   <div id="view-loading" class="card p-10 text-center text-mute text-[14px]">
-    <div class="inline-block w-8 h-8 rounded-full border-2 border-sakura-soft border-t-sakura-deep" style="animation: spin 0.8s linear infinite"></div>
+    <div class="setup-spinner" aria-hidden="true"></div>
     <p class="mt-4">正在检测当前环境…</p>
   </div>
 
@@ -72,7 +76,6 @@
   <!-- ─── 状态 B：local 模式 + 已初始化 + 未登录 ──────────────────────────── -->
   <div id="view-need-login" class="hidden">
     <div class="card p-8 text-center">
-      <div class="text-3xl mb-3">🔒</div>
       <h2 class="text-[17px] font-bold mb-2">系统已完成初始化</h2>
       <p class="text-[13px] text-mute mb-6">
         请先登录已有账号后再继续配置。
@@ -84,7 +87,6 @@
   <!-- ─── 状态 C：email 模式 + 未登录 ─────────────────────────────────────── -->
   <div id="view-email-mode" class="hidden">
     <div class="card p-8 text-center">
-      <div class="text-3xl mb-3">📧</div>
       <h2 class="text-[17px] font-bold mb-2">当前为邮箱登录模式</h2>
       <p class="text-[13px] text-mute mb-6">
         请先登录或注册账号，然后再配置 Provider。
@@ -103,12 +105,12 @@
     </div>
 
     <!-- 步骤导航 -->
-    <nav class="card px-5 pt-4 pb-2 mb-6 flex gap-4 overflow-x-auto">
-      <div class="step-tab done" data-step="1">① 账号 ✓</div>
-      <div class="step-tab" data-step="2" id="tab-2">② 选 Provider</div>
-      <div class="step-tab" data-step="3" id="tab-3">③ 测试连通</div>
-      <div class="step-tab" data-step="4" id="tab-4">④ 创建角色</div>
-      <div class="step-tab" data-step="5" id="tab-5">⑤ 绑定微信（可选）</div>
+    <nav class="setup-steps" aria-label="配置步骤">
+      <div class="step-tab done" data-step="1"><b>1</b><span>账号</span></div>
+      <div class="step-tab" data-step="2" id="tab-2"><b>2</b><span>选 Provider</span></div>
+      <div class="step-tab" data-step="3" id="tab-3"><b>3</b><span>测试连通</span></div>
+      <div class="step-tab" data-step="4" id="tab-4"><b>4</b><span>创建角色</span></div>
+      <div class="step-tab" data-step="5" id="tab-5"><b>5</b><span>绑定微信（可选）</span></div>
     </nav>
 
     <!-- ── Step 2：模型与能力配置（先全部一竖列，点击后在右侧/下方弹出对应配置） ── -->
@@ -123,7 +125,6 @@
         <!-- 一竖列全部能力选项 -->
         <nav class="s2-cap-list" id="s2-cap-list" aria-label="模型能力选项">
           <button type="button" class="s2-cap-item" data-s2-cap="chat" aria-expanded="false">
-            <span class="s2-cap-icon" aria-hidden="true">💬</span>
             <span class="s2-cap-body">
               <span class="s2-cap-title">对话模型 <em class="s2-req-tag">必配</em></span>
               <span class="s2-cap-sub" id="s2-cap-sub-chat">未配置</span>
@@ -133,7 +134,6 @@
           </button>
 
           <button type="button" class="s2-cap-item" data-s2-cap="vision" aria-expanded="false">
-            <span class="s2-cap-icon" aria-hidden="true">🖼️</span>
             <span class="s2-cap-body">
               <span class="s2-cap-title">图片理解</span>
               <span class="s2-cap-sub" id="s2-cap-sub-vision">未配置</span>
@@ -143,7 +143,6 @@
           </button>
 
           <button type="button" class="s2-cap-item" data-s2-cap="asr" aria-expanded="false">
-            <span class="s2-cap-icon" aria-hidden="true">🎙️</span>
             <span class="s2-cap-body">
               <span class="s2-cap-title">语音识别</span>
               <span class="s2-cap-sub" id="s2-cap-sub-asr">未配置</span>
@@ -153,7 +152,6 @@
           </button>
 
           <button type="button" class="s2-cap-item" data-s2-cap="tts" aria-expanded="false">
-            <span class="s2-cap-icon" aria-hidden="true">🔊</span>
             <span class="s2-cap-body">
               <span class="s2-cap-title">语音合成</span>
               <span class="s2-cap-sub" id="s2-cap-sub-tts">未配置</span>
@@ -163,7 +161,6 @@
           </button>
 
           <button type="button" class="s2-cap-item" data-s2-cap="image" aria-expanded="false">
-            <span class="s2-cap-icon" aria-hidden="true">🎨</span>
             <span class="s2-cap-body">
               <span class="s2-cap-title">图片生成</span>
               <span class="s2-cap-sub" id="s2-cap-sub-image">未配置</span>
@@ -173,7 +170,6 @@
           </button>
 
           <button type="button" class="s2-cap-item" data-s2-cap="embedding" aria-expanded="false">
-            <span class="s2-cap-icon" aria-hidden="true">🧭</span>
             <span class="s2-cap-body">
               <span class="s2-cap-title">语义向量</span>
               <span class="s2-cap-sub" id="s2-cap-sub-embedding">未配置</span>
@@ -183,7 +179,6 @@
           </button>
 
           <button type="button" class="s2-cap-item" data-s2-cap="search" aria-expanded="false">
-            <span class="s2-cap-icon" aria-hidden="true">🌐</span>
             <span class="s2-cap-body">
               <span class="s2-cap-title">联网搜索</span>
               <span class="s2-cap-sub" id="s2-cap-sub-search">未配置</span>
@@ -193,7 +188,6 @@
           </button>
 
           <a href="/app/stickers.html" class="s2-cap-item" style="text-decoration:none;">
-            <span class="s2-cap-icon" aria-hidden="true">😊</span>
             <span class="s2-cap-body">
               <span class="s2-cap-title">表情包库管理</span>
               <span class="s2-cap-sub">手动导入 / 精选图库拉取 / AI 定制 Q 版 / 心愿箱</span>
@@ -211,7 +205,7 @@
           <!-- 1. 对话模型（Chat） -->
           <div class="s2-detail-pane hidden" data-s2-pane="chat">
             <div class="flex items-center justify-between mb-2">
-              <h3 class="text-[15px] font-bold">💬 对话模型（Chat · 必配）</h3>
+              <h3 class="text-[15px] font-bold">对话模型（Chat · 必配）</h3>
             </div>
             <p class="text-[12px] text-mute mb-3">核心聊天大模型，配置并保存后即可解锁下一步。</p>
 
@@ -287,7 +281,7 @@
 
             <div class="flex gap-2.5 flex-wrap">
               <button type="button" class="btn-primary" id="s2-btn-save">保存配置</button>
-              <button type="button" class="btn-outline" id="s2-chat-test">🔌 测试连通性</button>
+              <button type="button" class="btn-outline" id="s2-chat-test">测试连通性</button>
             </div>
             <p id="s2-msg" class="mt-3 msg-info" role="status" aria-live="polite"></p>
           </div>
@@ -295,7 +289,7 @@
           <!-- 2. 图片理解（vision） -->
           <div class="s2-detail-pane hidden" data-s2-pane="vision">
             <div class="flex items-center justify-between mb-2">
-              <h3 class="text-[15px] font-bold">🖼️ 图片理解（vision）</h3>
+              <h3 class="text-[15px] font-bold">图片理解（vision）</h3>
               <span id="s2-vision-state" class="text-[12px] text-mute">未配置</span>
             </div>
             <p class="text-[12px] text-mute mb-3">让 AI 看懂你发来的图片。不配也行，发图时会回一句"看不到图"。</p>
@@ -331,7 +325,7 @@
             </div>
             <div class="flex gap-2 flex-wrap">
               <button type="button" class="btn-primary" id="s2-vision-save" style="padding:8px 18px;font-size:13px">保存图片理解</button>
-              <button type="button" class="btn-outline" id="s2-vision-test" style="padding:7px 16px;font-size:13px">🔌 测试连通性</button>
+              <button type="button" class="btn-outline" id="s2-vision-test">测试连通性</button>
               <button type="button" class="btn-ghost" id="s2-vision-clear">恢复环境配置</button>
             </div>
             <p id="s2-vision-msg" class="mt-2 msg-info" role="status" aria-live="polite"></p>
@@ -340,7 +334,7 @@
           <!-- 3. 语音识别（asr） -->
           <div class="s2-detail-pane hidden" data-s2-pane="asr">
             <div class="flex items-center justify-between mb-2">
-              <h3 class="text-[15px] font-bold">🎙️ 语音识别（asr）</h3>
+              <h3 class="text-[15px] font-bold">语音识别（asr）</h3>
               <span id="s2-asr-state" class="text-[12px] text-mute">未配置</span>
             </div>
             <p class="text-[12px] text-mute mb-3">让 AI 听懂你发来的语音。不配也行，会回一句"听不到声音"。</p>
@@ -389,7 +383,7 @@
             </div>
             <div class="flex gap-2 flex-wrap">
               <button type="button" class="btn-primary" id="s2-asr-save" style="padding:8px 18px;font-size:13px">保存语音识别</button>
-              <button type="button" class="btn-outline" id="s2-asr-test" style="padding:7px 16px;font-size:13px">🔌 测试连通性</button>
+              <button type="button" class="btn-outline" id="s2-asr-test">测试连通性</button>
               <button type="button" class="btn-ghost" id="s2-asr-clear">恢复环境配置</button>
             </div>
             <p id="s2-asr-msg" class="mt-2 msg-info" role="status" aria-live="polite"></p>
@@ -398,12 +392,12 @@
           <!-- 4. 语音合成（tts） -->
           <div class="s2-detail-pane hidden" data-s2-pane="tts">
             <div class="flex items-center justify-between mb-2">
-              <h3 class="text-[15px] font-bold">🔊 语音合成（tts）</h3>
+              <h3 class="text-[15px] font-bold">语音合成（tts）</h3>
               <span id="s2-tts-state" class="text-[12px] text-mute">未配置</span>
             </div>
             <p class="text-[12px] text-mute mb-3">
-              开启后她在网页 / playground / 日记里的回复都能 🔊 朗读。<br>
-              <span class="text-[11px] text-mute/80">⚠️ iLink 协议不支持微信端发语音，所以语音仅在网页/PWA 生效。不配也能正常聊天，只是没有朗读。</span>
+              开启后她在网页 / playground / 日记里的回复都能 朗读。<br>
+              <span class="text-[11px] text-mute/80">iLink 协议不支持微信端发语音，所以语音仅在网页/PWA 生效。不配也能正常聊天，只是没有朗读。</span>
             </p>
             <div class="mb-2">
               <label class="block text-[12px] font-semibold mb-1" for="s2-tts-provider">Provider</label>
@@ -455,7 +449,7 @@
             </div>
             <div class="flex gap-2 flex-wrap">
               <button type="button" class="btn-primary" id="s2-tts-save" style="padding:8px 18px;font-size:13px">保存语音合成</button>
-              <button type="button" class="btn-outline" id="s2-tts-test" style="padding:7px 16px;font-size:13px">🔌 测试连通性</button>
+              <button type="button" class="btn-outline" id="s2-tts-test">测试连通性</button>
               <button type="button" class="btn-ghost" id="s2-tts-clear">恢复环境配置</button>
             </div>
             <p id="s2-tts-msg" class="mt-2 msg-info" role="status" aria-live="polite"></p>
@@ -464,7 +458,7 @@
           <!-- 5. 图片生成（image） -->
           <div class="s2-detail-pane hidden" data-s2-pane="image">
             <div class="flex items-center justify-between mb-2">
-              <h3 class="text-[15px] font-bold">🎨 图片生成（image）</h3>
+              <h3 class="text-[15px] font-bold">图片生成（image）</h3>
               <span id="s2-image-state" class="text-[12px] text-mute">未配置</span>
             </div>
             <p class="text-[12px] text-mute mb-3">支持 OpenAI 兼容中转。测试会实际调用服务，可能产生费用。</p>
@@ -486,7 +480,7 @@
             </div>
             <div class="flex gap-2 flex-wrap">
               <button type="button" class="btn-primary" id="s2-image-save" style="padding:8px 18px;font-size:13px">保存生图配置</button>
-              <button type="button" class="btn-outline" id="s2-image-test" style="padding:7px 16px;font-size:13px">🔌 测试连通性</button>
+              <button type="button" class="btn-outline" id="s2-image-test">测试连通性</button>
               <button type="button" class="btn-ghost" id="s2-image-clear">恢复环境配置</button>
             </div>
             <p id="s2-image-msg" class="mt-2 msg-info" role="status" aria-live="polite"></p>
@@ -495,7 +489,7 @@
           <!-- 6. 语义向量（embedding） -->
           <div class="s2-detail-pane hidden" data-s2-pane="embedding">
             <div class="flex items-center justify-between mb-2">
-              <h3 class="text-[15px] font-bold">🧭 语义向量（embedding）</h3>
+              <h3 class="text-[15px] font-bold">语义向量（embedding）</h3>
               <span id="s2-embedding-state" class="text-[12px] text-mute">未配置</span>
             </div>
             <p class="text-[12px] text-mute mb-3">用于长期记忆的语义召回与去重，支持 OpenAI 兼容中转。测试会实际调用服务。</p>
@@ -517,7 +511,7 @@
             </div>
             <div class="flex gap-2 flex-wrap">
               <button type="button" class="btn-primary" id="s2-embedding-save" style="padding:8px 18px;font-size:13px">保存向量配置</button>
-              <button type="button" class="btn-outline" id="s2-embedding-test" style="padding:7px 16px;font-size:13px">🔌 测试连通性</button>
+              <button type="button" class="btn-outline" id="s2-embedding-test">测试连通性</button>
               <button type="button" class="btn-ghost" id="s2-embedding-clear">恢复环境配置</button>
             </div>
             <p id="s2-embedding-msg" class="mt-2 msg-info" role="status" aria-live="polite"></p>
@@ -526,7 +520,7 @@
           <!-- 7. 联网搜索（search） -->
           <div class="s2-detail-pane hidden" data-s2-pane="search">
             <div class="flex items-center justify-between mb-2">
-              <h3 class="text-[15px] font-bold">🌐 联网搜索（search）</h3>
+              <h3 class="text-[15px] font-bold">联网搜索（search）</h3>
               <span id="s2-search-state" class="text-[12px] text-mute">未配置</span>
             </div>
             <p class="text-[12px] text-mute mb-3">
@@ -555,7 +549,7 @@
             </div>
             <div class="flex gap-2 flex-wrap">
               <button type="button" class="btn-primary" id="s2-search-save" style="padding:8px 18px;font-size:13px">保存联网搜索</button>
-              <button type="button" class="btn-outline" id="s2-search-test" style="padding:7px 16px;font-size:13px">🔌 测试连通性</button>
+              <button type="button" class="btn-outline" id="s2-search-test">测试连通性</button>
               <button type="button" class="btn-ghost" id="s2-search-clear">清除</button>
             </div>
             <p id="s2-search-msg" class="mt-2 msg-info" role="status" aria-live="polite"></p>
@@ -564,7 +558,7 @@
       </div>
 
       <div class="mt-5 pt-4 border-t border-line flex gap-3 items-center flex-wrap">
-        <button type="button" class="btn-primary" id="s2-btn-next" disabled>下一步 →</button>
+        <button type="button" class="btn-primary" id="s2-btn-next" disabled>下一步</button>
         <span id="s2-next-hint" class="gate-hint">请先保存对话模型配置</span>
       </div>
     </section>
@@ -582,14 +576,14 @@
       <div id="s3-results" class="mb-3 space-y-2"></div>
 
       <div class="flex gap-3 flex-wrap">
-        <button class="btn-primary" id="s3-btn-test">🔌 测试连通性</button>
+        <button class="btn-primary" id="s3-btn-test">测试连通性</button>
         <button class="btn-ghost" id="s3-btn-skip" style="display:none">跳过测试，继续创建角色</button>
       </div>
       <p id="s3-msg" class="mt-3 msg-info"></p>
 
       <div class="mt-5 pt-4 border-t border-line flex gap-3 items-center">
         <button class="btn-outline" id="s3-btn-back">← 上一步</button>
-        <button class="btn-primary" id="s3-btn-next" disabled>下一步 →</button>
+        <button class="btn-primary" id="s3-btn-next" disabled>下一步</button>
         <span id="s3-next-hint" class="gate-hint">请先测试连通性，或点击"跳过测试"</span>
       </div>
     </section>
@@ -600,12 +594,12 @@
       <p class="text-[13px] text-mute mb-4">Provider 配置完成！现在创建你的 AI 角色，然后就可以开聊了。</p>
 
       <div id="s4-existing" class="hidden mb-4 p-3 rounded-xl bg-emerald-50 text-[13px] text-emerald-700">
-        ✅ 已检测到你的 AI 角色，可以直接跳到下一步。
+        已检测到你的 AI 角色，可以直接跳到下一步。
       </div>
 
       <div class="p-4 rounded-xl bg-gradient-to-br from-white to-sakura-soft/30 border border-sakura/30 text-center mb-4">
         <p class="text-[13px] text-mute mb-3">点击下方按钮，跳到角色创建页。创建完成后回到本向导继续即可。</p>
-        <a href="/app/create.html" class="btn-primary inline-block">创建我的 AI 角色 →</a>
+        <a href="/app/create.html" class="btn-primary inline-block">创建我的 AI 角色</a>
       </div>
 
       <p class="text-[13px] text-mute mb-4">
@@ -614,8 +608,8 @@
 
       <div class="mt-5 pt-4 border-t border-line flex gap-3 flex-wrap items-center">
         <button class="btn-outline" id="s4-btn-back">← 上一步</button>
-        <a href="/app/playground.html" class="btn-primary inline-block" id="s4-btn-chat">💬 直接去网页聊天 →</a>
-        <button class="btn-outline" id="s4-btn-done">绑定微信（可选）→</button>
+        <a href="/app/playground.html" class="btn-primary inline-block" id="s4-btn-chat">直接去网页聊天</a>
+        <button class="btn-outline" id="s4-btn-done">绑定微信（可选）</button>
         <button class="btn-ghost"   id="s4-btn-skip">跳过，直接进入控制台</button>
       </div>
     </section>
@@ -633,7 +627,7 @@
           <li>2. 微信扫码添加「溪语AI」为好友</li>
           <li>3. 等待页面提示"绑定成功"</li>
         </ol>
-        <button class="btn-primary" id="s5-btn-start">🪪 生成二维码并开始绑定</button>
+        <button class="btn-primary" id="s5-btn-start">生成二维码并开始绑定</button>
         <p class="mt-2 text-[12px] text-mute">没开通微信入口？点了按钮会有提示，跳过即可。网页版聊天不受影响。</p>
       </div>
 
@@ -654,7 +648,7 @@
 
       <!-- 状态 C：绑定成功 -->
       <div id="s5-done" class="hidden p-6 rounded-2xl bg-emerald-50 mb-4 text-center">
-        <div class="success-circle">✓</div>
+        <div class="success-circle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="square" aria-hidden="true"><path d="M4 12.5l5 5L20 6.5"/></svg></div>
         <p class="mt-3 text-[14px] font-bold text-emerald-700">微信绑定成功！</p>
         <p class="mt-1 text-[12px] text-emerald-600">直接在微信里和她聊天就行。</p>
       </div>
@@ -665,9 +659,9 @@
       </div>
 
       <div class="pt-4 border-t border-line">
-        <p class="text-[13px] text-mute mb-3">🎉 基础配置已完成！绑定微信为可选项，现在就可以直接开聊：</p>
+        <p class="text-[13px] text-mute mb-3">基础配置已完成！绑定微信为可选项，现在就可以直接开聊：</p>
         <div class="flex gap-3 flex-wrap">
-          <a href="/app/playground.html" class="btn-primary inline-block">💬 开始网页聊天</a>
+          <a href="/app/playground.html" class="btn-primary inline-block">开始网页聊天</a>
           <a href="/app/dashboard.html" class="btn-outline inline-block">进入控制台</a>
         </div>
       </div>

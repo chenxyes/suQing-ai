@@ -86,7 +86,7 @@
 - [ ] **4-B · 首次体验链路（auth → forgot → setup → create → bind）**
   - [x] `auth.html`、`forgot.html` 接入 Grid World（左样张图版 + 右表单；分段 tab、验证码、错误态、协议勾选、本地模式单 tab / 无邮件通道提示；页内语言 / 主题开关）
   - [x] `forgot.html` 补充页面级 i18n 字典（目前该页未加载 `i18n.js`，英文模式无翻译）
-  - [ ] `setup.html` + `setup.js` + `setup.css`：5 步向导的步骤条、能力折叠项、连通测试结果态；替换 34 处 emoji 图标
+  - [x] `setup.html` + `setup.js` + `setup.css`：网格样张页头、5 格步骤条（完成 = 墨 / 当前 = 蓝 / 锁定 = 淡）、能力清单改为规格行 + 蓝框详情面板、线框按钮与输入；去除全部 emoji 图标与 ✅ ❌ ⏳ 状态前缀（改为 CSS 方块标记）
   - [ ] `create.html`：4 步「定义她」流程（身份标签、外观、性格、预览）；原生网格样式取代粉色胶囊
   - [ ] `bind.html`：扫码绑定状态机（等待 / 已扫 / 成功 / 失败）
   - [ ] 每页补齐 `dashboard.i18n.js` / `i18n.js` 英文词条与 CSS `content` 文案的 `html[lang="en"]` 版本

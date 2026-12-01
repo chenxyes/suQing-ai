@@ -16,6 +16,7 @@
   - 首次体验链路第一步：`auth.html` / `forgot.html` 迁移至 Grid World（左侧样张图版：品牌、主张与插画；右侧线框表单：分段 tab、方形输入框、实心蓝主按钮、线框错误 / 成功提示）；本地模式仅剩登录 tab 时自动隐藏分段控件；`grid-world.js` 新增通用主题开关 `#btn-gw-theme`。
   - 设计过程产物：`PRODUCT.md`（产品事实）、`DESIGN.md`（视觉规范与迁移说明）、`.impeccable/mocks/`（已批准效果图及生成提示词）、`.impeccable/review/`（桌面 / 手机 / 深色验收截图）。
   - `forgot.html` 接入 `i18n.js` 并补齐页面级中英字典（含 JS 提示文案与本地模式说明），提示条文案走 `XiyuI18n.t()`。
+  - 配置向导 `setup.html` / `setup.css` / `setup.js` 迁移至 Grid World：`setup.css` 以 `--gw-*` tokens 重写（类名不变），页头改为网格样张图版，步骤条改为 5 格方框（完成 / 当前 / 锁定三态），能力清单改为规格行 + 蓝框详情面板；移除全部 emoji 图标与 ✅ ❌ ⏳ 状态前缀，状态改由颜色 + 方块标记表达；`grid.css` 中和 `glass.css` 对 `.btn-primary` / `.bg-sakura` / 深色行内 `code` 的粉色 `!important` 样式。
 
 ### Docs
 - **新增代码质量报告 `docs/CODE_QUALITY_REPORT.md`**：基于 GitNexus 知识图谱（8,490 节点 / 20,177 边 / 300 执行流）与静态检查的全仓评估，含分维度评分、架构与循环依赖、热点复杂度、死代码候选、安全 / 可靠性 / 性能 / 测试 / 前端问题及 P0–P2 改进清单（均附 `file:line` 证据）。

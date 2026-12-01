@@ -732,3 +732,11 @@ body.gw .text-red-500 { color: var(--gw-danger) !important; }
 .gw-auth-card .gw-auth-sub { line-height: 1.7; margin-bottom: 20px; }
 .gw-auth-h1-sm { font-size: 24px !important; }
 body.gw .gw-auth code { font-family: var(--gw-font-num); font-size: 13px; padding: 1px 5px; border: 1px solid var(--gw-rule-soft); background: var(--gw-paper); color: var(--gw-ink); }
+
+/* glass.css 对 .btn-primary / .bg-sakura 的粉色渐变底图、阴影与悬浮位移（均为 !important）在 Grid World 中全部中和 */
+html body.gw .btn-primary, html body.gw .bg-sakura, html body.gw .bg-sakura-deep, html body.gw button.bg-sakura {
+  background-image: none !important; box-shadow: none !important; transform: none !important; filter: none !important;
+}
+html body.gw .bg-sakura, html body.gw .bg-sakura-deep { background-color: var(--gw-blue) !important; color: var(--gw-on-blue) !important; }
+/* 行内代码：glass.css 深色模式的粉色底在 Grid World 中改为线框 */
+html body.gw code:not(pre code) { background-color: var(--gw-paper) !important; color: var(--gw-ink) !important; border: 1px solid var(--gw-rule-soft); padding: 0 4px; font-family: var(--gw-font-num), ui-monospace, monospace; font-size: .92em; }
