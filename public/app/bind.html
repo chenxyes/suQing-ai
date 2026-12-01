@@ -16,51 +16,34 @@
 
   <link rel="stylesheet" href="/app/tailwind.css" />
   <link rel="stylesheet" href="/app/glass.css" />
+  <link rel="stylesheet" href="/app/fonts/fonts.css?v=2" />
+  <link rel="stylesheet" href="/app/grid.css?v=8" />
+  <script src="/app/grid-world.js?v=2" defer></script>
 
   <style>
-    html { -webkit-font-smoothing: antialiased; }
-    .btn-primary { background: linear-gradient(135deg, #FFB6D9 0%, #FF8FB8 100%); }
-    .btn-primary:hover:not(:disabled) { box-shadow: 0 16px 48px rgba(255,143,184,.32); transform: translateY(-1px); }
-    .btn-primary:disabled { opacity:.6; cursor: not-allowed; }
-    .qr-frame {
-      background: linear-gradient(135deg, #FFE8F2 0%, #FFFFFF 60%);
-      border: 1px solid #FFE8F2;
-    }
-    .corner {
-      position: absolute; width: 20px; height: 20px; border-color: #FF8FB8; border-style: solid; border-width: 0;
-    }
-    .corner.tl { top:8px; left:8px; border-top-width:3px; border-left-width:3px; border-radius: 6px 0 0 0; }
-    .corner.tr { top:8px; right:8px; border-top-width:3px; border-right-width:3px; border-radius: 0 6px 0 0; }
-    .corner.bl { bottom:8px; left:8px; border-bottom-width:3px; border-left-width:3px; border-radius: 0 0 0 6px; }
-    .corner.br { bottom:8px; right:8px; border-bottom-width:3px; border-right-width:3px; border-radius: 0 0 6px 0; }
-    .scan-line {
-      position: absolute; left: 14px; right: 14px; height: 2px;
-      background: linear-gradient(90deg, transparent, #FF8FB8, transparent);
-      animation: scan 2.4s ease-in-out infinite;
-    }
-    @keyframes scan {
-      0% { top: 14px; opacity: 0; }
-      10% { opacity: 1; }
-      50% { top: calc(100% - 16px); opacity: 1; }
-      90% { opacity: 1; }
-      100% { top: 14px; opacity: 0; }
-    }
-    .spinner { animation: spin .8s linear infinite; }
-    @keyframes spin { to { transform: rotate(360deg); } }
-    .success-check {
-      stroke-dasharray: 48;
-      stroke-dashoffset: 48;
-      animation: draw-check .55s ease-out forwards .15s;
-    }
-    .success-circle {
-      transform-origin: center;
-      animation: pop-success .45s cubic-bezier(.16,1,.3,1) forwards;
-    }
+    /* Grid World · 绑定微信（依赖 body.gw 上的 --gw-* tokens） */
+    .qr-frame { background: var(--gw-paper-2); border: 1px solid var(--gw-rule); }
+    .corner { position: absolute; width: 20px; height: 20px; border-color: var(--gw-blue); border-style: solid; border-width: 0; }
+    .corner.tl { top:8px; left:8px; border-top-width:3px; border-left-width:3px; }
+    .corner.tr { top:8px; right:8px; border-top-width:3px; border-right-width:3px; }
+    .corner.bl { bottom:8px; left:8px; border-bottom-width:3px; border-left-width:3px; }
+    .corner.br { bottom:8px; right:8px; border-bottom-width:3px; border-right-width:3px; }
+    .scan-line { position: absolute; left: 14px; right: 14px; height: 2px; background: var(--gw-blue); animation: scan 2.4s var(--gw-ease) infinite; }
+    @keyframes scan { 0% { top: 14px; opacity: 0; } 10% { opacity: 1; } 50% { top: calc(100% - 16px); opacity: 1; } 90% { opacity: 1; } 100% { top: 14px; opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) { .scan-line { animation: none; top: 50%; } }
+    .spinner { animation: gw-spin .8s linear infinite; }
+    .success-check { stroke-dasharray: 48; stroke-dashoffset: 48; animation: draw-check .55s ease-out forwards .15s; }
+    .success-circle { transform-origin: center; animation: pop-success .45s var(--gw-ease) forwards; }
     @keyframes draw-check { to { stroke-dashoffset: 0; } }
-    @keyframes pop-success {
-      0% { transform: scale(.78); opacity: 0; }
-      100% { transform: scale(1); opacity: 1; }
-    }
+    @keyframes pop-success { 0% { transform: scale(.78); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
+    body.gw .btn-primary { display:flex; align-items:center; justify-content:space-between; padding: 0 18px !important; min-height: 50px; background: var(--gw-blue) !important; color: var(--gw-on-blue) !important; font-size: 16px !important; letter-spacing: .04em; }
+    body.gw .btn-primary:hover:not(:disabled) { background: var(--gw-blue-ink) !important; }
+    body.gw .btn-primary::after { content:""; width:16px; height:16px; background: linear-gradient(to bottom right, transparent calc(50% - 1px), currentColor calc(50% - 1px), currentColor calc(50% + 1px), transparent calc(50% + 1px)); }
+    body.gw .btn-primary:disabled { background: var(--gw-rule-soft) !important; color: var(--gw-mute) !important; }
+    .bind-card { display: grid; gap: 28px; align-items: center; padding: 24px; }
+    @media (min-width: 768px) { .bind-card { grid-template-columns: auto minmax(0, 1fr); padding: 36px; gap: 40px; } }
+    .bind-card h2 { font-family: var(--gw-font-display); font-weight: 900; font-size: 24px; margin: 0 0 14px; }
+    .qr-success-mark { width: 96px; height: 96px; margin: 0 auto; display: flex; align-items: center; justify-content: center; background: var(--gw-blue); color: var(--gw-on-blue); }
   </style>
   <script src="/app/theme.js" defer></script>
   <!-- v1.13 双语 -->
@@ -87,60 +70,58 @@
       "刷新二维码": "Refresh QR code",
       "关于微信绑定": "About WeChat binding",
       "页面会等待你的微信第一条消息，并自动把它绑定到当前 Web 账号。": "The page waits for your first WeChat message and automatically binds it to your current web account.",
-      "应急绑定码（一般无需用到）：": "Emergency binding code (rarely needed):"
+      "应急绑定码（一般无需用到）：": "Emergency binding code (rarely needed):",
+      "深色": "Dark",
+      "浅色": "Light"
     };
   </script>
   <script src="/app/i18n.js" defer></script>
 </head>
 
-<body class="min-h-screen bg-cloud font-sans text-ink antialiased">
+<body class="gw min-h-screen font-sans text-ink antialiased">
 
-  <header class="border-b border-line bg-white/80 backdrop-blur-xl sticky top-0 z-20">
-    <div class="max-w-3xl mx-auto px-6 lg:px-8 h-16 flex items-center justify-between">
-      <a href="/" class="flex items-center gap-2.5">
-        <img src="/logo-256.webp?v=2" alt="溪语AI" class="w-8 h-8 rounded-lg" />
-        <span class="text-[15px] font-semibold tracking-tight">溪语AI</span>
-      </a>
-      <a id="back-link" href="/app/create.html" class="text-[13px] font-medium text-mute hover:text-ink transition-colors">
-        <i data-lucide="chevron-left" class="inline w-4 h-4 align-[-3px]"></i> 返回修改
-      </a>
+  <header class="gw-topbar">
+    <div class="gw-topbar-inner max-w-4xl mx-auto px-4 sm:px-6">
+      <a href="/" class="gw-wordmark"><b>溪语AI</b><span class="gw-slash" aria-hidden="true"></span></a>
+      <div class="gw-topbar-actions">
+        <a id="back-link" href="/app/create.html"><i data-lucide="chevron-left" class="inline w-4 h-4 align-[-3px]"></i> 返回修改</a>
+        <button type="button" id="btn-gw-lang" title="切换界面语言 / Switch language">EN</button>
+        <button type="button" id="btn-gw-theme" title="切换浅色 / 深色">深色</button>
+      </div>
     </div>
   </header>
 
-  <main class="max-w-3xl mx-auto px-6 py-10 lg:py-16">
+  <main class="max-w-4xl mx-auto px-3 sm:px-6 py-4 sm:py-8">
 
-    <div class="text-center mb-10">
-      <p id="step-label" class="text-[14px] font-semibold text-sakura-deep tracking-wider mb-3">最后一步（可选）</p>
-      <h1 id="page-title" class="text-[32px] sm:text-[42px] font-bold tracking-tightest leading-tight">把她接到微信</h1>
-      <p id="page-subtitle" class="mt-3 text-[15px] text-mute font-medium max-w-md mx-auto">用微信扫码并在手机上点「确认登录」即可接入微信；也可以直接跳过，使用网页版聊天。</p>
-      <p id="rebind-notice" class="hidden mt-4 text-[13px] font-medium text-sakura-deep bg-sakura-soft rounded-2xl px-4 py-3 max-w-md mx-auto">
-        重新绑定成功后，原微信绑定将被替换。
-      </p>
+    <div class="gw-plate">
+      <svg class="gw-band-slash" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><line x1="0" y1="100" x2="100" y2="0" vector-effect="non-scaling-stroke"/></svg>
+      <p id="step-label" class="gw-label">最后一步（可选）</p>
+      <h1 id="page-title">把她接到微信</h1>
+      <p id="page-subtitle" class="sub">用微信扫码并在手机上点「确认登录」即可接入微信；也可以直接跳过，使用网页版聊天。</p>
+      <p id="rebind-notice" class="hidden gw-note is-blue">重新绑定成功后，原微信绑定将被替换。</p>
     </div>
 
-    <div class="bg-white rounded-3xl shadow-card p-7 sm:p-12 grid md:grid-cols-2 gap-10 items-center">
+    <div class="gw-box bind-card">
 
       <!-- QR Frame -->
       <div class="flex justify-center">
-        <div class="qr-frame relative w-[260px] h-[260px] rounded-3xl flex items-center justify-center p-6">
+        <div class="qr-frame relative w-[260px] h-[260px] flex items-center justify-center p-6">
           <span class="corner tl"></span><span class="corner tr"></span>
           <span class="corner bl"></span><span class="corner br"></span>
           <span class="scan-line"></span>
 
-          <img id="qr-img" alt="溪语AI 微信二维码" class="hidden w-[196px] h-[196px] rounded-2xl bg-white object-contain shadow-sakura" />
+          <img id="qr-img" alt="溪语AI 微信二维码" class="hidden w-[196px] h-[196px] bg-white object-contain" />
           <div id="qr-success" class="hidden text-center">
-            <div class="success-circle w-24 h-24 mx-auto rounded-full bg-emerald-50 flex items-center justify-center shadow-sakura">
-              <svg class="w-14 h-14 text-emerald-500" viewBox="0 0 52 52" fill="none" aria-hidden="true">
-                <path class="success-check" d="M15 27.5L23 35L38 18" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+            <div class="success-circle qr-success-mark">
+              <svg class="w-14 h-14" viewBox="0 0 52 52" fill="none" aria-hidden="true">
+                <path class="success-check" d="M15 27.5L23 35L38 18" stroke="currentColor" stroke-width="5" stroke-linecap="square" stroke-linejoin="miter"/>
               </svg>
             </div>
-            <p class="mt-4 text-[13px] font-semibold text-emerald-600">绑定成功！正在跳转...</p>
+            <p class="mt-4 text-[14px] font-bold" style="color:var(--gw-ok)">绑定成功！正在跳转...</p>
           </div>
           <div id="qr-loading" class="text-center">
-            <div class="w-20 h-20 mx-auto rounded-2xl bg-white shadow-sakura flex items-center justify-center mb-4">
-              <img src="/logo-512.webp?v=2" alt="" class="w-12 h-12 rounded-xl" />
-            </div>
-            <p id="qr-status" class="text-[12px] text-mute font-medium leading-relaxed">
+            <div class="setup-spinner-lg" aria-hidden="true" style="width:40px;height:40px;margin:0 auto 14px;border:2px solid var(--gw-rule-soft);border-top-color:var(--gw-blue);animation:gw-spin .8s linear infinite"></div>
+            <p id="qr-status" class="text-[13px] text-mute font-medium leading-relaxed">
               二维码生成中<br/>
               请稍候...
             </p>
@@ -150,53 +131,31 @@
 
       <!-- Instructions -->
       <div>
-        <h2 class="text-[20px] font-bold tracking-tight mb-5">添加好友步骤</h2>
-        <ol class="space-y-4">
-          <li class="flex items-start gap-3">
-            <span class="flex-shrink-0 w-7 h-7 rounded-full bg-sakura-soft text-sakura-deep text-[13px] font-bold flex items-center justify-center">1</span>
-            <div>
-            <p class="text-[14px] font-semibold leading-tight">打开微信</p>
-            <p class="text-[13px] text-mute font-medium mt-1">扫描左侧二维码添加「溪语AI」</p>
-            </div>
-          </li>
-          <li class="flex items-start gap-3">
-            <span class="flex-shrink-0 w-7 h-7 rounded-full bg-sakura-soft text-sakura-deep text-[13px] font-bold flex items-center justify-center">2</span>
-            <div>
-              <p class="text-[14px] font-semibold leading-tight">在手机上点「确认登录」</p>
-              <p class="text-[13px] text-mute font-medium mt-1">微信弹窗确认后绑定完成，无需发消息</p>
-            </div>
-          </li>
-          <li class="flex items-start gap-3">
-            <span class="flex-shrink-0 w-7 h-7 rounded-full bg-sakura-soft text-sakura-deep text-[13px] font-bold flex items-center justify-center">3</span>
-            <div>
-              <p class="text-[14px] font-semibold leading-tight">页面自动跳转</p>
-              <p class="text-[13px] text-mute font-medium mt-1">微信里会自动出现「溪语AI」联系人，可直接聊天</p>
-            </div>
-          </li>
+        <h2>添加好友步骤</h2>
+        <ol class="gw-steps-list">
+          <li><b>1</b><div><p>打开微信</p><p>扫描左侧二维码添加「溪语AI」</p></div></li>
+          <li><b>2</b><div><p>在手机上点「确认登录」</p><p>微信弹窗确认后绑定完成，无需发消息</p></div></li>
+          <li><b>3</b><div><p>页面自动跳转</p><p>微信里会自动出现「溪语AI」联系人，可直接聊天</p></div></li>
         </ol>
 
-        <button id="btn-confirm" class="btn-primary w-full mt-7 py-3.5 text-[14px] font-semibold text-white rounded-full shadow-sakura transition-all">
-          刷新二维码
-        </button>
-        <button id="btn-skip-bind" type="button" class="w-full mt-3 py-3 text-[14px] font-semibold text-sakura-deep rounded-full border border-sakura hover:bg-sakura-soft/50 transition-all">
-          跳过绑定，直接去网页聊天
-        </button>
+        <button id="btn-confirm" class="btn-primary w-full mt-6">刷新二维码</button>
+        <button id="btn-skip-bind" type="button" class="gw-btn w-full mt-3">跳过绑定，直接去网页聊天<span class="gw-slash" aria-hidden="true"></span></button>
       </div>
     </div>
 
-    <p id="msg" class="hidden text-center text-[14px] font-medium mt-6 px-4 py-3 rounded-xl max-w-lg mx-auto"></p>
+    <p id="msg" class="hidden text-center text-[14px] font-medium mt-6 px-4 py-3 max-w-lg mx-auto"></p>
 
     <!-- Help notice -->
-    <div class="mt-8 p-5 bg-white border border-line rounded-2xl flex items-start gap-3">
-      <i data-lucide="info" class="w-5 h-5 text-sakura-deep flex-shrink-0 mt-0.5"></i>
+    <div class="mt-6 gw-note flex items-start gap-3">
+      <i data-lucide="info" class="w-5 h-5 flex-shrink-0 mt-0.5" style="color:var(--gw-blue)"></i>
       <div class="flex-1">
-        <p class="text-[13px] font-semibold mb-1">关于微信绑定</p>
-        <p class="text-[13px] text-mute font-medium leading-relaxed">
+        <p class="text-[14px] font-bold mb-1">关于微信绑定</p>
+        <p class="text-[14px] leading-relaxed" style="color:var(--gw-ink-2)">
           页面会等待你的微信第一条消息，并自动把它绑定到当前 Web 账号。
         </p>
-        <p id="bind-code-hint" class="hidden mt-3 text-[12px] text-mute font-medium leading-relaxed">
+        <p id="bind-code-hint" class="hidden mt-3 text-[13px] leading-relaxed" style="color:var(--gw-mute)">
           应急绑定码（一般无需用到）：
-          <span id="bind-code" class="inline-block ml-1 px-2 py-0.5 rounded-md bg-sakura-soft text-sakura-deep font-mono font-bold tracking-wider"></span>
+          <code id="bind-code" class="ml-1 font-bold tracking-wider"></code>
         </p>
       </div>
     </div>

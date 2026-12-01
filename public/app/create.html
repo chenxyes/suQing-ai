@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="/app/tailwind.css" />
   <link rel="stylesheet" href="/app/glass.css" />
   <link rel="stylesheet" href="/app/fonts/fonts.css?v=2" />
-  <link rel="stylesheet" href="/app/grid.css?v=7" />
+  <link rel="stylesheet" href="/app/grid.css?v=8" />
   <script src="/app/grid-world.js?v=2" defer></script>
 
   <style>
@@ -51,12 +51,6 @@
     @keyframes gwStepIn { from { opacity:0; transform: translateX(12px); } to { opacity:1; transform: none; } }
     @media (prefers-reduced-motion: reduce) { .step-content { animation: none; } }
     .spinner { animation: gw-spin .8s linear infinite; }
-    .create-top { border-bottom: 1px solid var(--gw-blue); background: var(--gw-paper); position: sticky; top: 0; z-index: 20; }
-    .create-plate { position:relative; overflow:hidden; border:1px solid var(--gw-blue); padding: 22px 22px 20px; margin-bottom: 20px;
-      background-color: var(--gw-paper-2); background-image: radial-gradient(var(--gw-dot) 1px, transparent 1.2px); background-size: 12px 12px; background-position: 6px 6px; }
-    .create-plate > *:not(.gw-band-slash) { position:relative; z-index:1; }
-    .create-plate h1 { font-family: var(--gw-font-display); font-weight:900; font-size: clamp(40px, 6vw, 60px); line-height:1.05; margin: 6px 0 0; color: var(--gw-ink); }
-    .create-plate p.sub { margin: 10px 0 18px; font-size:15px; color: var(--gw-ink-2); }
     body.gw section.step-content h2 { font-family: var(--gw-font-display); font-weight:900; font-size: 26px !important; color: var(--gw-ink); }
     body.gw section.step-content label > span:first-child, body.gw section.step-content label.block, body.gw section.step-content > div label { color: var(--gw-ink); }
     body.gw label.flex.items-center.justify-between.p-4 { border: 1px solid var(--gw-rule-soft); }
@@ -182,10 +176,10 @@
 
 <body class="gw min-h-screen font-sans text-ink antialiased">
 
-  <header class="create-top">
-    <div class="max-w-3xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between">
-      <a href="/" class="gw-wordmark inline-flex items-center gap-2.5 text-ink no-underline"><b style="font-family:var(--gw-font-display);font-weight:900;font-size:20px">溪语AI</b><span class="gw-slash" style="color:var(--gw-blue)" aria-hidden="true"></span></a>
-      <div class="flex items-stretch h-full">
+  <header class="gw-topbar">
+    <div class="gw-topbar-inner max-w-3xl mx-auto px-4 sm:px-6">
+      <a href="/" class="gw-wordmark"><b>溪语AI</b><span class="gw-slash" aria-hidden="true"></span></a>
+      <div class="gw-topbar-actions">
         <span id="user-badge" class="hidden flex items-center px-3 text-[14px] font-semibold text-ink"></span>
         <button type="button" id="btn-gw-lang" class="gw-account-btn" title="切换界面语言 / Switch language">EN</button>
         <button type="button" id="btn-gw-theme" class="gw-account-btn" title="切换浅色 / 深色">深色</button>
@@ -196,7 +190,7 @@
 
   <main class="max-w-3xl mx-auto px-3 sm:px-6 py-4 sm:py-8 relative">
 
-    <div class="create-plate">
+    <div class="gw-plate">
       <svg class="gw-band-slash" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><line x1="0" y1="100" x2="100" y2="0" vector-effect="non-scaling-stroke"/></svg>
       <p class="gw-label">第 <span id="step-num">1</span> 步，共 4 步</p>
       <h1 id="page-title">定义你的她</h1>

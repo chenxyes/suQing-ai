@@ -742,3 +742,30 @@ html body.gw .bg-sakura, html body.gw .bg-sakura-deep { background-color: var(--
 html body.gw code:not(pre code) { background-color: var(--gw-paper) !important; color: var(--gw-ink) !important; border: 1px solid var(--gw-rule-soft); padding: 0 4px; font-family: var(--gw-font-num), ui-monospace, monospace; font-size: .92em; }
 /* Grid World 组件自带 display，需让 tailwind 的 .hidden 继续生效（JS 依赖它切换显隐） */
 body.gw .gw-btn.hidden, body.gw .gw-account-btn.hidden, body.gw .gw-mini.hidden, body.gw .gw-icon-btn.hidden { display: none !important; }
+
+/* ── 9. 通用页面骨架：线框顶栏 + 网格样张图版（create / bind / 日常页复用） ── */
+.gw-topbar { border-bottom: 1px solid var(--gw-blue); background: var(--gw-paper); position: sticky; top: 0; z-index: 20; }
+.gw-topbar-inner { display: flex; align-items: stretch; justify-content: space-between; height: 56px; }
+.gw-topbar .gw-wordmark { display: inline-flex; align-items: center; gap: 10px; color: var(--gw-ink); text-decoration: none; }
+.gw-topbar .gw-wordmark b { font-family: var(--gw-font-display); font-weight: 900; font-size: 20px; line-height: 1; }
+.gw-topbar .gw-wordmark .gw-slash { color: var(--gw-blue); }
+.gw-topbar-actions { display: flex; align-items: stretch; }
+.gw-topbar-actions > * { display: inline-flex; align-items: center; gap: 6px; padding: 0 12px; font-size: 14px; font-weight: 700; color: var(--gw-ink); border-left: 1px solid var(--gw-rule-soft); text-decoration: none; background: none; }
+.gw-topbar-actions > a:hover, .gw-topbar-actions > button:hover { color: var(--gw-blue); }
+.gw-topbar-actions svg { width: 16px; height: 16px; }
+.gw-plate {
+  position: relative; overflow: hidden; border: 1px solid var(--gw-blue); padding: 22px 22px 20px; margin-bottom: 20px;
+  background-color: var(--gw-paper-2); background-image: radial-gradient(var(--gw-dot) 1px, transparent 1.2px); background-size: 12px 12px; background-position: 6px 6px;
+}
+.gw-plate > *:not(.gw-band-slash) { position: relative; z-index: 1; }
+.gw-plate h1 { font-family: var(--gw-font-display); font-weight: 900; font-size: clamp(36px, 6vw, 60px); line-height: 1.05; margin: 6px 0 0; color: var(--gw-ink); word-break: keep-all; overflow-wrap: anywhere; }
+.gw-plate p.sub { margin: 10px 0 0; font-size: 15px; line-height: 1.6; color: var(--gw-ink-2); max-width: 40em; }
+.gw-plate p.sub + * { margin-top: 18px; }
+.gw-note { border: 1px solid var(--gw-rule-soft); background: var(--gw-paper-2); padding: 12px 14px; font-size: 14px; line-height: 1.6; color: var(--gw-ink); }
+.gw-note.is-blue { border-color: var(--gw-blue); background: var(--gw-blue-wash); }
+.gw-steps-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--gw-rule); }
+.gw-steps-list > li { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 14px; padding: 14px 0; border-bottom: 1px solid var(--gw-rule); }
+.gw-steps-list > li > b { display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; border: 1px solid var(--gw-rule); font-family: var(--gw-font-num); font-weight: 600; font-size: 18px; }
+.gw-steps-list p { margin: 0; }
+.gw-steps-list p:first-child { font-weight: 700; font-size: 15px; }
+.gw-steps-list p + p { margin-top: 4px; font-size: 14px; color: var(--gw-ink-2); }
