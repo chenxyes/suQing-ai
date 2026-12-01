@@ -167,6 +167,8 @@ async function generateNaturalCaption(companion, { activity, source }) {
 // （3:4 画布 ref → 输出 864x1184）。故三管齐下：原生 size 参数（zhipu/qwen/doubao/openai
 // 支持）+ i2i 参考贴 3:4 画布（锁脸不锁方）+ 落地转码按目标比例裁切兜底（t2i 唯一可靠手段）。
 const ASPECT_SIZE = { '3:4': '768x1024', '4:3': '1024x768', '1:1': '1024x1024' };
+// 微信出图高清目标尺寸（保留精确 3:4 / 4:3 / 1:1 比例，像素量较旧版 768x1024 翻倍，避免微信端发糊）
+const CONVERT_TARGET_SIZE = { '3:4': [1080, 1440], '4:3': [1440, 1080], '1:1': [1080, 1080] };
 function normalizeAspect(a) { return ASPECT_SIZE[a] ? a : '3:4'; }
 function aspectPromptHint(aspect) {
   return aspect === '4:3'
@@ -179,12 +181,13 @@ const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
 async function writeConvertedPhoto(url, companionId, aspect = '3:4', { preserveFullFrame = false } = {}) {
   const targetDir = resolveWritablePhotoDir();
   const ts = Date.now();
-  const outName = `scene_${companionId}_${ts}.webp`;
+  // 使用微信原生高清 JPEG（quality=92），避免 WebP 在微信端被二次强压导致发糊
+  const outName = `scene_${companionId}_${ts}.jpg`;
   const outPath = path.join(targetDir, outName);
   const tmpPath = outPath + '.tmp';
-  // 目标尺寸按机位比例；普通自拍用精确 ${tw}x${th}^ 最小覆盖裁切，不再额外放大 1.13 倍白裁掉下半身；
-  // 衣橱全身试穿图与约会双人合影（preserveFullFrame=true）严禁裁剪，仅等比压 WebP 完整保留全身构图。
-  const [tw, th] = (ASPECT_SIZE[aspect] || ASPECT_SIZE['3:4']).split('x').map(Number);
+  // 普通自拍用高清 1080x1440 / 1440x1080 精确最小覆盖裁切；
+  // 衣橱全身试穿图与约会双人合影（preserveFullFrame=true）严禁裁剪，仅等比高清输出完整保留全身构图。
+  const [tw, th] = CONVERT_TARGET_SIZE[aspect] || CONVERT_TARGET_SIZE['3:4'];
 
   try {
     let buf;
@@ -200,13 +203,13 @@ async function writeConvertedPhoto(url, companionId, aspect = '3:4', { preserveF
     if (buf.length > MAX_PHOTO_BYTES) throw new Error(`图片过大 ${buf.length}B`);
     writeFileSync(tmpPath, buf);
     const convertArgs = preserveFullFrame
-      ? [tmpPath, '-auto-orient', '-resize', '1080x1620>', '-strip', '-quality', '88', outPath]
+      ? [tmpPath, '-auto-orient', '-resize', '1200x1800>', '-strip', '-quality', '92', outPath]
       : [
           tmpPath, '-auto-orient',
           '-resize', `${tw}x${th}^`,
           '-gravity', 'north',                       // north：竖裁保住头部
           '-crop', `${tw}x${th}+0+0`, '+repage',
-          '-strip', '-quality', '85', outPath,
+          '-strip', '-quality', '92', outPath,
         ];
     await new Promise((resolve, reject) => {
       const proc = spawn('convert', convertArgs);
@@ -239,12 +242,11 @@ function cooldownState(companion) {
 //    并避开 8k/ultra/flawless/perfect skin 这类"越写越假"的反效果词(在 planner 里禁)。
 // 这是所有生图(planner 决策图 + 程序兜底图)进入 generateImage 前的统一质感尾巴。
 export const REALISM_CORE = Object.freeze([
-  'shot on a modern smartphone, casual amateur snapshot, raw unedited photo',
-  'natural film grain, true-to-life natural colors, balanced natural exposure',
+  'shot on a modern flagship smartphone, crisp high-resolution natural candid photo, sharp focus',
+  'clean fine detail, true-to-life natural colors, balanced natural exposure',
   'realistic natural lighting with soft natural shadows',
-  'natural depth of field, softly blurred real background',
-  'slightly imperfect handheld framing, candid unposed everyday moment',
-  'authentic everyday photo with a natural casual feel',
+  'natural optical depth of field with sharp subject and realistic background',
+  'authentic candid everyday moment',
   'safe adult everyday content',
   'modest everyday content',
 ]);
@@ -538,7 +540,10 @@ export async function sendCompanionPhoto({
     const reqSize = isCustomProvider
       ? (aspect === '4:3' ? '1536x1024' : aspect === '1:1' ? '1024x1024' : '1024x1536')
       : ASPECT_SIZE[aspect];
-    generated = { url: await generateImage(sizedPrompt, { size: reqSize, referenceImage }), prompt: sizedPrompt };
+    generated = {
+      url: await generateImage(sizedPrompt, { size: reqSize, referenceImage, inputFidelity: 'high' }),
+      prompt: sizedPrompt,
+    };
   } catch (e) {
     log('warn', `[Photo] 生成照片失败 companion=${companion.id}: ${e.message}`);
     return { ok: false, code: 'generate_failed', error: e.message, caption: finalCaption, activity: finalActivity };

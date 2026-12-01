@@ -27,7 +27,7 @@ ok(aspectForShot('SCENERY', 'sunset over the sea 晚霞海面') === '4:3', '路�
 ok(aspectForShot('SCENERY', '深夜的小巷 narrow alley') === '3:4', '路由: SCENERY 窄竖景 → 3:4');
 
 // ── ② 转码卡口真跑（data URL 喂入，免起 http）────────────────────────────
-const ALLOWED = { portrait: [[768, 1024]], landscape: [[1024, 768]] };
+const ALLOWED = { portrait: [[1080, 1440], [768, 1024]], landscape: [[1440, 1080], [1024, 768]] };
 const checkAspect = ([w, h], wantPortrait) =>
   (wantPortrait ? ALLOWED.portrait : ALLOWED.landscape).some(([aw, ah]) => aw === w && ah === h);
 
@@ -45,15 +45,15 @@ async function convertAndProbe(dataUrl, aspect) {
 
 {
   const [w, h] = await convertAndProbe(await makeImg(1024, 1024), '3:4');
-  ok(checkAspect([w, h], true), `转码: 方图输入 + 3:4 → 768x1024（实际 ${w}x${h}）`);
+  ok(checkAspect([w, h], true), `转码: 方图输入 + 3:4 → 1080x1440（实际 ${w}x${h}）`);
 }
 {
   const [w, h] = await convertAndProbe(await makeImg(864, 1184), '3:4');
-  ok(checkAspect([w, h], true), `转码: 竖图输入 + 3:4 → 768x1024（实际 ${w}x${h}）`);
+  ok(checkAspect([w, h], true), `转码: 竖图输入 + 3:4 → 1080x1440（实际 ${w}x${h}）`);
 }
 {
   const [w, h] = await convertAndProbe(await makeImg(1024, 1024), '4:3');
-  ok(checkAspect([w, h], false), `转码: 方图输入 + 4:3 → 1024x768（实际 ${w}x${h}）`);
+  ok(checkAspect([w, h], false), `转码: 方图输入 + 4:3 → 1440x1080（实际 ${w}x${h}）`);
 }
 
 // ── ③ 红色验证：旧版产物（1024x1024）过机位断言必须红 ────────────────────
