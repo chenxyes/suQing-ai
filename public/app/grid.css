@@ -740,3 +740,5 @@ html body.gw .btn-primary, html body.gw .bg-sakura, html body.gw .bg-sakura-deep
 html body.gw .bg-sakura, html body.gw .bg-sakura-deep { background-color: var(--gw-blue) !important; color: var(--gw-on-blue) !important; }
 /* 行内代码：glass.css 深色模式的粉色底在 Grid World 中改为线框 */
 html body.gw code:not(pre code) { background-color: var(--gw-paper) !important; color: var(--gw-ink) !important; border: 1px solid var(--gw-rule-soft); padding: 0 4px; font-family: var(--gw-font-num), ui-monospace, monospace; font-size: .92em; }
+/* Grid World 组件自带 display，需让 tailwind 的 .hidden 继续生效（JS 依赖它切换显隐） */
+body.gw .gw-btn.hidden, body.gw .gw-account-btn.hidden, body.gw .gw-mini.hidden, body.gw .gw-icon-btn.hidden { display: none !important; }

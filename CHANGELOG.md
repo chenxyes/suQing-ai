@@ -17,6 +17,7 @@
   - 设计过程产物：`PRODUCT.md`（产品事实）、`DESIGN.md`（视觉规范与迁移说明）、`.impeccable/mocks/`（已批准效果图及生成提示词）、`.impeccable/review/`（桌面 / 手机 / 深色验收截图）。
   - `forgot.html` 接入 `i18n.js` 并补齐页面级中英字典（含 JS 提示文案与本地模式说明），提示条文案走 `XiyuI18n.t()`。
   - 配置向导 `setup.html` / `setup.css` / `setup.js` 迁移至 Grid World：`setup.css` 以 `--gw-*` tokens 重写（类名不变），页头改为网格样张图版，步骤条改为 5 格方框（完成 / 当前 / 锁定三态），能力清单改为规格行 + 蓝框详情面板；移除全部 emoji 图标与 ✅ ❌ ⏳ 状态前缀，状态改由颜色 + 方块标记表达；`grid.css` 中和 `glass.css` 对 `.btn-primary` / `.bg-sakura` / 深色行内 `code` 的粉色 `!important` 样式。
+  - 「定义她」`create.html` 迁移至 Grid World：线框顶栏（用户 / 语言 / 主题 / 登出）、网格样张图版、4 格编号步骤条（完成 = 墨 / 当前 = 蓝）、方形标签选择（选中 = 蓝底，覆盖 `glass.css` 深色 `.chip` 规则）、线框表单与按钮；`grid.css` 让 `.gw-btn` 等组件继续尊重 tailwind `.hidden`（修复 JS 隐藏的「上一步」被强制显示）。
 
 ### Docs
 - **新增代码质量报告 `docs/CODE_QUALITY_REPORT.md`**：基于 GitNexus 知识图谱（8,490 节点 / 20,177 边 / 300 执行流）与静态检查的全仓评估，含分维度评分、架构与循环依赖、热点复杂度、死代码候选、安全 / 可靠性 / 性能 / 测试 / 前端问题及 P0–P2 改进清单（均附 `file:line` 证据）。
