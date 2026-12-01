@@ -35,6 +35,10 @@
   - **存量媒体一键同步工具与回归测试（`scripts/sync_media_to_r2.mjs`、`scripts/phase4_assets_check.mjs`）**：新增幂等 CLI `scripts/sync_media_to_r2.mjs`（支持 `--dry` 预览）一键将历史本地静态媒体镜像至 R2 并回填直链，并在 `phase4_assets_check.mjs` 补齐抖音素材、表情包与约会/形象照 R2 双写断言。
 
 ### Fixed
+- **微信高清发图画质升级，对齐网页端试穿清晰度（`src/photo_sender.mjs`、`src/image_beautify.mjs`、`scripts/photo_aspect_smoke.mjs`）**：
+  - 微信日常发图补齐 `inputFidelity: 'high'`，五官、发丝与服装纹理保真度与网页试穿完全对齐；
+  - `writeConvertedPhoto()` 输出规格从 `768×1024` WebP（`quality=85`）升级为高清 `1080×1440` / `1440×1080` 原生 JPEG（`quality=92`，全身试穿与约会合影上限提升至 `1200×1800`），像素量翻倍且避免微信端对 WebP 二次强压发糊；
+  - `REALISM_CORE` 移除导致画面偏软的 `casual amateur snapshot` / `natural film grain` 词条，并将 `image_beautify.mjs` 默认整图高斯模糊 `IMAGE_BEAUTIFY_BLUR` 调整为 `0`（零模糊，仍支持通过环境变量按需开启）。
 - **升级聊天发图送礼为「整套多件识别 + 自动去人物去背透明平铺图 + 拆箱穿/上衣连衣裙互斥自动脱下」（`src/wardrobe.mjs`、`src/garment_extractor.mjs`、`src/db.mjs`、`src/api.mjs`、`scripts/wardrobe_tryon_check.mjs`）**：
   - `analyzeWardrobeItem()` 升级为多件服饰拆解：发送整套穿搭（如「棒球服外套 + 百褶短裙 + 过膝袜」）或附言「一套/整套/套装」时，完整合并识别所有单品为 `整套穿搭`（`isFullOutfit=true`），不再退化成单件「上衣 · 衣服」。
   - `handleInboundWardrobeTurn()` 新增自动去人物 + 去背景透明平铺 PNG 提取（在途快递后台异步提取并自动同步 R2，点击「提前拆箱穿」或试穿时平滑等待完成；即时试穿同步提取），展示柜与试穿照不再残留原图陌生模特与杂乱背景。
