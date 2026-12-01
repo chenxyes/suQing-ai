@@ -16,13 +16,13 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="stylesheet" href="/app/tailwind.css?v=43" />
   <link rel="stylesheet" href="/app/glass.css?v=43" />
-  <link rel="stylesheet" href="/app/dashboard.css?v=45" />
-  <link rel="stylesheet" href="/app/stickers.css?v=37" />
+  <link rel="stylesheet" href="/app/dashboard.css?v=48" />
+  <link rel="stylesheet" href="/app/stickers.css?v=39" />
   <link rel="stylesheet" href="/app/fonts/fonts.css?v=2" />
   <link rel="stylesheet" href="/app/grid.css?v=11" />
   <script src="/app/theme.js" defer></script>
   <script src="/app/shared.js" defer></script>
-  <script src="/app/dashboard.i18n.js" defer></script>
+  <script src="/app/dashboard.i18n.js?v=2" defer></script>
   <script src="/app/i18n.js" defer></script>
 </head>
 <body class="gw min-h-screen bg-cloud font-sans text-ink antialiased">
@@ -41,7 +41,7 @@
 
     <!-- v1.20 安全模式横幅（safe_mode=1 时显示） -->
     <div id="safe-mode-banner" style="display:none" class="mb-4 p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800">
-      <p class="text-[14px] font-bold mb-1">🛡 当前处于安全模式</p>
+      <p class="text-[14px] font-bold mb-1">当前处于安全模式</p>
       <p class="text-[12px] leading-relaxed">检测到对话中可能涉及未成年人，她已切换为<b>朋友身份</b>陪伴（无恋爱/暧昧内容）。这是为保护未成年人的固定策略，不能通过普通设置关闭。</p>
       <button id="btn-age-attest" type="button" class="mt-3 text-[12px] font-semibold text-amber-800 border border-amber-300 rounded-full px-3 py-1.5 hover:bg-amber-100 transition-all">我已成年 · 重新进行年龄声明</button>
     </div>
@@ -179,7 +179,7 @@
           <!-- 常用子页直达（记忆 / 日记 / 人设 / 插件冲浪 / 抖音工作台） -->
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <a id="btn-edit-companion" href="/app/create.html" class="dash-quick-link">
-              <span class="dash-quick-icon" aria-hidden="true">⚙️</span>
+              <span class="dash-quick-icon" aria-hidden="true"></span>
               <span class="min-w-0 flex-1">
                 <span class="dash-quick-title">调整人设</span>
                 <span class="dash-quick-sub">性格 / 称呼 / 背景</span>
@@ -187,7 +187,7 @@
               <span class="dash-quick-arrow" aria-hidden="true">›</span>
             </a>
             <a href="/app/memories.html" class="dash-quick-link">
-              <span class="dash-quick-icon" aria-hidden="true">🧠</span>
+              <span class="dash-quick-icon" aria-hidden="true"></span>
               <span class="min-w-0 flex-1">
                 <span class="dash-quick-title">记忆管理</span>
                 <span class="dash-quick-sub">查看 / 置顶 / 编辑</span>
@@ -195,7 +195,7 @@
               <span class="dash-quick-arrow" aria-hidden="true">›</span>
             </a>
             <a href="/app/diary.html" class="dash-quick-link">
-              <span class="dash-quick-icon" aria-hidden="true">📖</span>
+              <span class="dash-quick-icon" aria-hidden="true"></span>
               <span class="min-w-0 flex-1">
                 <span class="dash-quick-title">她的日记</span>
                 <span class="dash-quick-sub">每天写下的心里话</span>
@@ -205,7 +205,7 @@
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <a id="link-plugins" href="/app/plugins.html" class="dash-quick-link">
-              <span class="dash-quick-icon" aria-hidden="true">🌐</span>
+              <span class="dash-quick-icon" aria-hidden="true"></span>
               <span class="min-w-0 flex-1">
                 <span class="dash-quick-title">插件与自主冲浪</span>
                 <span class="dash-quick-sub">HTTPS 插件开关 / 冲浪见闻</span>
@@ -213,7 +213,7 @@
               <span class="dash-quick-arrow" aria-hidden="true">›</span>
             </a>
             <a id="link-studio" href="/app/studio.html" class="dash-quick-link">
-              <span class="dash-quick-icon" aria-hidden="true">🎬</span>
+              <span class="dash-quick-icon" aria-hidden="true"></span>
               <span class="min-w-0 flex-1">
                 <span class="dash-quick-title">个人抖音工作台</span>
                 <span class="dash-quick-sub">公域隔离草稿 / 评论拟稿</span>
@@ -227,7 +227,7 @@
             <!-- 沉默陪伴 -->
             <div class="dash-switch-tile" id="silent-mode-card">
               <div class="dash-switch-main">
-                <span class="dash-switch-icon" aria-hidden="true">🕯️</span>
+                <span class="dash-switch-icon" aria-hidden="true"></span>
                 <div class="min-w-0 flex-1">
                   <div class="dash-switch-title">沉默陪伴</div>
                   <div class="dash-switch-sub">不主动打扰，你找她随时在</div>
@@ -242,7 +242,7 @@
             <!-- 表情包回复 -->
             <div class="dash-switch-tile">
               <div class="dash-switch-main">
-                <span class="dash-switch-icon" aria-hidden="true">😊</span>
+                <span class="dash-switch-icon" aria-hidden="true"></span>
                 <div class="min-w-0 flex-1">
                   <div class="flex items-center gap-1.5">
                     <span class="dash-switch-title">表情包回复</span>
@@ -260,13 +260,13 @@
             <!-- 网页语音 -->
             <div class="dash-switch-tile">
               <div class="dash-switch-main">
-                <span class="dash-switch-icon" aria-hidden="true">🎙️</span>
+                <span class="dash-switch-icon" aria-hidden="true"></span>
                 <div class="min-w-0 flex-1">
                   <div class="flex items-center gap-1.5 flex-wrap">
                     <span class="dash-switch-title">网页语音</span>
                     <button id="btn-voice-preview" type="button" class="dash-inline-link">▶ 试听</button>
                   </div>
-                  <div class="dash-switch-sub">网页聊天与日记支持 🔊 朗读</div>
+                  <div class="dash-switch-sub">网页聊天与日记支持 朗读</div>
                   <span id="voice-preview-msg" class="block text-[10.5px] text-mute mt-0.5 empty:hidden"></span>
                 </div>
                 <label class="toggle shrink-0" title="开关网页语音">
@@ -279,7 +279,7 @@
             <!-- 长期记忆 -->
             <div class="dash-switch-tile">
               <div class="dash-switch-main">
-                <span class="dash-switch-icon" aria-hidden="true">🧠</span>
+                <span class="dash-switch-icon" aria-hidden="true"></span>
                 <div class="min-w-0 flex-1">
                   <div class="flex items-center gap-1.5">
                     <span class="dash-switch-title">长期记忆</span>
@@ -301,7 +301,7 @@
             <!-- 1. 作息与睡眠 -->
             <div class="dash-acc-item" id="sleep-card" data-acc="sleep">
               <div class="dash-acc-head" role="button" tabindex="0" aria-expanded="false">
-                <span class="dash-acc-icon" aria-hidden="true">🌙</span>
+                <span class="dash-acc-icon" aria-hidden="true"></span>
                 <div class="dash-acc-info">
                   <div class="dash-acc-title">作息与睡眠</div>
                   <div class="dash-acc-sub" id="acc-sub-sleep">00:30 – 07:30 · 点击调整圆盘</div>
@@ -323,14 +323,14 @@
                     <text x="40"  y="125" text-anchor="middle" font-size="13" font-weight="700" fill="#9a9aa2">18</text>
                     <text id="dial-duration" x="120" y="116" text-anchor="middle" font-size="19" font-weight="800" fill="#1D1D1F">—</text>
                     <text x="120" y="138" text-anchor="middle" font-size="11" font-weight="600" fill="#86868B">睡眠时长</text>
-                    <g id="dial-bed"  style="cursor:grab"><circle r="16" fill="#fff" stroke="#C9B8FF" stroke-width="2.5"/><text text-anchor="middle" dy="5" font-size="15">🌙</text></g>
-                    <g id="dial-wake" style="cursor:grab"><circle r="16" fill="#fff" stroke="#FF8FB8" stroke-width="2.5"/><text text-anchor="middle" dy="5" font-size="15">☀️</text></g>
+                    <g id="dial-bed"  style="cursor:grab"><circle r="16" fill="#fff" stroke="#C9B8FF" stroke-width="2.5"/><text text-anchor="middle" dy="5" font-size="15"></text></g>
+                    <g id="dial-wake" style="cursor:grab"><circle r="16" fill="#fff" stroke="#FF8FB8" stroke-width="2.5"/><text text-anchor="middle" dy="5" font-size="15"></text></g>
                   </svg>
                   <div class="flex gap-10 text-center mt-1">
-                    <div><div class="text-[10px] text-mute font-semibold">🌙 就寝</div><div id="dial-bed-time" class="text-[16px] font-bold tracking-tight">00:30</div></div>
-                    <div><div class="text-[10px] text-mute font-semibold">☀️ 起床</div><div id="dial-wake-time" class="text-[16px] font-bold tracking-tight">07:30</div></div>
+                    <div><div class="text-[10px] text-mute font-semibold">就寝</div><div id="dial-bed-time" class="text-[16px] font-bold tracking-tight">00:30</div></div>
+                    <div><div class="text-[10px] text-mute font-semibold">起床</div><div id="dial-wake-time" class="text-[16px] font-bold tracking-tight">07:30</div></div>
                   </div>
-                  <p class="text-[10px] text-mute mt-1.5 text-center">拖动 🌙 ☀️ 调整 · 每天自动小幅波动（睡 -15~+45、起 ±10 分钟）</p>
+                  <p class="text-[10px] text-mute mt-1.5 text-center">拖动 调整 · 每天自动小幅波动（睡 -15~+45、起 ±10 分钟）</p>
                 </div>
                 <input type="hidden" id="sleep-bed" value="00:30"/>
                 <input type="hidden" id="sleep-wake" value="07:30"/>
@@ -344,7 +344,7 @@
                     保存作息
                   </button>
                   <button type="button" id="btn-sleep-call" class="flex-1 min-w-[120px] py-2.5 text-[12px] font-bold text-white bg-gradient-to-r from-rose-400 to-rose-500 rounded-full hover:scale-[1.01] transition-all disabled:opacity-40 disabled:cursor-not-allowed" disabled>
-                    📞 打电话叫醒她
+                    打电话叫醒她
                   </button>
                 </div>
                 <button id="btn-sleep-reset-learn" type="button" class="mt-3 text-[11px] font-medium text-mute hover:text-sakura-deep transition-colors">
@@ -357,7 +357,7 @@
             <!-- 2. 主动找你 -->
             <div class="dash-acc-item" data-acc="proactive">
               <div class="dash-acc-head" role="button" tabindex="0" aria-expanded="false">
-                <span class="dash-acc-icon" aria-hidden="true">🔔</span>
+                <span class="dash-acc-icon" aria-hidden="true"></span>
                 <div class="dash-acc-info">
                   <div class="dash-acc-title">主动找你</div>
                   <div class="dash-acc-sub" id="acc-sub-proactive">日常时段主动发消息 · 点击调频率</div>
@@ -390,7 +390,7 @@
             <!-- 3. 依恋风格 & 初恋特质 -->
             <div class="dash-acc-item" data-acc="attach">
               <div class="dash-acc-head" role="button" tabindex="0" aria-expanded="false">
-                <span class="dash-acc-icon" aria-hidden="true">🫶</span>
+                <span class="dash-acc-icon" aria-hidden="true"></span>
                 <div class="dash-acc-info">
                   <div class="dash-acc-title">依恋风格 & 初恋特质</div>
                   <div class="dash-acc-sub" id="acc-sub-attach">决定闹别扭与和好时的相处方式</div>
@@ -424,7 +424,6 @@
 
           <!-- 1 行自适应模式说明条 -->
           <div class="dash-info-strip">
-            <span aria-hidden="true">✨</span>
             <span><strong>对话模式：完全自适应</strong> — 她会根据时间、心情和场景自动调整说话方式，无需手动切换</span>
           </div>
         </div>
@@ -506,7 +505,7 @@
             <!-- 数字衣橱 · 精品玻璃展示柜 -->
             <div class="dash-acc-item" data-acc="wardrobe">
               <div class="dash-acc-head" role="button" tabindex="0" aria-expanded="false">
-                <span class="dash-acc-icon" aria-hidden="true">👗</span>
+                <span class="dash-acc-icon" aria-hidden="true"></span>
                 <div class="dash-acc-info">
                   <div class="dash-acc-title">数字衣橱展示柜</div>
                   <div class="dash-acc-sub" id="acc-sub-wardrobe">精品玻璃陈列柜 · 衣服/包包/鞋子收藏与试穿买家秀</div>
@@ -525,10 +524,10 @@
                     </label>
                     <div class="flex items-center gap-1.5 flex-wrap">
                       <button id="btn-wardrobe-suqing-pick" type="button" title="衣橱是苏晴的主场！让她按今天的心情、季节与日程自己挑穿搭和姿势" class="text-[11.5px] font-semibold text-white bg-gradient-to-r from-violet-400 to-sakura-deep rounded-full px-3 py-1.5 hover:shadow-sakura transition-all">
-                        👑 让苏晴自己搭
+                        让苏晴自己搭
                       </button>
                       <button id="btn-wardrobe-toggle-presets" type="button" class="text-[11.5px] font-semibold text-sakura-deep bg-white/85 border border-sakura/50 rounded-full px-3 py-1.5 hover:bg-sakura-soft/50 transition-all">
-                        ✨ 服装灵感库
+                        服装灵感库
                       </button>
                       <button id="btn-wardrobe-toggle-add" type="button" class="text-[11.5px] font-semibold text-white bg-gradient-to-r from-sakura to-sakura-deep rounded-full px-3.5 py-1.5 hover:shadow-sakura transition-all">
                         ＋ 放入新礼物
@@ -541,23 +540,23 @@
                   <div id="wardrobe-preset-drawer" class="preset-drawer hidden mb-3">
                     <div class="flex items-center justify-between gap-2 mb-2 flex-wrap">
                       <div class="flex items-center gap-1.5 flex-wrap min-w-0">
-                        <span class="text-[12px] font-bold text-ink">✨ 精选服装灵感库</span>
+                        <span class="text-[12px] font-bold text-ink">精选服装灵感库</span>
                         <span id="wardrobe-storage-badge" class="text-[10px] px-2 py-0.5 rounded-full bg-white/80 border border-line text-mute">存储检测中…</span>
                       </div>
                       <div class="flex items-center gap-1.5 shrink-0">
                         <button id="btn-wardrobe-toggle-extract" type="button" class="text-[11px] font-semibold text-white bg-gradient-to-r from-sakura to-sakura-deep rounded-full px-3 py-1 hover:shadow-sakura transition-all">
-                          ✂️ 截图扒同款
+                          截图扒同款
                         </button>
                         <button id="btn-wardrobe-close-presets" type="button" class="text-[11px] text-mute hover:text-ink px-1">收起</button>
                       </div>
                     </div>
 
-                    <!-- ✂️ 截图一键扒同款工作区（去人去背景平铺图 / 零费用原图直存双模式） -->
+                    <!-- 截图一键扒同款工作区（去人去背景平铺图 / 零费用原图直存双模式） -->
                     <div id="wardrobe-extract-box" class="hidden rounded-2xl border border-sakura/45 bg-white/85 dark:bg-white/5 p-3 mb-2.5 space-y-2.5">
                       <div class="flex items-center justify-between gap-2 flex-wrap">
-                        <span class="text-[11.5px] font-bold text-ink">✂️ 上传别人穿搭截图 · 自动拆解单品并入库</span>
+                        <span class="text-[11.5px] font-bold text-ink">上传别人穿搭截图 · 自动拆解单品并入库</span>
                         <label class="text-[11px] font-semibold rounded-full border border-dashed border-sakura-deep/60 bg-white dark:bg-white/10 text-sakura-deep px-3 py-1 cursor-pointer hover:bg-sakura-soft/40">
-                          🖼️ 选择穿搭截图
+                          选择穿搭截图
                           <input id="extract-file-input" type="file" accept="image/*" class="sr-only" />
                         </label>
                       </div>
@@ -570,11 +569,11 @@
                         <div class="flex items-center gap-3 flex-wrap text-[11px]">
                           <label class="inline-flex items-center gap-1 cursor-pointer font-semibold text-sakura-deep">
                             <input type="radio" name="extract-mode" value="flatlay" checked />
-                            <span>✨ 去人去背景透明平铺 PNG（推荐）</span>
+                            <span>去人去背景透明平铺 PNG（推荐）</span>
                           </label>
                           <label class="inline-flex items-center gap-1 cursor-pointer font-medium text-mute">
                             <input type="radio" name="extract-mode" value="raw" />
-                            <span>⚡ 原图快速入库（零生图费）</span>
+                            <span>原图快速入库（零生图费）</span>
                           </label>
                         </div>
                         <div class="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-line/60">
@@ -583,7 +582,7 @@
                             <span>入库后同时给苏晴穿上</span>
                           </label>
                           <button id="btn-extract-save" type="button" class="text-[11.5px] font-semibold text-white bg-gradient-to-r from-sakura to-sakura-deep rounded-full px-4 py-1.5 hover:shadow-sakura transition-all">
-                            ✨ 确认提取入库
+                            确认提取入库
                           </button>
                         </div>
                       </div>
@@ -596,12 +595,12 @@
                   <!-- 可折叠：送礼/入库抽屉（默认收起，不遮挡展柜视野） -->
                   <div id="wardrobe-add-drawer" class="hidden rounded-2xl border border-sakura-soft bg-white/85 p-3 mb-3 space-y-2">
                     <div class="flex items-center justify-between">
-                      <span class="text-[12px] font-bold text-ink">🎁 放一件新藏品进展示柜</span>
+                      <span class="text-[12px] font-bold text-ink">放一件新藏品进展示柜</span>
                       <button id="btn-wardrobe-close-add" type="button" class="text-[11px] text-mute hover:text-ink">收起</button>
                     </div>
                     <div class="flex items-center gap-2 flex-wrap">
                       <label class="text-[12px] rounded-xl border border-dashed border-sakura-deep/50 bg-white px-3 py-1.5 cursor-pointer hover:border-sakura-deep transition-colors">
-                        🖼️ 选择商品图
+                        选择商品图
                         <input id="wardrobe-file-input" type="file" accept="image/*" class="sr-only" />
                       </label>
                       <span id="wardrobe-file-name" class="text-[11px] text-mute">未选择图片（上传后可自动识别名称与款式）</span>
@@ -612,12 +611,12 @@
                              class="w-full text-[12px] rounded-xl border border-line bg-white px-3 py-2 focus:outline-none focus:border-sakura-deep" />
                       <select id="wardrobe-item-slot" class="w-full text-[12px] rounded-xl border border-line bg-white px-3 py-2 focus:outline-none focus:border-sakura-deep">
                         <option value="" selected>部位：自动识别</option>
-                        <option value="top">👚 内搭 / 上衣</option>
-                        <option value="outerwear">🧥 外套（可叠穿）</option>
-                        <option value="bottom_or_dress">👗 裙装 / 下装</option>
-                        <option value="shoes">👟 鞋袜</option>
-                        <option value="bag">👜 包包</option>
-                        <option value="accessory">🎀 配饰</option>
+                        <option value="top">内搭 / 上衣</option>
+                        <option value="outerwear">外套（可叠穿）</option>
+                        <option value="bottom_or_dress">裙装 / 下装</option>
+                        <option value="shoes">鞋袜</option>
+                        <option value="bag">包包</option>
+                        <option value="accessory">配饰</option>
                       </select>
                       <select id="wardrobe-item-status" class="w-full text-[12px] rounded-xl border border-line bg-white px-3 py-2 focus:outline-none focus:border-sakura-deep">
                         <option value="wearing" selected>立即送给她并穿上</option>
@@ -631,7 +630,7 @@
                            class="w-full text-[12px] rounded-xl border border-line bg-white px-3 py-2 focus:outline-none focus:border-sakura-deep" />
                     <div class="flex items-center gap-2 flex-wrap">
                       <button id="btn-wardrobe-add" type="button" class="text-[12px] font-semibold text-white bg-gradient-to-r from-sakura to-sakura-deep rounded-full px-4 py-1.5 hover:shadow-sakura transition-all">
-                        ✨ 放入展示柜
+                        放入展示柜
                       </button>
                     </div>
                   </div>
@@ -646,7 +645,7 @@
                   <div id="wardrobe-pose-wrap" class="pose-strip mb-2.5">
                     <div class="pose-strip-head">
                       <div class="flex items-center gap-2 min-w-0 flex-wrap">
-                        <span class="text-[11px] font-bold text-ink">✨ 试穿姿势库</span>
+                        <span class="text-[11px] font-bold text-ink">试穿姿势库</span>
                         <span id="wardrobe-pose-hint" class="text-[10.5px] text-mute">当前：随机自然（按心情与款式自动发挥）</span>
                       </div>
                       <label class="pose-upload-btn" title="上传自己收藏的穿搭姿势实图，生图时按该图动作与构图摆拍">
@@ -673,7 +672,7 @@
               <div class="wardrobe-lightbox-card">
                 <div class="wardrobe-lightbox-imgwrap">
                   <img id="wardrobe-lb-img" alt="藏品大图" />
-                  <button id="wardrobe-lb-close" type="button" class="absolute top-3 right-3 w-8 h-8 rounded-full bg-black/55 text-white text-[16px] flex items-center justify-center hover:bg-black/75">✕</button>
+                  <button id="wardrobe-lb-close" type="button" class="absolute top-3 right-3 w-8 h-8 rounded-full bg-black/55 text-white text-[16px] flex items-center justify-center hover:bg-black/75"></button>
                 </div>
                 <div class="p-3.5 flex items-center justify-between gap-2 flex-wrap">
                   <div class="min-w-0">
@@ -688,7 +687,7 @@
             <!-- 相处底盘 & 约会剧场 & 赛博合影 -->
             <div class="dash-acc-item" data-acc="datemode">
               <div class="dash-acc-head" role="button" tabindex="0" aria-expanded="false">
-                <span class="dash-acc-icon" aria-hidden="true">💕</span>
+                <span class="dash-acc-icon" aria-hidden="true"></span>
                 <div class="dash-acc-info">
                   <div class="dash-acc-title">相处底盘 & 约会剧场</div>
                   <div class="dash-acc-sub" id="acc-sub-datemode">异地恋防内耗底盘、可结算逛街吃饭剧场与赛博合影</div>
@@ -729,10 +728,10 @@
                            class="w-full text-[12px] rounded-xl border border-line bg-white/80 px-3 py-2 focus:outline-none focus:border-sakura-deep" />
                     <div class="flex items-center gap-2 flex-wrap">
                       <button id="btn-datemode-photo" type="button" class="text-[12px] font-semibold rounded-full px-3.5 py-1.5 bg-white border border-sakura-deep/40 text-sakura-deep hover:bg-sakura-soft/40 transition-all">
-                        📷 拍约会打卡照
+                        拍约会打卡照
                       </button>
                       <button id="btn-datemode-end" type="button" class="text-[12px] font-semibold text-white bg-gradient-to-r from-sakura to-sakura-deep rounded-full px-4 py-1.5 hover:shadow-sakura transition-all">
-                        ✨ 结束约会并结算记忆
+                        结束约会并结算记忆
                       </button>
                     </div>
                     <div id="datemode-active-photos" class="flex gap-2 flex-wrap"></div>
@@ -744,10 +743,10 @@
                       开启后自动绑定她衣橱里的当前穿搭、锁定场景且不被独处日程打断；结束时自动写入高权重共同记忆并核销关联约定。
                     </p>
                     <div class="grid grid-cols-2 gap-2" id="datemode-presets">
-                      <button type="button" data-dtype="shopping" class="dtype-btn py-2 px-3 text-[12px] font-semibold rounded-xl bg-white/80 border border-line hover:border-sakura-deep text-ink transition-all text-left">🛍️ 周末逛商场</button>
-                      <button type="button" data-dtype="dining" class="dtype-btn py-2 px-3 text-[12px] font-semibold rounded-xl bg-white/80 border border-line hover:border-sakura-deep text-ink transition-all text-left">🍜 一起吃漂亮饭</button>
-                      <button type="button" data-dtype="walk" class="dtype-btn py-2 px-3 text-[12px] font-semibold rounded-xl bg-white/80 border border-line hover:border-sakura-deep text-ink transition-all text-left">🌆 傍晚压马路</button>
-                      <button type="button" data-dtype="movie" class="dtype-btn py-2 px-3 text-[12px] font-semibold rounded-xl bg-white/80 border border-line hover:border-sakura-deep text-ink transition-all text-left">🎬 一起看电影</button>
+                      <button type="button" data-dtype="shopping" class="dtype-btn py-2 px-3 text-[12px] font-semibold rounded-xl bg-white/80 border border-line hover:border-sakura-deep text-ink transition-all text-left">周末逛商场</button>
+                      <button type="button" data-dtype="dining" class="dtype-btn py-2 px-3 text-[12px] font-semibold rounded-xl bg-white/80 border border-line hover:border-sakura-deep text-ink transition-all text-left">一起吃漂亮饭</button>
+                      <button type="button" data-dtype="walk" class="dtype-btn py-2 px-3 text-[12px] font-semibold rounded-xl bg-white/80 border border-line hover:border-sakura-deep text-ink transition-all text-left">傍晚压马路</button>
+                      <button type="button" data-dtype="movie" class="dtype-btn py-2 px-3 text-[12px] font-semibold rounded-xl bg-white/80 border border-line hover:border-sakura-deep text-ink transition-all text-left">一起看电影</button>
                     </div>
                     <div class="flex items-center gap-2">
                       <input id="datemode-custom-title" type="text" maxlength="50"
@@ -765,7 +764,7 @@
                 <div class="pose-strip mb-3">
                   <div class="pose-strip-head">
                     <div class="flex items-center gap-2 min-w-0 flex-wrap">
-                      <span class="text-[11px] font-bold text-ink">💕 双人约会合影姿势</span>
+                      <span class="text-[11px] font-bold text-ink">双人约会合影姿势</span>
                       <span id="datemode-pose-hint" class="text-[10.5px] text-mute">当前：自动自然（按场景发挥）</span>
                     </div>
                     <label class="pose-upload-btn" title="上传自己收藏的双人合影姿势参考图">
@@ -779,7 +778,7 @@
                 <!-- Layer 2：本人形象照 & 双人赛博合影 -->
                 <div class="rounded-xl border border-line bg-white/50 p-3 mb-3 space-y-2.5">
                   <div class="flex items-center justify-between gap-2 flex-wrap">
-                    <div class="text-[12px] font-semibold text-ink">📸 双人约会合影（赛博同框）</div>
+                    <div class="text-[12px] font-semibold text-ink">双人约会合影（赛博同框）</div>
                     <span id="user-ref-status" class="text-[11px] text-mute">检测本人形象照…</span>
                   </div>
                   <div class="flex items-center gap-2 flex-wrap rounded-xl bg-sakura-soft/30 border border-sakura-soft px-2.5 py-2">
@@ -788,13 +787,13 @@
                       上传你的本人正面照后，拍约会打卡照和赛博合影都会把<b>你和她真实同框</b>画在一起！
                     </div>
                     <label class="text-[11.5px] font-semibold rounded-full bg-white border border-sakura-deep/40 text-sakura-deep px-3 py-1 cursor-pointer hover:bg-sakura-soft/50 shrink-0">
-                      🧑 上传我的照片
+                      上传我的照片
                       <input id="input-upload-user-portrait" type="file" accept="image/*" class="sr-only" />
                     </label>
                   </div>
                   <div class="flex items-center gap-2 flex-wrap">
                     <label class="text-[12px] rounded-xl border border-dashed border-sakura-deep/50 bg-white/80 px-3 py-1.5 cursor-pointer hover:border-sakura-deep transition-colors">
-                      🌄 选择约会背景照
+                      选择约会背景照
                       <input id="cyber-photo-file" type="file" accept="image/*" class="sr-only" />
                     </label>
                     <span id="cyber-photo-fname" class="text-[11px] text-mute">未选择背景照（餐厅/街景/风景皆可）</span>
@@ -824,7 +823,7 @@
             <!-- 时光胶囊 -->
             <div class="dash-acc-item" data-acc="capsule">
               <div class="dash-acc-head" role="button" tabindex="0" aria-expanded="false">
-                <span class="dash-acc-icon" aria-hidden="true">⏳</span>
+                <span class="dash-acc-icon" aria-hidden="true"></span>
                 <div class="dash-acc-info">
                   <div class="dash-acc-title">时光胶囊</div>
                   <div class="dash-acc-sub">封存一段话，留到未来某天她替你打开</div>
@@ -871,7 +870,7 @@
             <!-- 离线留言胶囊 -->
             <div class="dash-acc-item" data-acc="letter">
               <div class="dash-acc-head" role="button" tabindex="0" aria-expanded="false">
-                <span class="dash-acc-icon" aria-hidden="true">✉️</span>
+                <span class="dash-acc-icon" aria-hidden="true"></span>
                 <div class="dash-acc-info">
                   <div class="dash-acc-title">她写一封离线留言</div>
                   <div class="dash-acc-sub">带签名下载成 .txt 永久保存本地</div>
@@ -900,7 +899,7 @@
             <!-- 角色备份 -->
             <div class="dash-acc-item" data-acc="backup">
               <div class="dash-acc-head" role="button" tabindex="0" aria-expanded="false">
-                <span class="dash-acc-icon" aria-hidden="true">💾</span>
+                <span class="dash-acc-icon" aria-hidden="true"></span>
                 <div class="dash-acc-info">
                   <div class="dash-acc-title">角色备份（导出 / 导入 JSON）</div>
                   <div class="dash-acc-sub">迁移或备份当前角色人设设定</div>
@@ -930,7 +929,7 @@
             <!-- 使用小贴士 -->
             <div class="dash-acc-item" data-acc="tips">
               <div class="dash-acc-head" role="button" tabindex="0" aria-expanded="false">
-                <span class="dash-acc-icon" aria-hidden="true">💡</span>
+                <span class="dash-acc-icon" aria-hidden="true"></span>
                 <div class="dash-acc-info">
                   <div class="dash-acc-title">使用小贴士</div>
                   <div class="dash-acc-sub">如何自然提升关系阶段与互动深度</div>
@@ -959,7 +958,7 @@
           <div class="ms-layout ms-inline" id="ms-layout">
             <div class="ms-nav" id="ms-cap-list" aria-label="模型能力列表">
               <button type="button" class="ms-nav-item" data-cap="chat" aria-expanded="false">
-                <span class="ms-nav-icon" aria-hidden="true">💬</span>
+                <span class="ms-nav-icon" aria-hidden="true"></span>
                 <span class="ms-nav-body">
                   <span class="ms-nav-title">对话模型 <em class="ms-req-tag">必配</em></span>
                   <span class="ms-nav-sub" id="ms-nav-sub-chat">检测中…</span>
@@ -969,7 +968,7 @@
               </button>
 
               <button type="button" class="ms-nav-item" data-cap="vision" aria-expanded="false">
-                <span class="ms-nav-icon" aria-hidden="true">🖼️</span>
+                <span class="ms-nav-icon" aria-hidden="true"></span>
                 <span class="ms-nav-body">
                   <span class="ms-nav-title">图片理解</span>
                   <span class="ms-nav-sub" id="ms-nav-sub-vision">未启用</span>
@@ -979,7 +978,7 @@
               </button>
 
               <button type="button" class="ms-nav-item" data-cap="asr" aria-expanded="false">
-                <span class="ms-nav-icon" aria-hidden="true">🎙️</span>
+                <span class="ms-nav-icon" aria-hidden="true"></span>
                 <span class="ms-nav-body">
                   <span class="ms-nav-title">语音识别</span>
                   <span class="ms-nav-sub" id="ms-nav-sub-asr">未启用</span>
@@ -989,7 +988,7 @@
               </button>
 
               <button type="button" class="ms-nav-item" data-cap="tts" aria-expanded="false">
-                <span class="ms-nav-icon" aria-hidden="true">🔊</span>
+                <span class="ms-nav-icon" aria-hidden="true"></span>
                 <span class="ms-nav-body">
                   <span class="ms-nav-title">语音合成</span>
                   <span class="ms-nav-sub" id="ms-nav-sub-tts">未启用</span>
@@ -999,7 +998,7 @@
               </button>
 
               <button type="button" class="ms-nav-item" data-cap="image" aria-expanded="false">
-                <span class="ms-nav-icon" aria-hidden="true">🎨</span>
+                <span class="ms-nav-icon" aria-hidden="true"></span>
                 <span class="ms-nav-body">
                   <span class="ms-nav-title">图片生成</span>
                   <span class="ms-nav-sub" id="ms-nav-sub-image">未配置</span>
@@ -1009,7 +1008,7 @@
               </button>
 
               <button type="button" class="ms-nav-item" data-cap="embedding" aria-expanded="false">
-                <span class="ms-nav-icon" aria-hidden="true">🧭</span>
+                <span class="ms-nav-icon" aria-hidden="true"></span>
                 <span class="ms-nav-body">
                   <span class="ms-nav-title">语义向量</span>
                   <span class="ms-nav-sub" id="ms-nav-sub-embedding">未配置</span>
@@ -1019,7 +1018,7 @@
               </button>
 
               <button type="button" class="ms-nav-item" data-cap="search" aria-expanded="false">
-                <span class="ms-nav-icon" aria-hidden="true">🌐</span>
+                <span class="ms-nav-icon" aria-hidden="true"></span>
                 <span class="ms-nav-body">
                   <span class="ms-nav-title">联网搜索</span>
                   <span class="ms-nav-sub" id="ms-nav-sub-search">未启用</span>
@@ -1075,7 +1074,7 @@
                   </div>
                   <div class="flex gap-2 flex-wrap">
                     <button type="button" class="ms-btn-primary" id="ms-chat-save">保存配置</button>
-                    <button type="button" class="ms-btn-outline" id="ms-chat-test">🔌 测试连通性</button>
+                    <button type="button" class="ms-btn-outline" id="ms-chat-test">测试连通性</button>
                   </div>
                   <p id="ms-chat-msg" class="mt-3 ms-msg-info" role="status" aria-live="polite"></p>
                 </div>
@@ -1116,7 +1115,7 @@
                   </div>
                   <div class="flex gap-2 flex-wrap">
                     <button type="button" class="ms-btn-primary" id="ms-opt-save">保存配置</button>
-                    <button type="button" class="ms-btn-outline" id="ms-opt-test">🔌 测试连通性</button>
+                    <button type="button" class="ms-btn-outline" id="ms-opt-test">测试连通性</button>
                     <button type="button" class="ms-btn-ghost" id="ms-opt-clear">恢复默认 / 清除</button>
                   </div>
                   <p id="ms-opt-msg" class="mt-3 ms-msg-info" role="status" aria-live="polite"></p>
@@ -1136,7 +1135,7 @@
   <div id="regen-modal" role="dialog" aria-modal="true" aria-label="重生形象" class="hidden fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
     <div class="bg-white rounded-3xl max-w-[640px] w-full p-6 shadow-card max-h-[90vh] overflow-y-auto">
       <div class="flex items-center justify-between mb-4">
-        <h3 class="text-[18px] font-bold tracking-tightest">🎨 重生形象</h3>
+        <h3 class="text-[18px] font-bold tracking-tightest">重生形象</h3>
         <button type="button" id="regen-close" aria-label="关闭重生形象弹窗" class="text-mute hover:text-ink text-xl leading-none p-1">×</button>
       </div>
       <p class="text-[13px] text-mute mb-4">下面 4 张是按当前人设生成的候选自拍。挑一张你最满意的，它会作为后续所有照片的基准形象。</p>
@@ -1253,7 +1252,7 @@
               <button class="mt-2 text-[11px] font-semibold text-sakura-deep" data-copy="prompt-6">复制</button>
             </div>
           </div>
-          <p class="text-mute text-[11px] mt-2">💡 强烈建议保持 1:1 正方形构图，头像在画面中央。</p>
+          <p class="text-mute text-[11px] mt-2">强烈建议保持 1:1 正方形构图，头像在画面中央。</p>
         </div>
       </details>
 
@@ -1284,8 +1283,8 @@
   <script src="/vendor/lucide.min.js" defer></script>
   <script src="/app/pose-previews.js?v=43" defer></script>
   <script src="/app/grid-world.js?v=2" defer></script>
-  <script src="/app/dashboard.js?v=51" defer></script>
-  <script src="/app/dashboard-model-drawer.js?v=35" defer></script>
+  <script src="/app/dashboard.js?v=52" defer></script>
+  <script src="/app/dashboard-model-drawer.js?v=36" defer></script>
   <script src="/app/stickers.js?v=36" defer></script>
 </body>
 </html>

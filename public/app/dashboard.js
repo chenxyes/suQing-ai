@@ -286,7 +286,7 @@ async function load() {
   }
 
   // c-scene 初始用 logo placeholder "—"，loadNowCard 会覆盖为当前活动
-  // c-mode 已在 HTML 中渲染为"✨ 自适应"，无需改
+  // c-mode 已在 HTML 中渲染为"自适应"，无需改
   document.getElementById('c-mem').textContent   = (c.memory_count ?? 0) + ' 条';
 
   // greeting subtitle 个性化
@@ -535,7 +535,7 @@ async function load() {
         });
         const d = await r.json();
         if (!d.ok) { capsuleMsg.textContent = '失败：' + (d.error || d.message || ''); return; }
-        capsuleMsg.textContent = '✓ 已封存';
+        capsuleMsg.textContent = '已封存';
         if (capsuleTitle) capsuleTitle.value = '';
         if (capsuleBody) capsuleBody.value = '';
         refreshCapsules();
@@ -580,7 +580,7 @@ async function load() {
         a.href = url; a.download = filename;
         document.body.appendChild(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 4000);
-        letterMsg.textContent = '✓ 已下载 ' + filename;
+        letterMsg.textContent = '已下载 ' + filename;
         if (letterHintEl) letterHintEl.value = '';
       } catch (e) {
         letterMsg.textContent = '失败：' + e.message;
@@ -758,7 +758,7 @@ async function load() {
   loadTrendSection(companionId);
 
   // v1.4.1: 加载今天她想你 + 想念度小条
-  // v1.4.2: 先探测 TTS 能力，再加载（loadDailyThought 内部会按 CAPS 决定是否显示 🔊）
+  // v1.4.2: 先探测 TTS 能力，再加载（loadDailyThought 内部会按 CAPS 决定是否显示 ）
   await loadCapabilities();
   applyVoiceVisibility();
   loadDailyThought(companionId);
@@ -880,7 +880,7 @@ async function selectPresetAvatar(cid, fileName) {
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.error || '保存失败');
     document.getElementById('c-avatar').src = d.data.avatar_url + '?t=' + Date.now();
-    showAvatarMsg('头像已更新 ✓', 'ok');
+    showAvatarMsg('头像已更新 ', 'ok');
     setTimeout(() => document.getElementById('avatar-modal').classList.add('hidden'), 800);
   } catch (e) {
     showAvatarMsg(e.message, 'error');
@@ -916,7 +916,7 @@ document.getElementById('btn-upload-avatar').addEventListener('click', async () 
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.error || '上传失败');
     document.getElementById('c-avatar').src = d.data.avatar_url + '?t=' + Date.now();
-    showAvatarMsg('头像已更新 ✓', 'ok');
+    showAvatarMsg('头像已更新 ', 'ok');
     setTimeout(() => document.getElementById('avatar-modal').classList.add('hidden'), 800);
   } catch (e) {
     showAvatarMsg(e.message, 'error');
@@ -937,7 +937,7 @@ document.querySelectorAll('[data-copy]').forEach(btn => {
     try {
       await navigator.clipboard.writeText(t);
       const orig = btn.textContent;
-      btn.textContent = '已复制 ✓';
+      btn.textContent = '已复制 ';
       setTimeout(() => btn.textContent = orig, 1200);
     } catch {
       alert('复制失败，请手动选中文本');
@@ -973,7 +973,6 @@ function renderTimeline(data) {
   if (!events || events.length === 0) {
     container.innerHTML = `
       <div class="text-center py-12">
-        <div class="inline-block text-[40px] mb-3 opacity-50">✿</div>
         <p class="text-mute text-[14px] font-medium">故事刚刚开始</p>
         <p class="text-mute text-[12px] mt-1">多和她聊聊，这里会慢慢丰富起来</p>
       </div>
@@ -1029,7 +1028,7 @@ async function loadDailyThought(companionId) {
       contentEl.style.display = '';
       emptyEl.style.display = 'none';
       contentEl.textContent = thought.content;
-      // v1.4.2: TTS 没配就不显示 🔊
+      // v1.4.2: TTS 没配就不显示 
       btnPlay.style.display = CAPS.tts ? '' : 'none';
       if (CAPS.tts) btnPlay.onclick = () => playThoughtAsVoice(thought.content, btnPlay);
     } else {
@@ -1213,7 +1212,7 @@ function drawCpCard(data) {
   ctx.textAlign = 'center';
   ctx.fillText('溪语 · 我们的故事', W / 2, 140);
 
-  // 主标 "你 ❤ 她名字"
+  // 主标 "你 她名字"
   ctx.font = 'bold 80px -apple-system, "PingFang SC", sans-serif';
   ctx.fillStyle = '#FF8FB8';
   const username = (summary && summary.name) || 'TA';
@@ -1288,7 +1287,6 @@ async function loadP2Section(companionId) {
       const recent = achievements.slice(0, 5);
       listEl.innerHTML = recent.map(a => `
         <div class="flex items-start gap-2.5 py-2 border-b border-line/50 last:border-0">
-          <span class="text-base">🏅</span>
           <div class="flex-1 min-w-0">
             <p class="text-[13px] font-semibold leading-snug truncate">${escapeHtml(a.title)}</p>
             <p class="text-[11px] text-mute">${escapeHtml(a.description || '')} · ${(a.unlocked_at || '').slice(0, 10)}</p>
@@ -1349,11 +1347,11 @@ async function loadP2Section(companionId) {
         });
         const d = await r.json();
         if (!r.ok || !d.ok) throw new Error(d.error || '导入失败');
-        importStatus.textContent = `✓ 导入成功，角色 ID: ${d.data.companion_id}`;
+        importStatus.textContent = `导入成功，角色 ID: ${d.data.companion_id}`;
         if (includeMemories) importStatus.textContent += `；${d.data.quarantined_memories || 0} 条记忆及导入历史已保留待审阅，暂不用于聊天`;
         showToast('导入成功！');
       } catch (e2) {
-        importStatus.textContent = '✗ ' + e2.message;
+        importStatus.textContent = '' + e2.message;
       }
       importInput.value = '';
     });
@@ -1389,7 +1387,7 @@ document.getElementById('btn-reset-crush').addEventListener('click', async () =>
     });
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.error || '重置失败');
-    showToast('✓ 已重置为暗恋初心');
+    showToast('已重置为暗恋初心');
     setTimeout(() => location.reload(), 800);
   } catch (e) { alert('重置失败：' + e.message); }
 });
@@ -1422,7 +1420,7 @@ async function loadSleep() {
       pill.textContent = '已关闭';
       pill.className = 'text-[11px] font-bold px-2 py-1 rounded-full bg-gray-100 text-gray-500';
     } else if (s.is_sleeping) {
-      pill.textContent = '💤 睡眠中';
+      pill.textContent = '睡眠中';
       pill.className = 'text-[11px] font-bold px-2 py-1 rounded-full bg-indigo-50 text-indigo-600';
     } else {
       pill.textContent = '清醒';
@@ -1503,7 +1501,7 @@ async function saveSleep(silent) {
     });
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.error || '保存失败');
-    if (!silent) showToast('✓ 作息已保存');
+    if (!silent) showToast('作息已保存');
     loadSleep();
   } catch (e) { alert('保存失败：' + e.message); }
 }
@@ -1520,7 +1518,7 @@ document.getElementById('btn-sleep-call').addEventListener('click', async () => 
     });
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.error || '叫醒失败');
-    showToast('📞 已叫醒她（今天第 ' + d.data.woken_today + ' 次）');
+    showToast('已叫醒她（今天第 ' + d.data.woken_today + ' 次）');
     loadSleep();
   } catch (e) { alert('叫醒失败：' + e.message); }
 });
@@ -1533,7 +1531,7 @@ document.getElementById('btn-sleep-reset-learn').addEventListener('click', async
     });
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.error || '重置失败');
-    showToast('✓ 已重置学习期');
+    showToast('已重置学习期');
     loadSleep();
   } catch (e) { alert('重置失败：' + e.message); }
 });
@@ -1662,7 +1660,7 @@ async function lockRegen(candidate) {
     });
     const d = await r.json().catch(() => ({ ok: false, message: 'JSON 解析失败' }));
     if (!r.ok || !d.ok) throw new Error(d.message || ('HTTP ' + r.status));
-    msg.textContent = '✓ 已锁定为基准形象。下次她发自拍就按这张走。';
+    msg.textContent = '已锁定为基准形象。下次她发自拍就按这张走。';
     msg.className = 'text-[12px] text-center px-3 py-2 rounded-xl bg-emerald-50 text-emerald-700';
     setTimeout(closeRegenModal, 1800);
   } catch (e) {
@@ -1783,10 +1781,10 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
 
   const escHtml = s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   const STATUS_TEXT = {
-    wearing: '✨ 在穿',
-    in_transit: '📦 在途',
-    owned: '💎 珍藏',
-    tryon_only: '🪞 试穿',
+    wearing: '在穿',
+    in_transit: '在途',
+    owned: '珍藏',
+    tryon_only: '试穿',
     archived: '已收起',
   };
   const SLOT_TEXT = {
@@ -1798,22 +1796,22 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     accessory: '配饰',
   };
   const SLOT_EMOJI = {
-    outerwear: '🧥',
-    top: '👚',
-    bottom_or_dress: '👗',
-    shoes: '👟',
-    bag: '👜',
-    accessory: '🎀',
+    outerwear: '',
+    top: '',
+    bottom_or_dress: '',
+    shoes: '',
+    bag: '',
+    accessory: '',
   };
   const SHELVES = [
     { key: 'all', label: '全部藏品', match: () => true },
-    { key: 'wearing', label: '✨ 今日在穿', match: it => it.status === 'wearing' },
-    { key: 'tops', label: '🧥 上衣外套', match: it => it.slot === 'top' || it.slot === 'outerwear' },
-    { key: 'dress', label: '👗 裙装下装', match: it => it.slot === 'bottom_or_dress' },
-    { key: 'shoes', label: '👟 鞋袜', match: it => it.slot === 'shoes' },
-    { key: 'bag', label: '👜 包包', match: it => it.slot === 'bag' },
-    { key: 'accessory', label: '🎀 配饰', match: it => it.slot === 'accessory' },
-    { key: 'transit', label: '📦 快递在途', match: it => it.status === 'in_transit' },
+    { key: 'wearing', label: '今日在穿', match: it => it.status === 'wearing' },
+    { key: 'tops', label: '上衣外套', match: it => it.slot === 'top' || it.slot === 'outerwear' },
+    { key: 'dress', label: '裙装下装', match: it => it.slot === 'bottom_or_dress' },
+    { key: 'shoes', label: '鞋袜', match: it => it.slot === 'shoes' },
+    { key: 'bag', label: '包包', match: it => it.slot === 'bag' },
+    { key: 'accessory', label: '配饰', match: it => it.slot === 'accessory' },
+    { key: 'transit', label: '快递在途', match: it => it.status === 'in_transit' },
   ];
 
   function fileToCompressedDataUrl(file, maxEdge = 1280) {
@@ -1911,7 +1909,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.dataset.kind = 'tryon';
-      btn.textContent = '✨ 试穿照';
+      btn.textContent = '试穿照';
       btn.addEventListener('click', () => showKind('tryon'));
       lbTabs.appendChild(btn);
     }
@@ -1919,7 +1917,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.dataset.kind = 'source';
-      btn.textContent = '🛍️ 原图';
+      btn.textContent = '原图';
       btn.addEventListener('click', () => showKind('source'));
       lbTabs.appendChild(btn);
     }
@@ -1970,23 +1968,23 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       '<div class="min-w-0 flex-1 space-y-1.5">' +
         '<div class="flex items-center justify-between gap-2 flex-wrap">' +
           '<div class="flex items-center gap-1.5">' +
-            '<span class="text-[11px] font-bold text-sakura-deep">✨ 今日上身展示台</span>' +
+            '<span class="text-[11px] font-bold text-sakura-deep">今日上身展示台</span>' +
             '<span class="text-[10.5px] text-mute">共 ' + wearing.length + ' 件（不同部位可自由叠穿）</span>' +
           '</div>' +
           '<button type="button" data-act="outfit-tryon" class="text-[11px] font-semibold text-white bg-gradient-to-r from-sakura to-sakura-deep rounded-full px-3 py-1 hover:shadow-sakura transition-all">' +
-            (wearing.length > 1 ? '✨ 拍整套叠穿大片' : '📸 拍今日穿搭照') +
+            (wearing.length > 1 ? '拍整套叠穿大片' : '拍今日穿搭照') +
           '</button>' +
         '</div>' +
         '<div class="flex flex-wrap gap-1.5">' +
           wearing.map(it =>
             '<span class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-white/85 border border-sakura/35 text-ink">' +
-              escHtml((SLOT_EMOJI[it.slot] || '👗') + ' ' + (SLOT_TEXT[it.slot] || it.category) + ' · ' + it.name) +
+              escHtml((SLOT_TEXT[it.slot] || it.category) + ' · ' + it.name) +
             '</span>'
           ).join('') +
         '</div>' +
         (cachedStylistNote?.note
           ? '<div class="text-[11px] text-ink/85 bg-white/65 dark:bg-white/10 rounded-xl px-2.5 py-1.5 border border-sakura/25 leading-snug">' +
-              '<span class="font-bold text-sakura-deep">👑 主理人搭配笔记：</span>' +
+              '<span class="font-bold text-sakura-deep">主理人搭配笔记：</span>' +
               escHtml(cachedStylistNote.note) +
               (cachedStylistNote.poseLabel ? ' <span class="text-[10px] text-mute">（自选姿势：' + escHtml(cachedStylistNote.poseLabel) + '）</span>' : '') +
             '</div>'
@@ -2020,12 +2018,12 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         const out = await resp.json().catch(() => ({}));
         if (!resp.ok || !out.ok) throw new Error(out.error || out.message || ('HTTP ' + resp.status));
         cellViewMode.set(wearing[0].id, 'tryon');
-        msgEl.textContent = '✓ 整套叠穿大片' + poseTip + '已生成并上架展柜！';
+        msgEl.textContent = '整套叠穿大片' + poseTip + '已生成并上架展柜！';
         await loadWardrobe();
       } catch (e) {
         msgEl.textContent = '叠穿合拍失败：' + e.message;
         btn.disabled = false;
-        btn.textContent = wearing.length > 1 ? '✨ 拍整套叠穿大片' : '📸 拍今日穿搭照';
+        btn.textContent = wearing.length > 1 ? '拍整套叠穿大片' : '拍今日穿搭照';
       }
     });
   }
@@ -2041,11 +2039,11 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       ? '<img data-role="pose-img" alt="' + escHtml(p.label) + '" loading="lazy" ' + (p.authRequired ? 'class="hidden"' : 'src="' + escHtml(p.previewUrl) + '"') + ' />'
       : (typeof window.renderPosePreviewSvg === 'function'
           ? window.renderPosePreviewSvg(p.id, kind)
-          : '<span class="text-[24px]">' + escHtml(p.emoji || '✨') + '</span>');
+          : '<span class="pose-card-fallback">' + escHtml((p.label || '自动').slice(0, 2)) + '</span>');
     const badge = p.framingLabel || p.tag || '';
     btn.innerHTML =
       '<div class="pose-card-stage">' +
-        '<span class="pose-card-check" aria-hidden="true">✓</span>' +
+        '<span class="pose-card-check" aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="square" aria-hidden="true"><path d="M4 12.5l5 5L20 6.5"/></svg></span>' +
         (p.isCustom ? '<span class="custom-asset-del" data-del-pose="' + escHtml(p.id) + '" title="删除此自定义姿势">×</span>' : '') +
         (badge ? '<span class="pose-card-badge">' + escHtml(badge) + '</span>' : '') +
         previewHtml +
@@ -2079,7 +2077,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     }
     poseBarEl.innerHTML = '';
     const allOpts = [
-      { id: '', emoji: '🎲', label: '随机自然', tag: '自动适配', framingLabel: '自动', descZh: '根据当前心情与服装风格自动发挥自然姿势' },
+      { id: '', emoji: '', label: '随机自然', tag: '自动适配', framingLabel: '自动', descZh: '根据当前心情与服装风格自动发挥自然姿势' },
       ...poses,
     ];
     for (const p of allOpts) {
@@ -2131,18 +2129,18 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     if (storageBadgeEl) {
       const st = catalogCache.storage || {};
       storageBadgeEl.textContent = st.driver === 'r2'
-        ? '☁️ Cloudflare R2 · ' + (st.bucket || '已连接')
-        : '💾 本地存储（配置 R2 即可自动上云）';
+        ? 'Cloudflare R2 · ' + (st.bucket || '已连接')
+        : '本地存储（配置 R2 即可自动上云）';
     }
     const presets = catalogCache.outfitPresets;
     const filterTabs = [
       { key: 'all', label: '全部 (' + presets.length + ')' },
-      { key: 'top', label: '👚 上衣' },
-      { key: 'outerwear', label: '🧥 外套' },
-      { key: 'bottom_or_dress', label: '👗 裙装/下装' },
-      { key: 'shoes', label: '👟 鞋袜' },
-      { key: 'bag', label: '👜 包包' },
-      { key: 'accessory', label: '🎀 配饰' },
+      { key: 'top', label: '上衣' },
+      { key: 'outerwear', label: '外套' },
+      { key: 'bottom_or_dress', label: '裙装/下装' },
+      { key: 'shoes', label: '鞋袜' },
+      { key: 'bag', label: '包包' },
+      { key: 'accessory', label: '配饰' },
     ];
     presetFiltersEl.innerHTML = '';
     for (const tab of filterTabs) {
@@ -2169,8 +2167,8 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         ? '<img data-role="preset-img" alt="' + escHtml(p.name) + '" loading="lazy" ' + (p.authRequired ? 'class="hidden"' : 'src="' + escHtml(p.previewUrl) + '"') + ' />'
         : (typeof window.renderOutfitPresetSvg === 'function'
             ? window.renderOutfitPresetSvg(p.id, p.slot)
-            : '<span class="text-[30px]">' + escHtml(p.emoji || '👗') + '</span>');
-      const slotBadgeText = (p.isCustom && p.extractedMode === 'flatlay' ? '✨平铺 · ' : '') + (SLOT_TEXT[p.slot] || p.category);
+            : '<span class="pose-card-fallback">' + escHtml(SLOT_TEXT[p.slot] || p.category || '') + '</span>');
+      const slotBadgeText = (p.isCustom && p.extractedMode === 'flatlay' ? '平铺 · ' : '') + (SLOT_TEXT[p.slot] || p.category);
       const existingCabinetItem = findCabinetItemForPreset(p);
       const isInCabinet = Boolean(existingCabinetItem);
       const isWearingNow = existingCabinetItem?.status === 'wearing';
@@ -2192,11 +2190,11 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
           '</div>' +
           '<div class="flex items-center gap-1.5 mt-auto pt-1">' +
             (isWearingNow
-              ? '<button type="button" disabled class="wardrobe-mini-btn is-wearing-now" title="苏晴正在穿这件，换其他款式或脱下后可再次选择">✨ 穿着中</button>'
-              : '<button type="button" data-preset-status="wearing" class="wardrobe-mini-btn is-primary">👗 立即穿上</button>') +
+              ? '<button type="button" disabled class="wardrobe-mini-btn is-wearing-now" title="苏晴正在穿这件，换其他款式或脱下后可再次选择">穿着中</button>'
+              : '<button type="button" data-preset-status="wearing" class="wardrobe-mini-btn is-primary">立即穿上</button>') +
             (isInCabinet
-              ? '<button type="button" disabled class="wardrobe-mini-btn is-done" title="已收入玻璃展柜，从展柜移除后可重新收入">✓ 已入展柜</button>'
-              : '<button type="button" data-preset-status="owned" class="wardrobe-mini-btn is-ghost">💎 收入展柜</button>') +
+              ? '<button type="button" disabled class="wardrobe-mini-btn is-done" title="已收入玻璃展柜，从展柜移除后可重新收入">已入展柜</button>'
+              : '<button type="button" data-preset-status="owned" class="wardrobe-mini-btn is-ghost">收入展柜</button>') +
           '</div>' +
         '</div>';
 
@@ -2253,7 +2251,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
               const activePose = (catalogCache?.soloPoses || []).find(x => x.id === selectedSoloPoseId);
               const poseTip = activePose ? ' · 姿势「' + activePose.label + '」' : '';
               btn.textContent = '拍试穿中…';
-              msgEl.textContent = '✓ 旧穿搭已自动脱下并换上「' + p.name + '」，正在自动拍摄试穿大片' + poseTip + '（约 30-90 秒）…';
+              msgEl.textContent = '旧穿搭已自动脱下并换上「' + p.name + '」，正在自动拍摄试穿大片' + poseTip + '（约 30-90 秒）…';
               try {
                 const tryResp = await fetch('/api/companions/' + companionId + '/wardrobe/' + createdItem.id + '/tryon', {
                   method: 'POST',
@@ -2266,15 +2264,15 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
                 const tryOut = await tryResp.json().catch(() => ({}));
                 if (!tryResp.ok || !tryOut.ok) throw new Error(tryOut.error || tryOut.message || ('HTTP ' + tryResp.status));
                 cellViewMode.set(createdItem.id, 'tryon');
-                msgEl.textContent = '✓ 「' + p.name + '」试穿买家秀' + poseTip + '已生成并同步到左侧人物舞台！';
+                msgEl.textContent = '「' + p.name + '」试穿买家秀' + poseTip + '已生成并同步到左侧人物舞台！';
                 await loadWardrobe();
               } catch (tryErr) {
-                msgEl.textContent = '✓ 已换上「' + p.name + '」，但自动试穿生图失败：' + tryErr.message + '（可在展柜点「📸 试穿」重试）';
+                msgEl.textContent = '已换上「' + p.name + '」，但自动试穿生图失败：' + tryErr.message + '（可在展柜点「试穿」重试）';
               }
             } else {
               msgEl.textContent = d.data?.already_in_cabinet
-                ? '✓ 「' + p.name + '」已经在展柜珍藏里啦！'
-                : '✓ 已将「' + p.name + '」收入展柜珍藏！';
+                ? '「' + p.name + '」已经在展柜珍藏里啦！'
+                : '已将「' + p.name + '」收入展柜珍藏！';
             }
           } catch (e) {
             msgEl.textContent = '添加预设失败：' + e.message;
@@ -2328,7 +2326,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       empty.className = 'wardrobe-empty-slot';
       empty.innerHTML = items.length
         ? '<p>这层展架暂时空着，换个分类看看或放一件新礼物进来～</p>'
-        : '<div class="text-[24px] mb-1">🪞</div><p class="font-semibold text-ink mb-1">展示柜还是空的</p><p>点击右上角「＋ 放入新礼物」，把衣服、包包或鞋子摆进玻璃柜吧～</p>';
+        : '<div class="text-[24px] mb-1"></div><p class="font-semibold text-ink mb-1">展示柜还是空的</p><p>点击右上角「＋ 放入新礼物」，把衣服、包包或鞋子摆进玻璃柜吧～</p>';
       listEl.appendChild(empty);
       return;
     }
@@ -2355,10 +2353,10 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         : null;
       const placeholderVisual = (!hasTryon && !hasSource && typeof window.renderOutfitPresetSvg === 'function')
         ? window.renderOutfitPresetSvg(matchedPreset?.id || '', it.slot)
-        : '<span class="text-[28px]">' + (SLOT_EMOJI[it.slot] || '👗') + '</span>';
+        : '<span class="pose-card-fallback">' + escHtml(SLOT_TEXT[it.slot] || it.category || '') + '</span>';
       const placeholderCaption = (hasTryon || hasSource)
         ? '展灯加载中…'
-        : '点下方「📸 试穿」生成买家秀';
+        : '点下方「试穿」生成买家秀';
 
       const isTransit = it.status === 'in_transit';
       let transitHint = '';
@@ -2367,12 +2365,12 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
           const etaMs = Date.parse(it.eta_at.includes('T') ? it.eta_at : it.eta_at.replace(' ', 'T') + 'Z');
           if (!Number.isNaN(etaMs)) {
             const diffMin = Math.round((etaMs - Date.now()) / 60000);
-            if (diffMin <= 0) transitHint = '📦 快递已到 · 等待自动拆箱';
-            else if (diffMin < 60) transitHint = '📦 预计 ' + diffMin + ' 分钟后送达';
-            else transitHint = '📦 预计 ' + (diffMin / 60).toFixed(1).replace(/\.0$/, '') + ' 小时后送达';
+            if (diffMin <= 0) transitHint = '快递已到 · 等待自动拆箱';
+            else if (diffMin < 60) transitHint = '预计 ' + diffMin + ' 分钟后送达';
+            else transitHint = '预计 ' + (diffMin / 60).toFixed(1).replace(/\.0$/, '') + ' 小时后送达';
           }
         }
-        if (!transitHint) transitHint = '📦 快递在途 · 签收后自动拆箱返图';
+        if (!transitHint) transitHint = '快递在途 · 签收后自动拆箱返图';
       }
 
       cell.innerHTML =
@@ -2396,17 +2394,17 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
           '<div class="wardrobe-plaque-meta flex items-center justify-between gap-1">' +
             '<select data-act="slot" title="调整部位（不同部位可自由叠穿）" class="bg-transparent text-[10.5px] text-mute hover:text-sakura-deep focus:outline-none cursor-pointer max-w-[92px]">' +
               Object.entries(SLOT_TEXT).map(([k, lbl]) =>
-                '<option value="' + k + '"' + (it.slot === k ? ' selected' : '') + '>' + (SLOT_EMOJI[k] || '') + ' ' + lbl + '</option>'
+                '<option value="' + k + '"' + (it.slot === k ? ' selected' : '') + '>' + lbl + '</option>'
               ).join('') +
             '</select>' +
             '<span class="shrink-0">穿 ' + Number(it.wear_count || 0) + ' 次</span>' +
           '</div>' +
           '<div class="wardrobe-plaque-actions">' +
             (it.status !== 'wearing'
-              ? '<button type="button" data-act="wear" class="wardrobe-mini-btn is-primary">' + (isTransit ? '📦 提前拆箱穿' : '👗 穿上') + '</button>'
-              : '<button type="button" data-act="unwear" class="wardrobe-mini-btn is-primary" title="脱下此部位（不影响其他叠穿部位）">↩ 脱下</button>') +
-            '<button type="button" data-act="tryon" class="wardrobe-mini-btn is-ghost" title="结合当前其他在穿部位进行局部换装/叠穿">' + (hasTryon ? '📸 重拍' : '📸 试穿') + '</button>' +
-            '<button type="button" data-act="del" class="wardrobe-del-btn" title="移出展示柜">🗑</button>' +
+              ? '<button type="button" data-act="wear" class="wardrobe-mini-btn is-primary">' + (isTransit ? '提前拆箱穿' : '穿上') + '</button>'
+              : '<button type="button" data-act="unwear" class="wardrobe-mini-btn is-primary" title="脱下此部位（不影响其他叠穿部位）">脱下</button>') +
+            '<button type="button" data-act="tryon" class="wardrobe-mini-btn is-ghost" title="结合当前其他在穿部位进行局部换装/叠穿">' + (hasTryon ? '重拍' : '试穿') + '</button>' +
+            '<button type="button" data-act="del" class="wardrobe-del-btn" title="移出展示柜" aria-label="移出展示柜"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>' +
           '</div>' +
         '</div>';
 
@@ -2459,7 +2457,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
           headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
           body: JSON.stringify({ slot: newSlot }),
         });
-        if (resp.ok) { msgEl.textContent = '✓ 已调整部位（不同部位可自由叠穿）'; loadWardrobe(); }
+        if (resp.ok) { msgEl.textContent = '已调整部位（不同部位可自由叠穿）'; loadWardrobe(); }
       });
 
       cell.querySelector('[data-act="wear"]')?.addEventListener('click', async () => {
@@ -2469,7 +2467,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
           headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'wear' }),
         });
-        if (resp.ok) { msgEl.textContent = '✓ 已换上「' + it.name + '」（其他部位自动保留叠穿）'; loadWardrobe(); }
+        if (resp.ok) { msgEl.textContent = '已换上「' + it.name + '」（其他部位自动保留叠穿）'; loadWardrobe(); }
       });
 
       cell.querySelector('[data-act="unwear"]')?.addEventListener('click', async () => {
@@ -2479,7 +2477,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
           headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'unwear' }),
         });
-        if (resp.ok) { msgEl.textContent = '✓ 已将「' + it.name + '」收回展柜珍藏'; loadWardrobe(); }
+        if (resp.ok) { msgEl.textContent = '已将「' + it.name + '」收回展柜珍藏'; loadWardrobe(); }
       });
 
       cell.querySelector('[data-act="tryon"]')?.addEventListener('click', async (ev) => {
@@ -2498,12 +2496,12 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
           const out = await resp.json().catch(() => ({}));
           if (!resp.ok || !out.ok) throw new Error(out.error || out.message || ('HTTP ' + resp.status));
           cellViewMode.set(it.id, 'tryon');
-          msgEl.textContent = '✓ 「' + it.name + '」试穿买家秀' + poseTip + '已上架展柜！';
+          msgEl.textContent = '「' + it.name + '」试穿买家秀' + poseTip + '已上架展柜！';
           await loadWardrobe();
         } catch (e) {
           msgEl.textContent = '试穿生图失败：' + e.message;
           btn.disabled = false;
-          btn.textContent = hasTryon ? '📸 重拍' : '📸 试穿';
+          btn.textContent = hasTryon ? '重拍' : '试穿';
         }
       });
 
@@ -2571,13 +2569,13 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
   closePresetsBtn?.addEventListener('click', () => presetDrawer?.classList.add('hidden'));
   toggleExtractBtn?.addEventListener('click', () => extractBoxEl?.classList.toggle('hidden'));
 
-  // ── 👑 衣橱主理人自主搭配（由苏晴自己决定穿什么、摆什么姿势） ───────────────
+  // ── 衣橱主理人自主搭配（由苏晴自己决定穿什么、摆什么姿势） ───────────────
   suqingPickBtn?.addEventListener('click', async () => {
     if (!companionId) return;
     suqingPickBtn.disabled = true;
     const prevTxt = suqingPickBtn.textContent;
     suqingPickBtn.textContent = '苏晴挑衣服中…';
-    msgEl.textContent = '👑 苏晴正在翻看她的衣橱与灵感库，结合今天的心情、季节与安排自己选穿搭和姿势（含自动试穿约 30-90 秒）…';
+    msgEl.textContent = '苏晴正在翻看她的衣橱与灵感库，结合今天的心情、季节与安排自己选穿搭和姿势（含自动试穿约 30-90 秒）…';
     try {
       const r = await fetch('/api/companions/' + companionId + '/wardrobe/stylist-pick', {
         method: 'POST',
@@ -2597,7 +2595,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         cellViewMode.set(pickedItems[0].id, 'tryon');
       }
       const names = pickedItems.map(i => i.name).join(' + ');
-      msgEl.textContent = '👑 苏晴选好了「' + names + '」' + (pose?.label ? ' · 姿势「' + pose.label + '」' : '') + (note ? ' — “' + note + '”' : '') + (d.data?.tryon_error ? '（试穿生图失败：' + d.data.tryon_error + '）' : '');
+      msgEl.textContent = '苏晴选好了「' + names + '」' + (pose?.label ? ' · 姿势「' + pose.label + '」' : '') + (note ? ' — “' + note + '”' : '') + (d.data?.tryon_error ? '（试穿生图失败：' + d.data.tryon_error + '）' : '');
       activeShelf = 'all';
       await loadWardrobe();
     } catch (e) {
@@ -2626,7 +2624,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       if (newPose?.id) selectedSoloPoseId = newPose.id;
       await window.__loadPoseOutfitCatalog(true);
       renderSoloPoseBar();
-      msgEl.textContent = '✓ 已收藏姿势参考图「' + (newPose?.label || '自定义姿势') + '」（' + (d.data?.storageDriver === 'r2' ? '已存 R2 云端' : '已存本地') + '），拍试穿照时将直接按该图摆拍！';
+      msgEl.textContent = '已收藏姿势参考图「' + (newPose?.label || '自定义姿势') + '」（' + (d.data?.storageDriver === 'r2' ? '已存 R2 云端' : '已存本地') + '），拍试穿照时将直接按该图摆拍！';
     } catch (e) {
       msgEl.textContent = '上传姿势参考图失败：' + e.message;
     } finally {
@@ -2656,8 +2654,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
           '<div class="flex items-center gap-2 rounded-xl border border-line bg-white/80 dark:bg-white/10 px-2.5 py-1.5">' +
             '<input type="checkbox" data-ex-idx="' + idx + '" checked class="cursor-pointer" />' +
             '<span class="w-3 h-3 rounded-full shrink-0 border border-black/15" style="background:' + escHtml(it.swatch || '#F5D8E6') + '"></span>' +
-            '<span class="text-[11px] shrink-0">' + escHtml(SLOT_EMOJI[it.slot] || '👗') + '</span>' +
-            '<input type="text" data-ex-name="' + idx + '" value="' + escHtml(it.name) + '" maxlength="40" title="可自由修改单品名称" class="text-[11px] font-semibold text-ink bg-transparent border-b border-transparent focus:border-sakura-deep focus:outline-none flex-1 min-w-0" />' +
+                        '<input type="text" data-ex-name="' + idx + '" value="' + escHtml(it.name) + '" maxlength="40" title="可自由修改单品名称" class="text-[11px] font-semibold text-ink bg-transparent border-b border-transparent focus:border-sakura-deep focus:outline-none flex-1 min-w-0" />' +
             '<span class="text-[10px] text-mute shrink-0">' + escHtml(SLOT_TEXT[it.slot] || it.category) + '</span>' +
           '</div>'
         ).join('');
@@ -2666,8 +2663,8 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       const hadFallback = detectedExtractItems.some(x => x.visionFallback);
       if (extractStatusMsg) {
         extractStatusMsg.textContent = hadFallback
-          ? '⚠️ 视觉识别暂时超时，已按整套穿搭预选；直接保持勾选「✨ 去人去背景透明平铺 PNG」点击提取即可自动抠出无人透明服装图！'
-          : '✓ 已识别 ' + detectedExtractItems.length + ' 件单品！勾选想扒的单品并点击下方提取（默认去除人物与背景生成透明平铺 PNG）：';
+          ? '视觉识别暂时超时，已按整套穿搭预选；直接保持勾选「去人去背景透明平铺 PNG」点击提取即可自动抠出无人透明服装图！'
+          : '已识别 ' + detectedExtractItems.length + ' 件单品！勾选想扒的单品并点击下方提取（默认去除人物与背景生成透明平铺 PNG）：';
       }
     } catch (e) {
       pendingExtractDataUrl = '';
@@ -2731,7 +2728,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         await loadWardrobe();
         if (addedWardrobeItems.length) {
           extractSaveBtn.textContent = '拍试穿大片中…';
-          msgEl.textContent = '✓ 已提取入库并自动脱下旧穿搭换上新衣，正在为苏晴自动拍试穿大片（约 30-90 秒）…';
+          msgEl.textContent = '已提取入库并自动脱下旧穿搭换上新衣，正在为苏晴自动拍试穿大片（约 30-90 秒）…';
           try {
             const tryResp = await fetch('/api/companions/' + companionId + '/wardrobe/outfit-tryon', {
               method: 'POST',
@@ -2744,22 +2741,22 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
             const tryOut = await tryResp.json().catch(() => ({}));
             if (!tryResp.ok || !tryOut.ok) throw new Error(tryOut.error || tryOut.message || ('HTTP ' + tryResp.status));
             cellViewMode.set(addedWardrobeItems[0].id, 'tryon');
-            msgEl.textContent = '✓ 提取入库并完成试穿大片，已同步到左侧人物舞台！';
+            msgEl.textContent = '提取入库并完成试穿大片，已同步到左侧人物舞台！';
             await loadWardrobe();
           } catch (tryErr) {
-            msgEl.textContent = '✓ 已提取入库并换上新衣，但自动拍试穿照失败：' + tryErr.message + '（可在展柜点「📸 试穿」重试）';
+            msgEl.textContent = '已提取入库并换上新衣，但自动拍试穿照失败：' + tryErr.message + '（可在展柜点「试穿」重试）';
           }
         }
       } else {
         msgEl.textContent = warnList.length
-          ? '⚠️ 已入库 ' + cnt + ' 件，但透明平铺图提取失败已回落原图（' + warnList.join('；') + '）'
-          : '✓ 已成功提取并入库 ' + cnt + ' 件' + (mode === 'flatlay' ? '透明背景平铺单品' : '单品') + '到精选服装库！';
+          ? '已入库 ' + cnt + ' 件，但透明平铺图提取失败已回落原图（' + warnList.join('；') + '）'
+          : '已成功提取并入库 ' + cnt + ' 件' + (mode === 'flatlay' ? '透明背景平铺单品' : '单品') + '到精选服装库！';
       }
     } catch (e) {
       if (extractStatusMsg) extractStatusMsg.textContent = '提取入库失败：' + e.message;
     } finally {
       extractSaveBtn.disabled = false;
-      extractSaveBtn.textContent = '✨ 确认提取入库';
+      extractSaveBtn.textContent = '确认提取入库';
     }
   });
 
@@ -2776,7 +2773,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok || (!d.ok && !d.success)) throw new Error(d.error || d.message || ('HTTP ' + r.status));
-      msgEl.textContent = '✓ 人物定妆参考图已锁定';
+      msgEl.textContent = '人物定妆参考图已锁定';
       await loadRefStatus();
     } catch (e) {
       msgEl.textContent = '参考图上传失败：' + e.message;
@@ -2792,7 +2789,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     fileNameEl.textContent = '处理中：' + file.name;
     try {
       pendingImageDataUrl = await fileToCompressedDataUrl(file, 1280);
-      fileNameEl.textContent = '✓ 已选：' + file.name;
+      fileNameEl.textContent = '已选：' + file.name;
     } catch (e) {
       pendingImageDataUrl = '';
       fileNameEl.textContent = '图片读取失败：' + e.message;
@@ -2831,7 +2828,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       if (fileNameEl) fileNameEl.textContent = '未选择图片（上传后可自动识别名称与款式）';
       drawer?.classList.add('hidden');
       activeShelf = 'all';
-      msgEl.textContent = '✓ 已摆进展示柜：「' + (createdItem ? createdItem.name : '新藏品') + '」';
+      msgEl.textContent = '已摆进展示柜：「' + (createdItem ? createdItem.name : '新藏品') + '」';
       await loadWardrobe();
     } catch (e) {
       msgEl.textContent = '上架失败：' + e.message;
@@ -2902,7 +2899,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     }
     couplePoseBar.innerHTML = '';
     const opts = [
-      { id: '', emoji: '🎲', label: '自动自然', tag: '场景自适配', framingLabel: '自动', descZh: '根据当前约会场景与背景照自动构图' },
+      { id: '', emoji: '', label: '自动自然', tag: '场景自适配', framingLabel: '自动', descZh: '根据当前约会场景与背景照自动构图' },
       ...couplePosesList,
     ];
     for (const p of opts) {
@@ -2917,11 +2914,11 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         ? '<img data-role="cpose-img" alt="' + escHtml(p.label) + '" loading="lazy" ' + (p.authRequired ? 'class="hidden"' : 'src="' + escHtml(p.previewUrl) + '"') + ' />'
         : (typeof window.renderPosePreviewSvg === 'function'
             ? window.renderPosePreviewSvg(p.id, 'couple')
-            : '<span class="text-[24px]">' + escHtml(p.emoji || '💕') + '</span>');
+            : '<span class="pose-card-fallback">' + escHtml((p.label || '自动').slice(0, 2)) + '</span>');
       const badge = p.framingLabel || p.tag || '';
       btn.innerHTML =
         '<div class="pose-card-stage">' +
-          '<span class="pose-card-check" aria-hidden="true">✓</span>' +
+          '<span class="pose-card-check" aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="square" aria-hidden="true"><path d="M4 12.5l5 5L20 6.5"/></svg></span>' +
           (p.isCustom ? '<span class="custom-asset-del" data-del-cpose="' + escHtml(p.id) + '" title="删除此自定义双人姿势">×</span>' : '') +
           (badge ? '<span class="pose-card-badge">' + escHtml(badge) + '</span>' : '') +
           previewHtml +
@@ -2977,7 +2974,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         couplePosesList = cat?.couplePoses || [];
         renderCouplePoseBar();
       }
-      statusMsg.textContent = '✓ 已收藏双人姿势图「' + (newPose?.label || '自定义双人姿势') + '」（' + (d.data?.storageDriver === 'r2' ? '已存 R2 云端' : '已存本地') + '）！';
+      statusMsg.textContent = '已收藏双人姿势图「' + (newPose?.label || '自定义双人姿势') + '」（' + (d.data?.storageDriver === 'r2' ? '已存 R2 云端' : '已存本地') + '）！';
     } catch (e) {
       statusMsg.textContent = '上传双人姿势图失败：' + e.message;
     } finally {
@@ -3050,7 +3047,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     renderPresenceMode(data.presence_mode || 'local');
     if (userRefStatus) {
       userRefStatus.textContent = data.hasUserPortrait
-        ? '✓ 已锁定本人形象（双人同框已就绪）'
+        ? '已锁定本人形象（双人同框已就绪）'
         : '未上传本人形象照（上传后合影将包含你）';
     }
     if (userRefThumb) {
@@ -3074,8 +3071,8 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       const outfits = (active.outfit_snapshot || []).map(it => (it.color || '') + (it.name || '')).filter(Boolean);
       if (activeOutfit) {
         activeOutfit.textContent = outfits.length
-          ? '👗 本次联动衣橱穿搭：' + outfits.join('、')
-          : '👗 衣橱暂未选定单品，按平时风格赴约';
+          ? '本次联动衣橱穿搭：' + outfits.join('、')
+          : '衣橱暂未选定单品，按平时风格赴约';
       }
       if (activePhotos) {
         const photos = Array.isArray(active.photo_paths) ? active.photo_paths : [];
@@ -3161,7 +3158,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         const d = await r.json().catch(() => ({}));
         if (!r.ok || !d.ok) throw new Error(d.error || d.message || ('HTTP ' + r.status));
         renderPresenceMode(d.data?.presence_mode || mode);
-        pmodeMsg.textContent = '✓ 已切换';
+        pmodeMsg.textContent = '已切换';
       } catch (e) {
         pmodeMsg.textContent = '切换失败：' + e.message;
       }
@@ -3179,7 +3176,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok || !d.ok) throw new Error(d.error || d.message || ('HTTP ' + r.status));
-      statusMsg.textContent = '✓ 已进入约会剧场，快去和她聊天吧！';
+      statusMsg.textContent = '已进入约会剧场，快去和她聊天吧！';
       if (customTitleInput) customTitleInput.value = '';
       await loadDateMode();
     } catch (e) {
@@ -3214,7 +3211,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       if (endNoteInput) endNoteInput.value = '';
       const resolved = d.data?.resolvedLoops || [];
       const loopTip = resolved.length ? `，并核销了 ${resolved.length} 条关联约定` : '';
-      statusMsg.textContent = `✓ 已圆满结算并写入长期记忆${loopTip}`;
+      statusMsg.textContent = `已圆满结算并写入长期记忆${loopTip}`;
       await loadDateMode();
     } catch (e) {
       statusMsg.textContent = '结算失败：' + e.message;
@@ -3239,7 +3236,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok || !d.ok) throw new Error(d.error || d.message || ('HTTP ' + r.status));
-      statusMsg.textContent = '✓ 约会打卡照' + poseTip + '已生成';
+      statusMsg.textContent = '约会打卡照' + poseTip + '已生成';
       await loadDateMode();
     } catch (e) {
       statusMsg.textContent = '打卡照生成失败：' + e.message;
@@ -3254,7 +3251,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     cyberFname.textContent = '处理中：' + file.name;
     try {
       pendingCyberDataUrl = await compressImageToDataUrl(file, 1280);
-      cyberFname.textContent = '✓ 已选：' + file.name;
+      cyberFname.textContent = '已选：' + file.name;
     } catch (e) {
       pendingCyberDataUrl = '';
       cyberFname.textContent = '读取失败：' + e.message;
@@ -3280,7 +3277,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok || !d.ok) throw new Error(d.error || d.message || ('HTTP ' + r.status));
-      statusMsg.textContent = '✓ 赛博合影' + poseTip + '已生成！';
+      statusMsg.textContent = '赛博合影' + poseTip + '已生成！';
       const imgUrl = d.data?.image_url;
       if (cyberResult && imgUrl) {
         cyberResult.classList.remove('hidden');
@@ -3316,7 +3313,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok || !d.ok) throw new Error(d.error || d.message || ('HTTP ' + r.status));
-      statusMsg.textContent = '✓ 本人形象照已锁定，现在拍约会照/赛博合影就会双人同框啦！';
+      statusMsg.textContent = '本人形象照已锁定，现在拍约会照/赛博合影就会双人同框啦！';
       await loadDateMode();
     } catch (e) {
       if (userRefStatus) userRefStatus.textContent = '上传失败：' + e.message;
@@ -3414,10 +3411,10 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
 
       if (badgeEl) {
         if (activeDate) {
-          badgeEl.textContent = '💕 约会中 · ' + activeDate.title;
+          badgeEl.textContent = '约会中 · ' + activeDate.title;
           badgeEl.classList.add('is-dating');
         } else {
-          badgeEl.textContent = heroItem ? '✨ 今日穿搭大片' : '✨ 人物定妆照';
+          badgeEl.textContent = heroItem ? '今日穿搭大片' : '人物定妆照';
           badgeEl.classList.remove('is-dating');
         }
       }

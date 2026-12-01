@@ -829,3 +829,13 @@ html body.gw [class*="text-rose-"], html body.gw .text-red-600, html body.gw .te
 html body.gw [class*="text-blue-"], html body.gw [class*="text-indigo-"], html body.gw [class*="text-purple-"] { color: var(--gw-blue) !important; }
 /* 实心绿色「已开启」类按钮：Grid World 中开启态统一为实心蓝 */
 html body.gw .bg-emerald-500, html body.gw .bg-emerald-600, html body.gw .bg-green-500 { background-color: var(--gw-blue) !important; color: var(--gw-on-blue) !important; border-color: var(--gw-blue) !important; }
+
+/* ── 13. 控制台内部原生化补充：姿势 / 单品占位、勾选标记、删除按钮 ─────────── */
+.pose-card-fallback { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; min-height: 48px; font-family: var(--gw-font-display); font-weight: 900; font-size: 15px; color: var(--gw-blue); }
+body.gw .pose-card-check { display: inline-flex; align-items: center; justify-content: center; border-radius: 0 !important; }
+body.gw .wardrobe-del-btn { display: inline-flex; align-items: center; justify-content: center; border-radius: 0 !important; color: var(--gw-ink); }
+body.gw .wardrobe-del-btn:hover { color: var(--gw-danger); border-color: var(--gw-danger); }
+/* 其他彩色渐变按钮（如「让苏晴自己搭」violet → sakura）统一为实心蓝 */
+html body.gw [class*="from-violet"], html body.gw [class*="from-purple"], html body.gw [class*="from-fuchsia"], html body.gw [class*="from-indigo"] {
+  background: var(--gw-blue) !important; color: var(--gw-on-blue) !important; border: 1px solid var(--gw-blue) !important; box-shadow: none !important;
+}
