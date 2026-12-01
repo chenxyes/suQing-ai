@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5" />
   <meta name="color-scheme" content="light dark" />
-  <meta name="theme-color" content="#FFB6D9" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#FBFBFC" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#0F0F12" media="(prefers-color-scheme: dark)" />
   <meta name="robots" content="noindex, nofollow" />
   <meta name="description" content="管理溪语 AI 的表情包库：手动导入、精选开源图库拉取、AI 按人设定制 Q 版贴纸与心愿收藏箱。" />
@@ -15,23 +15,27 @@
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   <link rel="stylesheet" href="/app/tailwind.css" />
   <link rel="stylesheet" href="/app/glass.css" />
-  <link rel="stylesheet" href="/app/stickers.css" />
+  <link rel="stylesheet" href="/app/stickers.css?v=3" />
+  <link rel="stylesheet" href="/app/fonts/fonts.css?v=2" />
+  <link rel="stylesheet" href="/app/grid.css?v=11" />
+  <script src="/app/grid-world.js?v=2" defer></script>
   <script src="/app/theme.js" defer></script>
   <script src="/app/shared.js" defer></script>
 </head>
-<body class="min-h-screen bg-cloud font-sans text-ink antialiased">
+<body class="gw min-h-screen font-sans text-ink antialiased">
   <a href="#main-content" class="skip-link">跳到主要内容</a>
 
-  <header class="sticky top-0 z-30 bg-white/80 backdrop-blur-xl border-b border-line">
-    <div class="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
-      <div class="flex items-center gap-3 min-w-0">
-        <a href="/app/dashboard.html" class="text-mute hover:text-ink transition-colors text-[13px] font-medium whitespace-nowrap">← 控制台</a>
-        <span class="text-line" aria-hidden="true">|</span>
-        <span class="font-bold text-[15px] text-ink truncate">😊 表情包工坊</span>
+  <header class="gw-topbar">
+    <div class="gw-topbar-inner max-w-5xl mx-auto px-4 sm:px-6">
+      <div class="flex items-center gap-4 min-w-0">
+        <a href="/app/dashboard.html" class="gw-wordmark"><b>溪语AI</b><span class="gw-slash" aria-hidden="true"></span></a>
+        <span class="gw-page-title truncate">表情包工坊</span>
       </div>
-      <div class="flex items-center gap-2 sm:gap-3 shrink-0">
-        <span id="stk-page-summary-pill" class="glass-chip hidden sm:inline-flex">加载中…</span>
-        <a href="/app/setup.html" class="text-[12px] font-semibold text-mute hover:text-sakura-deep transition-colors whitespace-nowrap">配置向导</a>
+      <div class="gw-topbar-actions">
+        <span id="stk-page-summary-pill" class="hidden sm:inline-flex" style="font-weight:600;color:var(--gw-mute)">加载中…</span>
+        <a href="/app/dashboard.html">控制台</a>
+        <a href="/app/setup.html">配置向导</a>
+        <button type="button" id="btn-gw-theme" title="切换浅色 / 深色">深色</button>
       </div>
     </div>
   </header>
@@ -41,6 +45,6 @@
   </main>
 
   <script src="/vendor/lucide.min.js" defer></script>
-  <script src="/app/stickers.js" defer></script>
+  <script src="/app/stickers.js?v=2" defer></script>
 </body>
 </html>

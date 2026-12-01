@@ -813,3 +813,4 @@ html body.gw .shadow-card:not(#gw-x), html body.gw .shadow-sakura:not(#gw-x):not
   border-radius: 0 !important; transform: none !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
 }
 html body.gw a.shadow-card:not(#gw-x):hover, html body.gw a.shadow-sakura:not(#gw-x):hover, html body.gw button.shadow-sakura:not(#gw-x):hover { border-color: var(--gw-blue) !important; transform: none !important; }
+html body.gw .glass-chip { background: var(--gw-paper-2) !important; border: 1px solid var(--gw-rule-soft) !important; color: var(--gw-ink-2) !important; border-radius: 0 !important; box-shadow: none !important; }
