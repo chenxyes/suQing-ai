@@ -69,3 +69,41 @@
 - [ ] **Phase 4-B（TODO 备选）· 试穿大片 360° 旋转展示台**
   - [ ] 轻量版：复用现有生图模型生成 8 视角环绕定妆拼图 + `sharp` 切片 + HTML5 Canvas 拖拽旋转展台（零 GPU）
   - [ ] 旗舰版（待有视频生成资源后接入）：对接首尾帧 360° Orbit 视频模型 + 透明抠图 72 帧序列导入与 Canvas 无极旋转
+
+---
+
+## 任务 4：前端 Grid World 重构（网格构成样张）
+
+视觉规范见 [DESIGN.md](DESIGN.md)，产品事实见 [PRODUCT.md](PRODUCT.md)，代码质量背景见 [docs/CODE_QUALITY_REPORT.md](docs/CODE_QUALITY_REPORT.md)。
+接入方式：页面 `<body>` 加 `class="gw"`，在旧样式之后引入 `/app/fonts/fonts.css` 与 `/app/grid.css`。
+
+> 规模基线（2026-12-01）：24 个 HTML 页面；`glass.css` 被全部页面引用；JS 中 `innerHTML` 拼 UI 约 70 处、emoji 当图标约 300 处（`dashboard.js` 42 / 122、`stickers.js` 14 / 50、`studio.js` 7 / 42、`setup.js` 4 / 32、`dashboard-model-drawer.js` 3 / 22）。
+
+- [x] **4-A · 设计系统 + 控制台外壳（PR：frontend Grid World）**
+  - [x] `PRODUCT.md` / `DESIGN.md`，方向与构图经 impeccable 决策页确认（效果图 `.impeccable/mocks/comp-b.webp`）
+  - [x] `grid.css`（tokens / 原子组件 / 外壳布局 / 旧组件换皮层）、`grid-world.js`（网格数字 + 语言切换代理）、自托管字体
+  - [x] `dashboard.html` 外壳重写（样张横带 + 竖向导航 + 工作区），浅色 / 深色 / 手机 / 英文验收截图
+- [ ] **4-B · 首次体验链路（auth → forgot → setup → create → bind）**
+  - [ ] `auth.html`、`forgot.html` 接入 Grid World（表单、验证码、错误态、协议勾选）
+  - [ ] `setup.html` + `setup.js` + `setup.css`：5 步向导的步骤条、能力折叠项、连通测试结果态；替换 34 处 emoji 图标
+  - [ ] `create.html`：4 步「定义她」流程（身份标签、外观、性格、预览）；原生网格样式取代粉色胶囊
+  - [ ] `bind.html`：扫码绑定状态机（等待 / 已扫 / 成功 / 失败）
+  - [ ] 每页补齐 `dashboard.i18n.js` / `i18n.js` 英文词条与 CSS `content` 文案的 `html[lang="en"]` 版本
+- [ ] **4-C · 日常使用页面**
+  - [ ] `playground.html`（956 行、60 处 emoji）：聊天室气泡、工具坞（约会剧场 / 发图送礼 / 合影）、暗房显影卡片、灯箱
+  - [ ] `diary.html`、`memories.html`、`verify-letter.html`
+  - [ ] `stickers.html` + `stickers.js` / `stickers.css`、`studio.html` + `studio.js`、`plugins.html`
+- [ ] **4-D · 控制台内部原生化（去掉换皮层）**
+  - [ ] 衣橱展示柜、约会剧场、时光胶囊、离线留言、角色备份、故事时间轴、情绪曲线、里程碑：按 Grid World 原生重写标记，删除 `dashboard.css` 中「精品玻璃展示柜」「清透极光玻璃」等皮肤段
+  - [ ] `dashboard.js` 中 42 处 `innerHTML` 模板改为统一的 `escapeHtml` + 模板函数（合并现有至少 5 套转义函数），122 处 emoji 改 lucide 图标
+  - [ ] 模型配置抽屉 `dashboard-model-drawer.js` 换为网格样式
+  - [ ] 默认头像提供方形无黑框版本（当前 `default-avatar.webp` 自带黑底圆框，靠 CSS 放大裁切）
+  - [ ] 补齐字典未收录的控制台文案英文词条（如「插件与自主冲浪」「沉默陪伴」各模块说明）
+- [ ] **4-E · 落地页与静态页**
+  - [ ] `index.html` 按 Persuade 模式重做首屏与功能叙事（需走 impeccable new-work 的落地页方向确认）
+  - [ ] `privacy*.html`、`terms*.html`、`upgrade.html` 接入 Read 模式排版
+- [ ] **4-F · 收尾与清理**
+  - [ ] 全部页面迁移后删除 `glass.css`，`tailwind.config.cjs` 的 `sakura` 色板替换为 Grid World tokens 并重新 `npm run build:css`
+  - [ ] 清除 `grid.css` §5 换皮层中的 `!important` 覆盖；`theme.js` / `i18n.js` 浮动按钮统一为页面内控件
+  - [ ] 管理与调试页（`admin*.html`、`annotate.html`、`debug-prompt.html`、`emotion-debug.html`）低优先级换皮
+  - [ ] 新增 UI 截图回归脚本（Playwright：桌面 / 手机 / 深色 / 英文）并接入 CI；安装 impeccable detector 的 HTML 解析依赖后做一次完整检测与 finish review

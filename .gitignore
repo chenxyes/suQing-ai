@@ -84,3 +84,7 @@ data/exports/
 assets/stickers/*
 !assets/stickers/README.md
 !assets/stickers/manifest.example.json
+
+# impeccable 决策页临时日志与本机配置
+.impeccable/questions/
+.impeccable/config.local.json

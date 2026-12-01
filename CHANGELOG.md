@@ -4,6 +4,23 @@
 
 ---
 
+## [Unreleased] - 2026-12-01
+
+### Changed
+- **控制台视觉重构：Grid World「网格构成样张」设计系统（`public/app/grid.css`、`public/app/grid-world.js`、`public/app/dashboard.html`、`public/app/fonts/`、`DESIGN.md`、`PRODUCT.md`）**：
+  - 以 Wim Crouwel 网格字体样张为视觉世界替换原粉色樱花 + 毛玻璃风格：纸面可见 24px 构成网格、墨色 + 唯一强调色 Crouwel 蓝 `#0555FC`、1px 线框直角矩形、零阴影零毛玻璃，一条蓝色斜线为唯一方向元素；浅色 / 深色双主题均已适配。
+  - 控制台外壳重写为「顶部样张横带 + 左侧竖向导航 + 右侧独立滚动工作区」：横带展示她的名字与身份、由网格单元逐格搭建的好感数字（`grid-world.js`，数值变化时逐格重建，尊重 `prefers-reduced-motion`）、5 格关系阶段、头像 / 今日穿搭与「她在做」；移除顶栏品牌与「开源版」徽章、浮动樱花与全部外壳 emoji 图标。
+  - 新增 `grid.css` 设计系统（tokens / 原子组件 / 外壳布局）与旧组件换皮层（`.card`、`.toggle`、`.dash-*`、`.ms-*`、`.stk-*` 与 sakura 工具类），其余 4 个 Tab 内容随之统一换皮；`dashboard.js` 依赖的全部元素 ID 保留，仅改动主题按钮与关系阶段 2 行文案。
+  - 自托管字体：Noto Sans SC 900（按 unicode-range 分片，仅加载页面用到的字）与 Chakra Petch 500/600（数字与拉丁字母），国内网络无需访问 Google Fonts。
+  - 语言切换与主题切换并入左栏账号行；`dashboard.i18n.js` 补齐新外壳文案的英文词条，CSS 生成的「进入 / 开 / 关」随 `<html lang>` 切换英文。
+  - 设计过程产物：`PRODUCT.md`（产品事实）、`DESIGN.md`（视觉规范与迁移说明）、`.impeccable/mocks/`（已批准效果图及生成提示词）、`.impeccable/review/`（桌面 / 手机 / 深色验收截图）。
+
+### Docs
+- **新增代码质量报告 `docs/CODE_QUALITY_REPORT.md`**：基于 GitNexus 知识图谱（8,490 节点 / 20,177 边 / 300 执行流）与静态检查的全仓评估，含分维度评分、架构与循环依赖、热点复杂度、死代码候选、安全 / 可靠性 / 性能 / 测试 / 前端问题及 P0–P2 改进清单（均附 `file:line` 证据）。
+- **`TODO.md` 新增「任务 4：前端 Grid World 重构」**：剩余任务按 4-B 首次体验链路 → 4-C 日常使用页 → 4-D 控制台内部原生化 → 4-E 落地页 → 4-F 收尾清理拆分。
+
+---
+
 ## [Unreleased] - 2026-11-29
 
 ### Added

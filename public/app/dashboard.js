@@ -271,7 +271,7 @@ async function load() {
     `${c.age || 20} 岁 · ${c.role_title || c.persona || '邻家女孩'}`;
   const stageNames = ['陌生人','朋友','暧昧','恋人','深爱'];
   const curStage = c.relationship_stage || '陌生人';
-  document.getElementById('c-stage').textContent = '💕 ' + curStage;
+  document.getElementById('c-stage').textContent = curStage;
 
   const aff = c.affection ?? 0;
   document.getElementById('aff-val').textContent = aff;
@@ -3339,7 +3339,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
   const themeBtn = document.getElementById('btn-dash-theme');
   function syncThemeLabel() {
     const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-    if (themeBtn) themeBtn.textContent = isDark ? '🌌 暗夜玻璃' : '✨ 极光玻璃';
+    if (themeBtn) themeBtn.textContent = isDark ? '浅色' : '深色';
   }
   syncThemeLabel();
   themeBtn?.addEventListener('click', () => {

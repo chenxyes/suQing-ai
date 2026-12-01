@@ -18,44 +18,25 @@
   <link rel="stylesheet" href="/app/glass.css?v=43" />
   <link rel="stylesheet" href="/app/dashboard.css?v=45" />
   <link rel="stylesheet" href="/app/stickers.css?v=35" />
+  <link rel="stylesheet" href="/app/fonts/fonts.css?v=2" />
+  <link rel="stylesheet" href="/app/grid.css?v=2" />
   <script src="/app/theme.js" defer></script>
   <script src="/app/shared.js" defer></script>
   <script src="/app/dashboard.i18n.js" defer></script>
   <script src="/app/i18n.js" defer></script>
 </head>
-<body class="min-h-screen bg-cloud font-sans text-ink antialiased">
+<body class="gw min-h-screen bg-cloud font-sans text-ink antialiased">
+  <!-- DIRECTION CONTRACT (impeccable · seed 814bf062)
+  THESIS: 控制台是一张网格构成样张：她的状态由格子逐格搭建出来；拒绝粉色毛玻璃卡片堆与 emoji 图标。
+  OWN-WORLD: #FBFBFC 纸面 + #E4EAF3 24px 可见构成网格；墨 #121212；唯一强调色 Crouwel 蓝 #0555FC；1px 线框矩形、零圆角、零阴影；一条蓝色斜线是唯一的方向元素。
+  STORY: 一眼看清她此刻的名字、好感、阶段、正在做什么，再在下方整齐的模块格里调整她的相处方式。
+  FIRST VIEWPORT: 顶部全宽样张横带（约 200px）：左「苏晴」粗黑大字与身份行，中格子拼成的好感数字与 5 格阶段，右方形头像与「她在做 / 心情」，斜线贯穿；下方左 3 栏竖向导航 + 打开微信（实心蓝）/ 网页聊天，右 9 栏三列模块。
+  FORM: crouwel-grid-specimen（第 2 轮 competitive 挑战者，用户选定）；构图 comp-b（用户要求去掉顶栏品牌与开源版、压缩样张横带）；seed key 814bf062。
+  FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance
+  -->
   <a href="#main-content" class="skip-link">跳到主要内容</a>
 
-  <!-- v1.9.7: 手机端 header 重构 — 缩 padding/gap、logo 文字不换行、
-       model 按钮缩成图标、user-name 在小屏隐藏。整体不挤、不截断、不强制换行。 -->
-  <header class="border-b border-line bg-white/80 backdrop-blur-xl sticky top-0 z-20">
-    <div class="max-w-content mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2" style="max-width:1200px;">
-      <a href="/" class="flex items-center gap-2 sm:gap-2.5 flex-shrink-0 min-w-0">
-        <img src="/logo-256.webp?v=2" alt="溪语AI" class="w-7 h-7 sm:w-8 sm:h-8 rounded-lg flex-shrink-0" />
-        <span class="text-[15px] font-semibold tracking-tight whitespace-nowrap">溪语AI</span>
-      </a>
-      <div class="flex items-center gap-2 sm:gap-3 flex-shrink min-w-0">
-        <button type="button" id="btn-dash-theme" class="aurora-theme-btn" title="切换清透极光玻璃 / 暗夜液态玻璃">✨ 极光玻璃</button>
-        <span id="user-name" class="hidden sm:inline text-[13px] font-medium text-mute truncate max-w-[120px]"></span>
-        <span id="plan-badge" class="text-[11px] font-bold px-2 py-0.5 rounded-full pro-chip whitespace-nowrap flex-shrink-0">开源版</span>
-        <button type="button" id="btn-logout" class="text-[13px] font-medium text-mute hover:text-ink transition-colors whitespace-nowrap flex-shrink-0">登出</button>
-      </div>
-    </div>
-  </header>
-
-  <!-- 浮动樱花装饰 -->
-  <div class="fixed inset-0 pointer-events-none overflow-hidden z-0" aria-hidden="true">
-    <svg width="0" height="0" style="position:absolute"><defs>
-      <symbol id="petal-d" viewBox="0 0 100 100"><path d="M50 8 C30 28, 28 58, 50 92 C72 58, 70 28, 50 8 Z" fill="#FFB6D9"/></symbol>
-    </defs></svg>
-    <svg class="petal" style="left:8%; width:14px; animation-duration:18s; animation-delay:0s"><use href="#petal-d"/></svg>
-    <svg class="petal" style="left:28%; width:18px; animation-duration:22s; animation-delay:7s"><use href="#petal-d"/></svg>
-    <svg class="petal" style="left:55%; width:12px; animation-duration:20s; animation-delay:3s"><use href="#petal-d"/></svg>
-    <svg class="petal" style="left:78%; width:16px; animation-duration:24s; animation-delay:11s"><use href="#petal-d"/></svg>
-    <svg class="petal" style="left:92%; width:14px; animation-duration:19s; animation-delay:5s"><use href="#petal-d"/></svg>
-  </div>
-
-  <main id="main-content" class="relative z-10 max-w-[1200px] mx-auto px-4 sm:px-6 py-4 sm:py-6">
+  <main id="main-content" class="relative z-10 gw-main">
     <div id="toast" role="status" aria-live="polite" class="hidden fixed top-[76px] left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-full bg-emerald-50 border border-emerald-200/80 text-emerald-700 text-[13px] font-semibold shadow-card pointer-events-none whitespace-nowrap"></div>
 
     <!-- v1.20 安全模式横幅（safe_mode=1 时显示） -->
@@ -83,192 +64,114 @@
       </a>
     </div>
 
-    <!-- Has companion · 方案 2：左侧固定角色栏 + 右侧 5 Tab 工作区 -->
-    <div id="has-companion" class="hidden dash-shell">
+    <!-- Has companion · 网格样张外壳：顶部样张横带 + 左侧导航栏 + 右侧工作区 -->
+    <div id="has-companion" class="hidden dash-shell gw-shell">
 
-      <!-- ═══ 左侧固定角色名片栏 ═══ -->
-      <aside class="dash-sidebar space-y-3.5">
-        <!-- 紧凑角色名片卡 -->
-        <div class="card p-5 relative overflow-hidden">
-          <div class="absolute -top-16 -right-16 w-48 h-48 rounded-full bg-gradient-to-br from-sakura-soft to-transparent opacity-60 pointer-events-none" aria-hidden="true"></div>
+      <!-- ═══ 样张横带：她是谁 / 好感 / 她现在 ═══ -->
+      <section class="gw-band" aria-label="她的状态">
+        <svg class="gw-band-slash" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><line x1="0" y1="100" x2="100" y2="0" vector-effect="non-scaling-stroke" pathLength="1"/></svg>
 
-          <!-- 1 行精简问候 -->
-          <div class="relative flex items-baseline justify-between gap-2 pb-3 mb-3.5 border-b border-line/70">
-            <h1 class="text-[13px] font-bold tracking-tight shrink-0">
-              你好，<span id="greet-name" class="bg-gradient-to-r from-sakura-deep to-rose-500 bg-clip-text text-transparent">朋友</span>
-            </h1>
-            <p class="text-[11px] text-mute font-medium truncate" id="greet-subtitle">这是你和她共同的小世界 ✿</p>
-          </div>
-
-          <!-- 角色光影大舞台（展示她的最新 OOTD 试穿大片或定妆照） -->
-          <div id="dash-hero-stage" class="dash-hero-stage hidden" title="点击进入衣橱展示柜">
-            <img id="dash-hero-img" alt="她的今日穿搭舞台" />
-            <span id="dash-hero-badge" class="dash-hero-badge">✨ 今日形象</span>
-            <div class="dash-hero-overlay">
-              <div id="dash-hero-caption" class="text-[11.5px] font-semibold truncate">今日穿搭已点亮</div>
-              <div id="dash-hero-chips" class="flex flex-wrap gap-1"></div>
-            </div>
-          </div>
-
-          <!-- 头像与身份 -->
-          <div class="relative flex items-center gap-3.5">
-            <div class="avatar-ring shrink-0">
-              <img id="c-avatar" src="/default-avatar.webp" alt="伴侣头像" class="w-14 h-14 object-cover" />
-            </div>
-            <div class="flex-1 min-w-0">
-              <div class="flex items-center gap-1.5 flex-wrap">
-                <h2 id="c-name" class="text-[20px] font-bold tracking-tight leading-tight"></h2>
-                <span id="c-mood" class="mood-pill px-2.5 py-0.5 rounded-full text-[11px] font-semibold"></span>
-              </div>
-              <p id="c-meta" class="text-[12px] text-mute font-medium mt-0.5 truncate"></p>
-              <div class="flex items-center gap-2 mt-1 flex-wrap">
-                <span id="c-stage" class="text-[11px] text-sakura-deep font-bold"></span>
-                <span class="text-[11px] text-mute font-medium" id="c-days">—</span>
-                <button type="button" id="btn-regen-identity" class="ml-auto text-[11px] text-sakura-deep hover:underline font-medium whitespace-nowrap" title="一次生成 4 张候选自拍，选最满意的锁为后续生图基准">🎨 重生形象</button>
-              </div>
-            </div>
-          </div>
-
-          <!-- 5 段式关系阶段进度 -->
-          <div class="relative mt-4">
-            <div class="flex items-center justify-between mb-1.5">
-              <div class="flex items-center gap-1.5">
-                <i data-lucide="heart" class="w-3.5 h-3.5 text-sakura-deep"></i>
-                <span class="text-[12px] font-semibold">好感度</span>
-              </div>
-              <span class="text-[12px] font-bold text-sakura-deep"><span id="aff-val">0</span> <span class="text-mute font-medium">/ 100</span></span>
-            </div>
-            <div class="w-full h-2 bg-cloud rounded-full overflow-hidden mb-1.5">
-              <div id="aff-bar" class="stat-bar" style="width:0%"></div>
-            </div>
-            <div class="stage-track mb-1">
-              <div class="stage-seg" id="stage-seg-0"></div>
-              <div class="stage-seg" id="stage-seg-1"></div>
-              <div class="stage-seg" id="stage-seg-2"></div>
-              <div class="stage-seg" id="stage-seg-3"></div>
-              <div class="stage-seg" id="stage-seg-4"></div>
-            </div>
-            <div class="grid grid-cols-5 text-[10px] text-mute font-medium text-center">
-              <span>陌生</span><span>朋友</span><span>暧昧</span><span>恋人</span><span>深爱</span>
-            </div>
-          </div>
-
-          <!-- v1.4.1: 想念度小条 -->
-          <div class="mt-3" id="missing-meter-row" style="display:none;">
-            <div class="flex items-center justify-between mb-1">
-              <div class="flex items-center gap-1.5">
-                <i data-lucide="sparkles" class="w-3 h-3 text-sakura-deep"></i>
-                <span class="text-[11px] font-semibold text-mute">她想你的程度</span>
-              </div>
-              <span class="text-[11px] font-bold text-sakura-deep" id="missing-label">—</span>
-            </div>
-            <div class="w-full h-1.5 bg-cloud rounded-full overflow-hidden">
-              <div id="missing-bar" class="h-full transition-all duration-700" style="width:0%; background: linear-gradient(90deg, #FFC2E0, #FF8FB8);"></div>
-            </div>
-          </div>
-
-          <!-- v1.4.1: 今天她想对你说的话 -->
-          <div id="daily-thought-card" class="mt-3 p-3 rounded-2xl bg-gradient-to-br from-sakura-soft/60 to-white border border-sakura-soft/70" style="display:none;">
-            <div class="flex items-start justify-between gap-2.5">
-              <div class="flex-1 min-w-0">
-                <div class="flex items-center gap-1.5 mb-1">
-                  <i data-lucide="message-circle-heart" class="w-3.5 h-3.5 text-sakura-deep"></i>
-                  <span class="text-[11px] font-bold tracking-wider text-sakura-deep">今天她想对你说</span>
-                </div>
-                <p id="daily-thought-content" class="text-[12.5px] leading-relaxed text-ink/90 font-medium">—</p>
-                <p id="daily-thought-empty" class="text-[11px] text-mute" style="display:none;">她还在想该跟你说什么呢…多聊聊她就知道啦。</p>
-              </div>
-              <button id="btn-thought-play" type="button" class="flex-shrink-0 w-8 h-8 rounded-full bg-white border border-sakura-soft text-sakura-deep hover:bg-sakura-soft transition-all text-[12px]" title="听她念给你" aria-label="朗读每日一句">
-                🔊
-              </button>
-            </div>
-          </div>
-
-          <!-- 3 项状态摘要 -->
-          <div class="relative grid grid-cols-3 gap-2 mt-4 pt-3.5 border-t border-line/70">
-            <div class="min-w-0">
-              <p class="text-[10px] text-mute font-semibold tracking-wider mb-0.5">她在做</p>
-              <p id="c-scene" class="text-[12px] font-semibold leading-snug truncate">—</p>
-            </div>
-            <div class="min-w-0">
-              <p class="text-[10px] text-mute font-semibold tracking-wider mb-0.5">对话模式</p>
-              <p id="c-mode" class="text-[12px] font-semibold truncate"><i data-lucide="sparkles" class="inline w-3 h-3 align-[-2px] text-sakura-deep"></i> 自适应</p>
-            </div>
-            <div class="min-w-0">
-              <p class="text-[10px] text-mute font-semibold tracking-wider mb-0.5">长期记忆</p>
-              <a href="/app/memories.html" class="text-[12px] font-semibold text-ink hover:text-sakura-deep transition-colors inline-flex items-center gap-0.5 group" title="查看 / 编辑 / 置顶 / 归档所有记忆">
-                <span id="c-mem">— 条</span>
-                <i data-lucide="external-link" class="w-3 h-3 opacity-50 group-hover:opacity-100"></i>
-              </a>
-            </div>
-          </div>
-
-          <!-- 主按钮：网页聊天 + 打开微信 -->
-          <div class="mt-4 grid grid-cols-2 gap-2">
-            <a href="/app/playground.html" class="text-center py-2.5 text-[12.5px] font-semibold text-ink border border-line rounded-full hover:border-sakura hover:text-sakura-deep transition-all whitespace-nowrap">
-              <span aria-hidden="true">💬</span> 网页聊天
-            </a>
-            <a id="btn-open-wechat" href="weixin://" class="text-center py-2.5 text-[12.5px] font-semibold text-white bg-gradient-to-r from-sakura to-sakura-deep rounded-full shadow-sakura hover:scale-[1.01] transition-all whitespace-nowrap">
-              <i data-lucide="message-circle" class="inline w-3.5 h-3.5 align-[-2px]"></i> 打开微信
-            </a>
-          </div>
-          <p id="wechat-fallback" class="hidden mt-2 text-center text-[11px] font-medium text-mute">请打开微信，找到溪语与她聊天；或点左侧「网页聊天」</p>
+        <div class="gw-cell gw-cell-name">
+          <h1 id="c-name" class="gw-name"></h1>
+          <p id="c-meta" class="gw-sub"></p>
+          <p class="gw-sub gw-sub-2">
+            <span id="c-mood" class="gw-mood"></span>
+            <span id="c-days">—</span>
+          </p>
+          <p class="gw-sub gw-sub-3">
+            <a href="/app/memories.html" class="gw-link" title="查看 / 编辑 / 置顶 / 归档所有记忆">记忆 <span id="c-mem">— 条</span></a>
+            <span class="gw-sep" aria-hidden="true">·</span>
+            <span id="c-mode">自适应对话</span>
+          </p>
         </div>
 
-        <!-- 她现在（紧凑实时状态） -->
-        <div id="now-card" class="hidden card p-4 relative overflow-hidden bg-gradient-to-br from-white to-sakura-soft/30">
-          <div class="relative">
-            <div class="flex items-center gap-2 mb-1.5">
-              <span class="live-dot"></span>
-              <span class="text-[10px] text-mute font-bold tracking-wider uppercase">SHE'S NOW</span>
-              <span id="now-time" class="ml-auto text-[11px] text-mute font-medium"></span>
+        <div class="gw-cell gw-cell-aff">
+          <p class="gw-label">好感 / 100 <span class="sr-only" id="aff-val">0</span><span id="c-stage" class="sr-only"></span></p>
+          <div class="gw-aff-figure" id="aff-figure" data-gridnum-source="aff-val" aria-hidden="true"></div>
+          <div class="gw-stage" role="list" aria-label="关系阶段">
+            <span class="stage-seg" id="stage-seg-0" role="listitem">陌生</span>
+            <span class="stage-seg" id="stage-seg-1" role="listitem">朋友</span>
+            <span class="stage-seg" id="stage-seg-2" role="listitem">暧昧</span>
+            <span class="stage-seg" id="stage-seg-3" role="listitem">恋人</span>
+            <span class="stage-seg" id="stage-seg-4" role="listitem">深爱</span>
+          </div>
+          <div class="sr-only"><div id="aff-bar" class="stat-bar" style="width:0%"></div></div>
+        </div>
+
+        <div class="gw-cell gw-cell-now">
+          <div class="gw-portrait">
+            <img id="c-avatar" src="/default-avatar.webp" alt="她的头像，点击更换" />
+            <!-- 今日穿搭舞台：有试穿照时覆盖在头像上 -->
+            <div id="dash-hero-stage" class="dash-hero-stage hidden" title="点击进入衣橱展示柜">
+              <img id="dash-hero-img" alt="她的今日穿搭" />
+              <span id="dash-hero-badge" class="dash-hero-badge">今日形象</span>
+              <div class="dash-hero-overlay">
+                <div id="dash-hero-caption" class="sr-only">今日穿搭已点亮</div>
+                <div id="dash-hero-chips" class="hidden"></div>
+              </div>
             </div>
-            <p id="now-activity" class="text-[13.5px] font-semibold leading-snug">—</p>
-            <p id="now-mood" class="text-[11.5px] text-sakura-deep font-medium mt-1 leading-relaxed">—</p>
-            <div id="now-prev-block" class="mt-2.5 pt-2.5 border-t border-sakura-soft/60 hidden">
-              <p class="text-[10px] text-mute font-semibold tracking-wider mb-0.5">刚才</p>
-              <p id="now-prev" class="text-[12px] font-medium text-ink/70">—</p>
+          </div>
+          <div class="gw-now-text">
+            <p class="gw-now-line"><span class="gw-now-k">她在做</span><span id="c-scene">—</span><span class="gw-now-time" id="now-time"></span></p>
+            <div id="now-card" class="hidden">
+              <span id="now-activity" class="sr-only">—</span>
+              <p class="gw-now-line"><span class="gw-now-k">状态</span><span id="now-mood">—</span></p>
+              <p id="now-prev-block" class="gw-now-line hidden"><span class="gw-now-k">刚才</span><span id="now-prev">—</span></p>
             </div>
+          </div>
+          <button type="button" id="btn-regen-identity" class="gw-mini" title="一次生成 4 张候选自拍，选最满意的锁为后续生图基准">重生形象</button>
+        </div>
+      </section>
+
+      <!-- ═══ 左侧导航栏 ═══ -->
+      <nav class="gw-rail" aria-label="控制台导航">
+        <div class="dash-tabs" role="tablist" aria-label="控制台功能分区" aria-orientation="vertical">
+          <button type="button" role="tab" class="dash-tab active" data-dash-tab="settings" aria-selected="true">陪伴设置</button>
+          <button type="button" role="tab" class="dash-tab" data-dash-tab="stories" aria-selected="false">故事与情绪</button>
+          <button type="button" role="tab" class="dash-tab" data-dash-tab="tools" aria-selected="false">衣橱与工具</button>
+          <button type="button" role="tab" class="dash-tab" data-dash-tab="stickers" aria-selected="false">表情包</button>
+          <button type="button" role="tab" class="dash-tab" data-dash-tab="models" aria-selected="false">模型配置</button>
+        </div>
+        <div class="gw-rail-actions">
+          <a id="btn-open-wechat" href="weixin://" class="gw-btn is-primary">打开微信<span class="gw-slash" aria-hidden="true"></span></a>
+          <a href="/app/playground.html" class="gw-btn">网页聊天<span class="gw-slash" aria-hidden="true"></span></a>
+          <p id="wechat-fallback" class="hidden gw-hint">请打开微信，找到溪语与她聊天；或点「网页聊天」</p>
+        </div>
+      </nav>
+
+      <!-- ═══ 左栏下半：她想你 / 角色管理 / 账号 ═══ -->
+      <aside class="gw-rail-extra" aria-label="她的心事与账号">
+        <div id="daily-thought-card" class="gw-thought" style="display:none;">
+          <div class="gw-thought-head">
+            <span class="gw-label">今天她想对你说</span>
+            <button id="btn-thought-play" type="button" class="gw-icon-btn" title="听她念给你" aria-label="朗读每日一句"><i data-lucide="volume-2"></i></button>
+          </div>
+          <p id="daily-thought-content" class="gw-thought-text">—</p>
+          <p id="daily-thought-empty" class="gw-hint" style="display:none;">她还在想该跟你说什么呢…多聊聊她就知道啦。</p>
+          <div id="missing-meter-row" class="gw-missing" style="display:none;">
+            <span class="gw-missing-k">她想你</span>
+            <div class="gw-missing-bar"><div id="missing-bar" style="width:0%"></div></div>
+            <span id="missing-label" class="gw-missing-v">—</span>
           </div>
         </div>
 
-        <!-- 角色与微信管理（直接可见，无需再滚动展开） -->
-        <div class="card p-4">
-          <p class="text-[11.5px] font-bold text-mute tracking-wider mb-2.5">角色与微信</p>
-          <div class="flex flex-wrap gap-1.5">
-            <a href="/app/bind.html?rebind=true" class="dash-action-pill">
-              <span aria-hidden="true">🔗</span><span>重新绑定微信</span>
-            </a>
-            <button id="btn-reset-crush" type="button" class="dash-action-pill" title="把好感度/关系/情绪拨回「她暗恋你」的默认起步状态">
-              <span aria-hidden="true">🌸</span><span>重置为暗恋初心</span>
-            </button>
-            <button id="btn-delete-companion" type="button" class="dash-action-pill is-danger">
-              <span aria-hidden="true">🗑️</span><span>删除当前角色</span>
-            </button>
-          </div>
+        <div class="gw-admin">
+          <a href="/app/bind.html?rebind=true"><span>重新绑定微信</span><i data-lucide="link-2"></i></a>
+          <button id="btn-reset-crush" type="button" title="把好感度/关系/情绪拨回「她暗恋你」的默认起步状态"><span>重置为暗恋初心</span><i data-lucide="rotate-ccw"></i></button>
+          <button id="btn-delete-companion" type="button" class="is-danger"><span>删除当前角色</span><i data-lucide="trash-2"></i></button>
         </div>
+
+        <div class="gw-account">
+          <span class="gw-account-name"><i data-lucide="user-round"></i><span id="user-name"></span><span id="greet-name" class="sr-only"></span></span>
+          <button type="button" id="btn-gw-lang" class="gw-account-btn" title="切换界面语言 / Switch language">EN</button>
+          <button type="button" id="btn-dash-theme" class="gw-account-btn" title="切换浅色 / 深色">深色</button>
+          <button type="button" id="btn-logout" class="gw-account-btn">登出</button>
+        </div>
+        <p id="greet-subtitle" class="sr-only"></p>
       </aside>
 
-      <!-- ═══ 右侧 5 分区原生 Tab 工作区（首屏即可见） ═══ -->
+      <!-- ═══ 右侧工作区 ═══ -->
       <section id="dash-workspace" class="min-w-0">
-        <div class="dash-tabs" role="tablist" aria-label="控制台功能分区">
-          <button type="button" role="tab" class="dash-tab active" data-dash-tab="settings" aria-selected="true">
-            <span aria-hidden="true">⚙️</span> 陪伴设置
-          </button>
-          <button type="button" role="tab" class="dash-tab" data-dash-tab="stories" aria-selected="false">
-            <span aria-hidden="true">💞</span> 故事与情绪
-          </button>
-          <button type="button" role="tab" class="dash-tab" data-dash-tab="tools" aria-selected="false">
-            <span aria-hidden="true">👗</span> 衣橱与工具
-          </button>
-          <button type="button" role="tab" class="dash-tab" data-dash-tab="stickers" aria-selected="false">
-            <span aria-hidden="true">😊</span> 表情包
-          </button>
-          <button type="button" role="tab" class="dash-tab" data-dash-tab="models" aria-selected="false">
-            <span aria-hidden="true">🤖</span> 模型配置
-          </button>
-        </div>
-
         <!-- ── Tab 1: 陪伴设置（常用直达 + 2×2 快捷开关 + 3 项精细折叠） ── -->
         <div class="dash-tab-scroll">
         <div id="dash-tab-settings" class="dash-tab-panel mt-3.5 space-y-3">
@@ -1380,6 +1283,7 @@
   <div id="silent-orb" role="button" tabindex="0" aria-label="退出沉默陪伴模式" title="沉默陪伴模式开启中 · 点击退出"></div>
   <script src="/vendor/lucide.min.js" defer></script>
   <script src="/app/pose-previews.js?v=43" defer></script>
+  <script src="/app/grid-world.js?v=1" defer></script>
   <script src="/app/dashboard.js?v=51" defer></script>
   <script src="/app/dashboard-model-drawer.js?v=35" defer></script>
   <script src="/app/stickers.js?v=35" defer></script>

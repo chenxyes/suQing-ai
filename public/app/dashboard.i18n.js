@@ -237,5 +237,23 @@
       "升级到「暧昧」": "Leveled up to Flirting",
       "升级到「恋人」": "Leveled up to Lover",
       "升级到「深爱」": "Leveled up to Deeply in love",
-      "清醒": "Awake"
+      "清醒": "Awake",
+      // v1.24 Grid World 控制台外壳新文案
+      "陪伴设置": "Companion",
+      "故事与情绪": "Story & mood",
+      "衣橱与工具": "Wardrobe & tools",
+      "表情包": "Stickers",
+      "模型配置": "Models",
+      "重生形象": "Regenerate look",
+      "删除当前角色": "Delete this character",
+      "今日形象": "Today's look",
+      "好感 / 100": "Affection / 100",
+      "心情": "Mood",
+      "状态": "Status",
+      "记忆": "Memory",
+      "自适应对话": "Adaptive chat",
+      "她想你": "Misses you",
+      "深色": "Dark",
+      "浅色": "Light",
+      "请打开微信，找到溪语与她聊天；或点「网页聊天」": "Open WeChat and find Xiyu to chat with her; or use \"Web chat\""
 };
