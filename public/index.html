@@ -13,7 +13,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5" />
   <meta name="color-scheme" content="light dark" />
-  <meta name="theme-color" content="#FFB6D9" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#FBFBFC" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#0F0F12" media="(prefers-color-scheme: dark)" />
   <title>溪语AI · 开源 AI 陪伴框架 (Xiyu AI · Open-source AI Companion Framework)</title>
   <meta name="description" content="溪语 AI 是一个开源的 AI 陪伴框架（MIT 协议）— 把大模型当作有完整人生背景的虚拟个体来调度，支持多家 chat / image provider 切换，自带浏览器 playground，可选微信网页扫码绑定。Xiyu AI: an open-source AI companion framework on GitHub (MIT)." />
@@ -76,37 +76,77 @@
 
   <link rel="stylesheet" href="/app/tailwind.css" />
   <link rel="stylesheet" href="/app/glass.css" />
+  <link rel="stylesheet" href="/app/fonts/fonts.css?v=2" />
+  <link rel="stylesheet" href="/app/grid.css?v=12" />
+  <script src="/app/grid-world.js?v=2" defer></script>
 
   <style>
+    /* Grid World · 落地页（依赖 body.gw 上的 --gw-* tokens，见 /app/grid.css） */
     html { scroll-behavior: smooth; -webkit-font-smoothing: antialiased; }
-    .petal { position:absolute; top:-40px; pointer-events:none; will-change:transform; animation: petal-fall linear infinite; opacity:0; }
-    @keyframes petal-fall {
-      0% { transform: translate3d(0,-40px,0) rotate(0deg); opacity:0; }
-      10% { opacity:.55; } 90% { opacity:.55; }
-      100% { transform: translate3d(60px,110vh,0) rotate(420deg); opacity:0; }
-    }
-    @keyframes float { 0%,100%{transform:translateY(0);} 50%{transform:translateY(-14px);} }
-    .logo-float { animation: float 5s ease-in-out infinite; }
-    .reveal { opacity:0; transform:translateY(28px); transition: opacity .8s cubic-bezier(.16,1,.3,1), transform .8s cubic-bezier(.16,1,.3,1); }
-    .reveal.in { opacity:1; transform:translateY(0); }
+    .reveal { opacity:0; transform:translateY(20px); transition: opacity .7s cubic-bezier(.16,1,.3,1), transform .7s cubic-bezier(.16,1,.3,1); }
+    .reveal.in { opacity:1; transform:none; }
     .reveal[data-delay="1"] { transition-delay:.08s; }
     .reveal[data-delay="2"] { transition-delay:.16s; }
     .reveal[data-delay="3"] { transition-delay:.24s; }
+    @media (prefers-reduced-motion: reduce) { .reveal { opacity:1; transform:none; transition:none; } }
     .chat-msg { opacity:0; transform:translateY(12px); }
     .chat.in .chat-msg:nth-child(2) { animation: msg-in .55s .15s forwards cubic-bezier(.16,1,.3,1); }
     .chat.in .chat-msg:nth-child(3) { animation: msg-in .55s .85s forwards cubic-bezier(.16,1,.3,1); }
     .chat.in .chat-msg:nth-child(4) { animation: msg-in .55s 1.55s forwards cubic-bezier(.16,1,.3,1); }
     @keyframes msg-in { to { opacity:1; transform:translateY(0); } }
-    .typing-dot { width:6px; height:6px; border-radius:50%; background:#FFB6D9; display:inline-block; animation: typing 1.2s infinite ease-in-out; }
+    .typing-dot { width:6px; height:6px; background: var(--gw-blue); display:inline-block; animation: typing 1.2s infinite ease-in-out; }
     .typing-dot:nth-child(2) { animation-delay:.15s; }
     .typing-dot:nth-child(3) { animation-delay:.3s; }
-    @keyframes typing { 0%,60%,100%{transform:translateY(0); opacity:.4;} 30%{transform:translateY(-4px); opacity:1;} }
-    .step-connector { background-image: radial-gradient(circle, #FFB6D9 1.2px, transparent 1.4px); background-size:10px 2px; background-repeat:repeat-x; }
-    .pricing-pro { background: linear-gradient(135deg, #FFB6D9 0%, #FF8FB8 100%); }
+    @keyframes typing { 0%,60%,100%{ opacity:.3; } 30%{ opacity:1; } }
+    .step-connector { background: var(--gw-rule) !important; height: 1px !important; }
+    .pricing-pro { background: var(--gw-blue); color: var(--gw-on-blue); }
     .mock-chat::-webkit-scrollbar { display:none; }
-    .nav-link { position:relative; }
-    .nav-link::after { content:''; position:absolute; left:0; right:0; bottom:-6px; height:2px; background:#FFB6D9; transform:scaleX(0); transform-origin:center; transition: transform .3s ease; }
+    .nav-link { position:relative; color: var(--gw-ink) !important; font-weight: 700; }
+    .nav-link::after { content:''; position:absolute; left:0; right:0; bottom:-6px; height:2px; background: var(--gw-blue); transform:scaleX(0); transition: transform .25s var(--gw-ease); }
     .nav-link:hover::after { transform: scaleX(1); }
+    /* 顶栏 */
+    html body.gw #nav { background: var(--gw-paper) !important; border-bottom: 1px solid var(--gw-blue) !important; box-shadow: none !important; backdrop-filter: none !important; }
+    #nav .gw-wordmark { display:inline-flex; align-items:center; gap:10px; color: var(--gw-ink); text-decoration:none; }
+    #nav .gw-wordmark b { font-family: var(--gw-font-display); font-weight:900; font-size:22px; line-height:1; }
+    #nav .gw-wordmark .gw-slash { color: var(--gw-blue); }
+    /* 首屏样张 */
+    .lp-hero { padding: 88px 12px 24px; }
+    .lp-plate { position: relative; overflow: hidden; max-width: 1280px; margin: 0 auto; border: 1px solid var(--gw-blue);
+      background-color: var(--gw-paper-2); background-image: radial-gradient(var(--gw-dot) 1px, transparent 1.2px); background-size: 12px 12px; background-position: 6px 6px;
+      display: grid; grid-template-columns: minmax(0,1fr); }
+    .lp-plate > *:not(.gw-band-slash) { position: relative; z-index: 1; }
+    .lp-copy { padding: 28px 22px; }
+    .lp-copy h1 { font-family: var(--gw-font-display); font-weight: 900; font-size: clamp(64px, 11vw, 152px); line-height: .95; letter-spacing: -.02em; margin: 18px 0 0; color: var(--gw-ink); word-break: keep-all; }
+    .lp-copy .lp-tagline { margin-top: 22px; font-size: clamp(18px, 2vw, 24px); line-height: 1.5; color: var(--gw-ink-2); max-width: 26em; }
+    .lp-ctas { margin-top: 32px; display: flex; flex-wrap: wrap; gap: 12px; }
+    .lp-ctas .gw-btn { min-height: 54px; font-size: 17px; padding: 0 18px 0 22px; min-width: 200px; }
+    .lp-subline { margin-top: 18px; font-size: 14px; color: var(--gw-mute); }
+    .lp-art { border-top: 1px solid var(--gw-blue); display: grid; grid-template-rows: 1fr auto; }
+    .lp-art img { width: 100%; height: 100%; object-fit: cover; display: block; aspect-ratio: 3 / 2; }
+    .lp-stats { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); border-top: 1px solid var(--gw-blue); background: var(--gw-paper-2); }
+    .lp-stats > div { padding: 14px 16px; border-left: 1px solid var(--gw-blue); }
+    .lp-stats > div:first-child { border-left: 0; }
+    .lp-stats b { display: block; font-family: var(--gw-font-num); font-weight: 600; font-size: clamp(28px, 3vw, 40px); line-height: 1; color: var(--gw-ink); }
+    .lp-stats span { display: block; margin-top: 6px; font-size: 13px; color: var(--gw-mute); font-weight: 600; }
+    @media (min-width: 1024px) {
+      .lp-hero { padding: 96px 16px 32px; }
+      .lp-plate { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); min-height: calc(100vh - 128px); }
+      .lp-copy { padding: 48px 48px 40px; display: flex; flex-direction: column; justify-content: center; }
+      .lp-art { border-top: 0; border-left: 1px solid var(--gw-blue); }
+      .lp-art img { aspect-ratio: auto; }
+    }
+    /* 其余章节：网格样张标题、细线分隔 */
+    html body.gw > section:not(.lp-hero) { border-top: 1px solid var(--gw-rule-soft); background: transparent !important; }
+    body.gw > section h2 { font-family: var(--gw-font-display); font-weight: 900 !important; letter-spacing: -.015em !important; word-break: keep-all; }
+    body.gw > section h3 { font-family: var(--gw-font-display); font-weight: 900; }
+    body.gw > section img { border: 1px solid var(--gw-rule); }
+    body.gw details { border-color: var(--gw-rule) !important; background: var(--gw-paper-2) !important; }
+    body.gw .animate-bounce { animation: none; }
+    .lp-tick { width: 10px; height: 10px; flex: none; background: var(--gw-blue); }
+    body.gw .hero-blob, body.gw .floating-card { display: none !important; }
+    /* 关系阶段条：前段蓝、后段墨（取代 rose 渐变）；阶段名统一墨色 */
+    html body.gw #relationship [class*="from-rose"], html body.gw #relationship [class*="from-pink"], html body.gw #relationship [class*="to-rose"] { background: var(--gw-ink) !important; }
+    html body.gw #relationship [class*="text-rose-"], html body.gw #relationship [class*="text-pink-"] { color: var(--gw-ink) !important; }
   </style>
   <link rel="manifest" href="/manifest.webmanifest" />
   <script src="/app/theme.js" defer></script>
@@ -244,7 +284,7 @@
       "联系": "Contact",
       "稍后": "Later",
       "© 2026 溪语AI · MIT Open Source · 在微信里，等你": "© 2026 Xiyu AI · MIT Open Source · waiting for you on WeChat",
-      "⚠️ 溪语 AI 是人工智能陪伴产品，「她」及全部对话、图片、语音均由 AI 生成、并非真人，仅供娱乐陪伴，不能替代专业心理、医疗或情感咨询。": "⚠️ Xiyu AI is an AI companion product. \"She\" and every conversation, image and voice clip are AI-generated and not a real person — for entertainment and companionship only, and not a substitute for professional psychological, medical or emotional counseling.",
+      "溪语 AI 是人工智能陪伴产品，「她」及全部对话、图片、语音均由 AI 生成、并非真人，仅供娱乐陪伴，不能替代专业心理、医疗或情感咨询。": "Xiyu AI is an AI companion product. \"She\" and every conversation, image and voice clip are AI-generated and not a real person — for entertainment and companionship only, and not a substitute for professional psychological, medical or emotional counseling.",
       "她有完整的过去。": "She has a whole past.",
       "她不是只会回复你的程序。创建时 AI 会为她生成一份完整人生：童年、家庭、朋友、价值观、害怕的事、藏着的小秘密——共 12 个维度、46+ 条具体记忆，永久成为她的一部分。": "She's not just a program that replies. At creation, the AI generates her a whole life: childhood, family, friends, values, fears, hidden little secrets — 12 dimensions, 46+ concrete memories, permanently part of who she is.",
       "她有自己的今天。": "She has her own today.",
@@ -275,15 +315,12 @@
   <script src="/app/i18n.js" defer></script>
 </head>
 
-<body class="bg-white text-ink font-sans antialiased selection:bg-sakura/30 selection:text-ink">
+<body class="gw text-ink font-sans antialiased">
   <a href="#hero" class="skip-link">跳到主要内容</a>
 
   <nav id="nav" aria-label="主导航" class="fixed top-0 inset-x-0 z-50 transition-all duration-300 bg-white/70 backdrop-blur-xl backdrop-saturate-150">
     <div class="max-w-content mx-auto px-6 lg:px-8 h-16 flex items-center justify-between">
-      <a href="#hero" class="flex items-center gap-2.5">
-        <img src="/logo-256.webp?v=2" alt="溪语AI" width="32" height="32" class="w-8 h-8 rounded-lg" />
-        <span class="text-[15px] font-semibold tracking-tight">溪语AI</span>
-      </a>
+      <a href="#hero" class="gw-wordmark" aria-label="溪语AI"><b>溪语AI</b><span class="gw-slash" aria-hidden="true"></span></a>
       <div class="hidden md:flex items-center gap-10 text-[14px] text-mute font-medium">
         <a href="#features" class="nav-link hover:text-ink transition-colors" data-i18n="nav.features">功能</a>
         <a href="#pricing"  class="nav-link hover:text-ink transition-colors" data-i18n="nav.pricing">价格</a>
@@ -313,67 +350,28 @@
     </div>
   </nav>
 
-  <!-- HERO -->
-  <section id="hero" class="relative min-h-screen flex items-center justify-center overflow-hidden bg-white">
-    <div class="absolute inset-0 pointer-events-none overflow-hidden" aria-hidden="true">
-      <svg width="0" height="0" style="position:absolute">
-        <defs>
-          <symbol id="petal" viewBox="0 0 100 100">
-            <path d="M50 8 C30 28, 28 58, 50 92 C72 58, 70 28, 50 8 Z" fill="#FFB6D9"/>
-          </symbol>
-        </defs>
-      </svg>
-      <svg class="petal" style="left:6%;  width:22px; animation-duration:14s; animation-delay:0s"><use href="#petal"/></svg>
-      <svg class="petal" style="left:24%; width:18px; animation-duration:17s; animation-delay:5s"><use href="#petal"/></svg>
-      <svg class="petal" style="left:48%; width:26px; animation-duration:13s; animation-delay:9s"><use href="#petal"/></svg>
-      <svg class="petal" style="left:71%; width:20px; animation-duration:16s; animation-delay:3s"><use href="#petal"/></svg>
-      <svg class="petal" style="left:88%; width:24px; animation-duration:15s; animation-delay:11s"><use href="#petal"/></svg>
-    </div>
-    <div class="absolute inset-0 pointer-events-none" style="background: radial-gradient(circle at 50% 30%, rgba(255,232,242,.7) 0%, rgba(255,255,255,0) 60%);"></div>
-
-    <div class="relative z-10 w-full px-6 max-w-6xl mx-auto pt-24 pb-12">
-      <div class="grid lg:grid-cols-2 gap-10 lg:gap-16 items-center">
-        <!-- 封面插画 -->
-        <div class="logo-float order-1">
-          <img src="/hero.webp?v=1" alt="溪语 AI" width="1248" height="832" class="w-full max-w-xl mx-auto rounded-[40px] shadow-sakura-lg ring-1 ring-sakura-soft/50" />
+  <!-- HERO：网格构成样张 -->
+  <section id="hero" class="lp-hero">
+    <div class="lp-plate">
+      <svg class="gw-band-slash" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><line x1="0" y1="100" x2="100" y2="0" vector-effect="non-scaling-stroke"/></svg>
+      <div class="lp-copy">
+        <p class="gw-label" data-i18n="hero.badge">内测期免费 · 0 元即用</p>
+        <h1 data-i18n="hero.h1">遇见溪语</h1>
+        <p class="lp-tagline" data-i18n-html="hero.tagline">不是简单的对话工具，是一个有完整过去<br class="hidden sm:block" />会陪你度过日子的她。</p>
+        <div class="lp-ctas">
+          <a href="/app/auth.html?tab=register" class="gw-btn is-primary"><span data-i18n="hero.cta.start">立即开始</span><span class="gw-slash" aria-hidden="true"></span></a>
+          <a href="#features" class="gw-btn"><span data-i18n="hero.cta.more">了解更多</span><span class="gw-slash" aria-hidden="true"></span></a>
         </div>
-        <!-- 文案 -->
-        <div class="order-2 text-center lg:text-left">
-      <div class="inline-flex items-center gap-2 px-4 py-1.5 mb-6 text-[12px] font-semibold rounded-full bg-sakura-soft text-sakura-deep">
-        <span class="w-1.5 h-1.5 rounded-full bg-sakura-deep animate-pulse"></span>
-        <span data-i18n="hero.badge">内测期免费 · 0 元即用</span>
+        <p class="lp-subline" data-i18n="hero.subline">无需下载 · 在微信里与她相遇</p>
       </div>
-      <h1 class="text-[48px] sm:text-[64px] lg:text-[80px] font-bold tracking-tightest leading-[0.98]" data-i18n="hero.h1">遇见溪语</h1>
-      <p class="mt-6 text-[18px] sm:text-[20px] lg:text-[24px] text-mute font-medium tracking-tight max-w-xl mx-auto lg:mx-0" data-i18n-html="hero.tagline">不是简单的对话工具，是一个有完整过去<br class="hidden sm:block" />会陪你度过日子的她。</p>
-      <div class="mt-10 flex flex-col sm:flex-row gap-3 justify-center lg:justify-start items-center">
-        <a href="/app/auth.html?tab=register" class="group inline-flex items-center gap-2 px-8 py-3.5 text-[15px] font-semibold text-white rounded-full bg-gradient-to-r from-sakura to-sakura-deep shadow-sakura hover:shadow-sakura-lg hover:scale-[1.03] transition-all">
-          <span data-i18n="hero.cta.start">立即开始</span>
-          <i data-lucide="arrow-right" class="w-4 h-4"></i>
-        </a>
-        <button onclick="document.getElementById('features').scrollIntoView({behavior:'smooth'})" class="px-8 py-3.5 text-[15px] font-semibold text-ink rounded-full border border-line hover:border-sakura hover:text-sakura-deep transition-all" data-i18n="hero.cta.more">了解更多</button>
-      </div>
-      <p class="mt-8 text-[13px] text-mute font-medium" data-i18n="hero.subline">无需下载 · 在微信里与她相遇</p>
-
-      <!-- 数据指标 -->
-      <div class="mt-12 grid grid-cols-3 gap-2 max-w-md mx-auto lg:mx-0">
-        <div class="text-center">
-          <div class="text-[24px] sm:text-[32px] font-bold tracking-tight text-sakura-deep">46+</div>
-          <div class="text-[11px] sm:text-[13px] text-mute font-medium" data-i18n="hero.stat.memories">人生记忆条数</div>
-        </div>
-        <div class="text-center">
-          <div class="text-[24px] sm:text-[32px] font-bold tracking-tight text-sakura-deep">12 类</div>
-          <div class="text-[11px] sm:text-[13px] text-mute font-medium" data-i18n="hero.stat.dims">过往维度档案</div>
-        </div>
-        <div class="text-center">
-          <div class="text-[24px] sm:text-[32px] font-bold tracking-tight text-sakura-deep">8-12</div>
-          <div class="text-[11px] sm:text-[13px] text-mute font-medium" data-i18n="hero.stat.schedule">每天的日程安排</div>
+      <div class="lp-art">
+        <img src="/hero.webp?v=1" alt="溪语 AI" width="1248" height="832" />
+        <div class="lp-stats">
+          <div><b>46+</b><span data-i18n="hero.stat.memories">人生记忆条数</span></div>
+          <div><b>12 类</b><span data-i18n="hero.stat.dims">过往维度档案</span></div>
+          <div><b>8-12</b><span data-i18n="hero.stat.schedule">每天的日程安排</span></div>
         </div>
       </div>
-        </div>
-      </div>
-    </div>
-    <div class="absolute bottom-8 left-1/2 -translate-x-1/2 text-mute/60 animate-bounce">
-      <i data-lucide="chevron-down" class="w-5 h-5"></i>
     </div>
   </section>
 
@@ -470,9 +468,9 @@
           <p class="text-[18px] font-bold mb-2">在图书馆自习，复习下周考试</p>
           <p class="text-[13px] text-sakura-deep font-medium mb-4">活力满满，烘焙社时光让心情格外愉悦。</p>
           <div class="border-t border-sakura-soft/60 pt-4 space-y-2 text-[13px]">
-            <div class="flex items-center gap-3"><span class="text-sakura-deep">✓</span><span class="text-mute font-medium w-12">07:00</span><span>起床洗漱，简单护肤</span></div>
-            <div class="flex items-center gap-3"><span class="text-sakura-deep">✓</span><span class="text-mute font-medium w-12">08:00</span><span>去教室上《现代文学》课</span></div>
-            <div class="flex items-center gap-3"><span class="text-sakura-deep">✓</span><span class="text-mute font-medium w-12">12:00</span><span>食堂午餐，刷甜品食谱</span></div>
+            <div class="flex items-center gap-3"><span class="lp-tick" aria-hidden="true"></span><span class="text-mute font-medium w-12">07:00</span><span>起床洗漱，简单护肤</span></div>
+            <div class="flex items-center gap-3"><span class="lp-tick" aria-hidden="true"></span><span class="text-mute font-medium w-12">08:00</span><span>去教室上《现代文学》课</span></div>
+            <div class="flex items-center gap-3"><span class="lp-tick" aria-hidden="true"></span><span class="text-mute font-medium w-12">12:00</span><span>食堂午餐，刷甜品食谱</span></div>
             <div class="flex items-center gap-3"><span class="text-sakura-deep font-bold">●</span><span class="text-mute font-medium w-12 font-bold text-ink">14:00</span><span class="font-bold">图书馆自习，复习考试</span></div>
             <div class="flex items-center gap-3 opacity-60"><span class="text-mute">·</span><span class="text-mute font-medium w-12">16:30</span><span>学校烘焙社做曲奇</span></div>
             <div class="flex items-center gap-3 opacity-60"><span class="text-mute">·</span><span class="text-mute font-medium w-12">20:00</span><span>追剧 + 写日记</span></div>
@@ -774,16 +772,16 @@
       </p>
       <div class="mt-6 flex flex-wrap items-center justify-center gap-3 text-[13px] font-semibold">
         <a href="https://github.com/dimang01/xiyu-ai" rel="noopener" target="_blank" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-ink text-white hover:bg-black transition-all">
-          <span>★ GitHub: dimang01/xiyu-ai</span>
+          <span>GitHub: dimang01/xiyu-ai</span>
         </a>
         <a href="https://github.com/dimang01/xiyu-ai/blob/main/README.md" rel="noopener" target="_blank" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full border border-line hover:border-sakura hover:text-sakura-deep transition-all">
-          📖 README
+          README
         </a>
         <a href="https://github.com/dimang01/xiyu-ai/issues" rel="noopener" target="_blank" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full border border-line hover:border-sakura hover:text-sakura-deep transition-all">
-          🐛 Issues
+          Issues
         </a>
         <a href="/llms.txt" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full border border-line hover:border-sakura hover:text-sakura-deep transition-all">
-          🤖 llms.txt
+          llms.txt
         </a>
       </div>
       <!-- 给爬虫准备的纯文本摘要，无 className 包裹，sed/grep 也能看到 -->
@@ -808,7 +806,7 @@
       <p class="text-[12px] text-mute font-medium">© 2026 溪语AI · MIT Open Source · 在微信里，等你</p>
     </div>
     <div class="border-t border-line/60 px-6 py-3 text-center">
-      <p class="text-[11px] text-mute font-medium leading-relaxed">⚠️ 溪语 AI 是人工智能陪伴产品，「她」及全部对话、图片、语音均由 AI 生成、并非真人，仅供娱乐陪伴，不能替代专业心理、医疗或情感咨询。</p>
+      <p class="text-[11px] text-mute font-medium leading-relaxed">溪语 AI 是人工智能陪伴产品，「她」及全部对话、图片、语音均由 AI 生成、并非真人，仅供娱乐陪伴，不能替代专业心理、医疗或情感咨询。</p>
     </div>
   </footer>
 
@@ -883,12 +881,12 @@
         if (!d?.setup_required) return;
         if (sessionStorage.getItem('xiyu_setup_dismissed') === '1') return;
         const bar = document.createElement('div');
-        bar.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:9999;padding:14px 16px;background:#1D1D1F;color:#fff;display:flex;align-items:center;gap:12px;justify-content:space-between;font-family:system-ui,-apple-system,"PingFang SC",sans-serif;font-size:13px;box-shadow:0 -4px 16px rgba(0,0,0,0.2);';
+        bar.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:9999;padding:14px 16px;background:#121212;color:#fff;border-top:1px solid #0555FC;display:flex;align-items:center;gap:12px;justify-content:space-between;font-family:system-ui,-apple-system,"PingFang SC",sans-serif;font-size:13px;';
         bar.innerHTML =
-          '<span>⚙️ 服务已启动，但还没配置 chat provider（缺 <code style="background:#333;padding:2px 6px;border-radius:4px;">' + (d.setup?.missing_env || 'API_KEY') + '</code>）。聊天功能要先配好 key 才能用。</span>' +
+          '<span>服务已启动，但还没配置 chat provider（缺 <code style="background:#222;padding:2px 6px;border:1px solid #444;">' + (d.setup?.missing_env || 'API_KEY') + '</code>）。聊天功能要先配好 key 才能用。</span>' +
           '<span style="display:flex;gap:8px;flex-shrink:0;">' +
-          '<a href="/app/setup.html" style="background:#FFB6D9;color:#1D1D1F;padding:6px 14px;border-radius:9999px;font-weight:600;text-decoration:none;">去配置 →</a>' +
-          '<button id="xiyu-setup-dismiss" style="background:transparent;border:1px solid #555;color:#ccc;padding:6px 12px;border-radius:9999px;font-weight:500;cursor:pointer;">稍后</button>' +
+          '<a href="/app/setup.html" style="background:#0555FC;color:#fff;padding:6px 14px;font-weight:700;text-decoration:none;">去配置 →</a>' +
+          '<button id="xiyu-setup-dismiss" style="background:transparent;border:1px solid #555;color:#ccc;padding:6px 12px;font-weight:600;cursor:pointer;">稍后</button>' +
           '</span>';
         document.body.appendChild(bar);
         document.getElementById('xiyu-setup-dismiss')?.addEventListener('click', () => {

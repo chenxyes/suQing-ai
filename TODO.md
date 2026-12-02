@@ -101,7 +101,7 @@
   - [x] 默认头像 `public/default-avatar.webp` 换为方形无黑框版本（从原素材圆框内接正方形裁出并放大至 512²），移除 `grid.css` / `playground.html` 中的 `scale(1.42)` 裁切补丁
   - [x] 补齐控制台静态文案英文词条：脚本扫描 `dashboard.html` 文本节点与 placeholder / title / aria-label，171 条缺失词条全部补齐（字典 252 → 423 条）；运行时由 `dashboard.js` 拼接的动态文案仍依赖 `i18n.js` 的浏览器本地机器翻译兜底
 - [ ] **4-E · 落地页与静态页**
-  - [ ] `index.html` 按 Persuade 模式重做首屏与功能叙事（需走 impeccable new-work 的落地页方向确认）
+  - [x] `index.html` 首屏与功能叙事迁移至 Grid World（Persuade：全宽网格样张首屏 = 超大「遇见溪语」+ 实心蓝 CTA + 线框插画面板 + 3 格数据，蓝色斜线贯穿；其余 10 个章节统一显示字体标题、线框卡片与细线分隔，关系阶段条改为蓝 / 墨；保留全部 `data-i18n` 键）。注：Grid World 已是确立的视觉世界，按 impeccable「既定世界内新页面」流程直接落地，未另开方向轮；章节插画为既有粉色栅格素材，暂保留为内容图
   - [ ] `privacy*.html`、`terms*.html`、`upgrade.html` 接入 Read 模式排版
 - [ ] **4-F · 收尾与清理**
   - [ ] 全部页面迁移后删除 `glass.css`，`tailwind.config.cjs` 的 `sakura` 色板替换为 Grid World tokens 并重新 `npm run build:css`
