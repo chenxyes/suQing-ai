@@ -838,3 +838,16 @@ body.gw .wardrobe-del-btn:hover { color: var(--gw-danger); border-color: var(--g
 html body.gw [class*="from-violet"], html body.gw [class*="from-purple"], html body.gw [class*="from-fuchsia"], html body.gw [class*="from-indigo"] {
   background: var(--gw-blue) !important; color: var(--gw-on-blue) !important; border: 1px solid var(--gw-blue) !important; box-shadow: none !important;
 }
+
+/* ── 14. Read 模式：协议 / 政策等长文页（.gw-read） ───────────────────── */
+.gw-read { max-width: 46rem; margin: 0 auto; padding: 24px 16px 80px; }
+.gw-read h1 { font-family: var(--gw-font-display); font-weight: 900 !important; font-size: clamp(40px, 6vw, 64px) !important; line-height: 1.05; letter-spacing: -.015em; margin-top: 8px !important; color: var(--gw-ink); }
+.gw-read h1 + p { color: var(--gw-mute) !important; font-size: 14px !important; padding-bottom: 20px; border-bottom: 1px solid var(--gw-rule); }
+.gw-read article { max-width: 68ch; }
+.gw-read article > section { padding-top: 20px; border-top: 1px solid var(--gw-rule-soft); }
+.gw-read article > section:first-child { border-top: 0; padding-top: 0; }
+.gw-read h2 { font-family: var(--gw-font-display); font-weight: 900 !important; font-size: 22px !important; color: var(--gw-ink); }
+.gw-read p, .gw-read li { font-size: 16px; line-height: 1.85; color: var(--gw-ink-2); }
+.gw-read a { color: var(--gw-blue) !important; text-decoration: underline; text-underline-offset: 3px; }
+html body.gw [class*="text-[#FF8FB8]"] { color: var(--gw-blue) !important; }
+html body.gw [class*="text-[#86868B]"] { color: var(--gw-mute) !important; }

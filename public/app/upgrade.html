@@ -15,17 +15,21 @@
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   <link rel="stylesheet" href="/app/tailwind.css" />
   <link rel="stylesheet" href="/app/glass.css" />
-  <style> html { -webkit-font-smoothing: antialiased; } </style>
+  <style> html { -webkit-font-smoothing: antialiased; } .gw-page-h1 { font-family: var(--gw-font-display); font-weight: 900; font-size: clamp(44px, 7vw, 72px); line-height: 1.05; color: var(--gw-ink); } </style>
   <script src="/app/theme.js" defer></script>
+  <link rel="stylesheet" href="/app/fonts/fonts.css?v=2" />
+  <link rel="stylesheet" href="/app/grid.css?v=13" />
+  <script src="/app/grid-world.js?v=2" defer></script>
 </head>
-<body class="min-h-screen bg-cloud font-sans text-ink antialiased">
-  <header class="border-b border-line bg-white/80 backdrop-blur-xl sticky top-0 z-20">
-    <div class="max-w-3xl mx-auto px-6 h-16 flex items-center justify-between">
-      <a href="/app/dashboard.html" class="flex items-center gap-2.5">
-        <img src="/logo-256.webp?v=2" alt="溪语AI" class="w-8 h-8 rounded-lg" />
-        <span class="text-[15px] font-semibold tracking-tight">溪语AI</span>
-      </a>
-      <a href="/app/dashboard.html" class="text-[13px] font-medium text-mute hover:text-ink transition-colors">返回控制台</a>
+<body class="gw min-h-screen font-sans text-ink antialiased">
+  <header class="gw-topbar">
+    <div class="gw-topbar-inner max-w-3xl mx-auto px-4">
+      <a href="/" class="gw-wordmark"><b>溪语AI</b><span class="gw-slash" aria-hidden="true"></span></a>
+      <div class="gw-topbar-actions">
+        <a href="/app/dashboard.html">返回控制台</a>
+        <a href="/">首页</a>
+        <button type="button" id="btn-gw-theme" title="切换浅色 / 深色">深色</button>
+      </div>
     </div>
   </header>
 
@@ -33,7 +37,7 @@
     <div class="inline-flex w-16 h-16 rounded-3xl bg-gradient-to-br from-sakura to-sakura-deep items-center justify-center shadow-sakura-lg mb-7">
       <i data-lucide="gift" class="w-8 h-8 text-white"></i>
     </div>
-    <h1 class="text-[36px] sm:text-[44px] font-bold tracking-tightest leading-tight">开源 · 完全免费</h1>
+    <h1 class="gw-page-h1">开源 · 完全免费</h1>
     <p class="mt-4 text-[15px] sm:text-[17px] text-mute font-medium leading-relaxed">
       溪语 AI 是 MIT 协议的开源项目，<br class="hidden sm:block" />
       <strong class="text-ink">没有 Pro / 付费版</strong>，所有功能对所有人开放。

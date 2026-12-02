@@ -102,7 +102,7 @@
   - [x] 补齐控制台静态文案英文词条：脚本扫描 `dashboard.html` 文本节点与 placeholder / title / aria-label，171 条缺失词条全部补齐（字典 252 → 423 条）；运行时由 `dashboard.js` 拼接的动态文案仍依赖 `i18n.js` 的浏览器本地机器翻译兜底
 - [ ] **4-E · 落地页与静态页**
   - [x] `index.html` 首屏与功能叙事迁移至 Grid World（Persuade：全宽网格样张首屏 = 超大「遇见溪语」+ 实心蓝 CTA + 线框插画面板 + 3 格数据，蓝色斜线贯穿；其余 10 个章节统一显示字体标题、线框卡片与细线分隔，关系阶段条改为蓝 / 墨；保留全部 `data-i18n` 键）。注：Grid World 已是确立的视觉世界，按 impeccable「既定世界内新页面」流程直接落地，未另开方向轮；章节插画为既有粉色栅格素材，暂保留为内容图
-  - [ ] `privacy*.html`、`terms*.html`、`upgrade.html` 接入 Read 模式排版
+  - [x] `privacy*.html`、`terms*.html`、`upgrade.html` 迁移至 Grid World（共享线框顶栏含中英互链与主题开关；`grid.css` 新增 Read 模式 `.gw-read`：68ch 行宽、显示字体标题、章节细线分隔、1.85 行高）
 - [ ] **4-F · 收尾与清理**
   - [ ] 全部页面迁移后删除 `glass.css`，`tailwind.config.cjs` 的 `sakura` 色板替换为 Grid World tokens 并重新 `npm run build:css`
   - [ ] 清除 `grid.css` §5 换皮层中的 `!important` 覆盖；`theme.js` / `i18n.js` 浮动按钮统一为页面内控件
