@@ -1229,6 +1229,10 @@ function initSchema() {
       tryon_image_path TEXT DEFAULT NULL,
       source_public_url TEXT DEFAULT NULL,
       tryon_public_url TEXT DEFAULT NULL,
+      turntable_video_path TEXT DEFAULT NULL,
+      turntable_public_url TEXT DEFAULT NULL,
+      model_3d_path TEXT DEFAULT NULL,
+      model_3d_public_url TEXT DEFAULT NULL,
       preset_id TEXT DEFAULT NULL,
       gifted_by TEXT DEFAULT 'user',
       gifted_note TEXT DEFAULT '',
@@ -1447,6 +1451,10 @@ function migrateWardrobePresetId() {
   addColIfMissing('companion_wardrobe', 'preset_id', 'TEXT DEFAULT NULL');
   addColIfMissing('companion_wardrobe', 'source_public_url', 'TEXT DEFAULT NULL');
   addColIfMissing('companion_wardrobe', 'tryon_public_url', 'TEXT DEFAULT NULL');
+  addColIfMissing('companion_wardrobe', 'turntable_video_path', 'TEXT DEFAULT NULL');
+  addColIfMissing('companion_wardrobe', 'turntable_public_url', 'TEXT DEFAULT NULL');
+  addColIfMissing('companion_wardrobe', 'model_3d_path', 'TEXT DEFAULT NULL');
+  addColIfMissing('companion_wardrobe', 'model_3d_public_url', 'TEXT DEFAULT NULL');
   db.exec('CREATE INDEX IF NOT EXISTS idx_wardrobe_comp_preset ON companion_wardrobe(companion_id, preset_id)');
   // 幂等回填：对迁移前已入柜的自定义灵感预设单品，按 slot + name + visual_prompt 精确回填唯一 preset_id 与 R2 CDN 直链
   try {
@@ -4568,7 +4576,14 @@ function parseWardrobeRow(row) {
     const parsed = JSON.parse(row.style_tags || '[]');
     if (Array.isArray(parsed)) styleTags = parsed.map(String).filter(Boolean).slice(0, 8);
   } catch { /* ignore malformed json */ }
-  return { ...row, style_tags: styleTags };
+  return {
+    ...row,
+    style_tags: styleTags,
+    turntable_video_path: row.turntable_video_path || null,
+    turntable_public_url: row.turntable_public_url || null,
+    model_3d_path: row.model_3d_path || null,
+    model_3d_public_url: row.model_3d_public_url || null,
+  };
 }
 
 export function createWardrobeItem({
@@ -4584,6 +4599,10 @@ export function createWardrobeItem({
   tryonImagePath = null,
   sourcePublicUrl = null,
   tryonPublicUrl = null,
+  turntableVideoPath = null,
+  turntablePublicUrl = null,
+  model3dPath = null,
+  model3dPublicUrl = null,
   presetId = null,
   giftedBy = 'user',
   giftedNote = '',
@@ -4630,9 +4649,10 @@ export function createWardrobeItem({
     const info = db.prepare(`
       INSERT INTO companion_wardrobe
         (companion_id, slot, category, name, color, material, style_tags, visual_prompt,
-         source_image_path, tryon_image_path, source_public_url, tryon_public_url, preset_id,
+         source_image_path, tryon_image_path, source_public_url, tryon_public_url,
+         turntable_video_path, turntable_public_url, model_3d_path, model_3d_public_url, preset_id,
          gifted_by, gifted_note, status, eta_at, wear_count, last_worn_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       companionId,
       safeSlot,
@@ -4646,6 +4666,10 @@ export function createWardrobeItem({
       tryonImagePath ? String(tryonImagePath).slice(0, 300) : null,
       sourcePublicUrl ? String(sourcePublicUrl).trim().slice(0, 500) : null,
       tryonPublicUrl ? String(tryonPublicUrl).trim().slice(0, 500) : null,
+      turntableVideoPath ? String(turntableVideoPath).slice(0, 300) : null,
+      turntablePublicUrl ? String(turntablePublicUrl).trim().slice(0, 500) : null,
+      model3dPath ? String(model3dPath).slice(0, 300) : null,
+      model3dPublicUrl ? String(model3dPublicUrl).trim().slice(0, 500) : null,
       safePresetId,
       giftedBy === 'self' ? 'self' : 'user',
       safeNote,
@@ -4808,6 +4832,10 @@ export function updateWardrobeItem(companionId, itemId, fields = {}) {
   if (fields.tryonImagePath !== undefined) { sets.push('tryon_image_path = ?'); params.push(fields.tryonImagePath ? String(fields.tryonImagePath).slice(0, 300) : null); }
   if (fields.sourcePublicUrl !== undefined) { sets.push('source_public_url = ?'); params.push(fields.sourcePublicUrl ? String(fields.sourcePublicUrl).trim().slice(0, 500) : null); }
   if (fields.tryonPublicUrl !== undefined) { sets.push('tryon_public_url = ?'); params.push(fields.tryonPublicUrl ? String(fields.tryonPublicUrl).trim().slice(0, 500) : null); }
+  if (fields.turntableVideoPath !== undefined) { sets.push('turntable_video_path = ?'); params.push(fields.turntableVideoPath ? String(fields.turntableVideoPath).slice(0, 300) : null); }
+  if (fields.turntablePublicUrl !== undefined) { sets.push('turntable_public_url = ?'); params.push(fields.turntablePublicUrl ? String(fields.turntablePublicUrl).trim().slice(0, 500) : null); }
+  if (fields.model3dPath !== undefined) { sets.push('model_3d_path = ?'); params.push(fields.model3dPath ? String(fields.model3dPath).slice(0, 300) : null); }
+  if (fields.model3dPublicUrl !== undefined) { sets.push('model_3d_public_url = ?'); params.push(fields.model3dPublicUrl ? String(fields.model3dPublicUrl).trim().slice(0, 500) : null); }
   if (fields.giftedNote !== undefined) { sets.push('gifted_note = ?'); params.push(replaceUserWording(String(fields.giftedNote).trim().slice(0, 240))); }
   if (fields.presetId !== undefined) { sets.push('preset_id = ?'); params.push(fields.presetId ? String(fields.presetId).trim().slice(0, 120) : null); }
   if (fields.status !== undefined && fields.status !== 'wearing' && WARDROBE_STATUSES.includes(fields.status)) {
