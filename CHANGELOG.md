@@ -4,9 +4,14 @@
 
 ---
 
-## [Unreleased] - 2026-11-29
+## [Unreleased] - 2026-12-03
 
 ### Added
+- **数字衣橱 3D 旋转展示 · 终极双模引擎（Veo 360° 环拍 + Flow 直传 + 自托管 `.glb` 3D 查看器 + Colab Pro 批量生成脚本）（`src/wardrobe_3d.mjs`、`src/db.mjs`、`src/storage.mjs`、`src/api.mjs`、`public/app/dashboard.*`、`public/vendor/model-viewer.min.js`、`scripts/colab_wardrobe_3d.ipynb`、`scripts/wardrobe_3d_check.mjs`）**：
+  - **Route 1（人物 360° 拖拽环拍主舞台与灯箱）**：新增 Google Gemini Veo Image-to-Video（`predictLongRunning` 异步轮询与成品下载）及免费 Google Flow MP4/WebM 二进制直传接口，本地落盘并自动镜像 Cloudflare R2 CDN；控制台左侧角色大舞台与衣橱灯箱均支持静音循环展示与鼠标/触屏左右拖拽 360° 实时控帧旋转，轻点才跳转衣橱。
+  - **Route 2（单品真 `.glb` 3D 模型交互查看器与 Colab Pro GPU 批处理）**：自托管 `@google/model-viewer` 懒加载引擎（严守 `CSP_ENABLED=true` 零外链脚本），支持 360° 自由轨道拖拽、滚轮/双指缩放与自动旋转；同步提供 Google Colab Pro GPU（Hunyuan3D-2，适配 T4/L4/A100 会员计算单元）一键下载 Notebook（`GET /api/wardrobe/colab-notebook`），可批量把透明平铺图转为 `.glb` 并直接推回 R2 CDN 与衣橱数据库。
+
+### Added (Earlier in Unreleased)
 - **个人抖音工作台「人物一律 Q 版小人」约束 + Q 版三视图参考管理 + Sidecar 私密推送状态同步（`src/plugins/publishers/douyin_studio.mjs`、`src/api.mjs`、`public/app/studio.*`、`scripts/phase4_assets_check.mjs`）**：
   - 在抖音草稿构思与生图渲染全链路强制注入人物 Q 版化规则：凡画面包含苏晴、苏晴与对方同框或任意其他人物形象，均统一绘制为 2.5 头身 Q 版小人插画并跳过人像美颜滤镜。
   - 新增苏晴与本人 Q 版小人三视图上传、预览与清除接口（`/api/companions/:id/social/chibi-refs/:role`，本地 + R2 CDN 双写）及工作台可视化配置面板；生图时自动按单人/双人画面智能挂载对应三视图参考图并禁止输出三视图拼图。
