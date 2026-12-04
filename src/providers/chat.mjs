@@ -196,6 +196,53 @@ function getDynamicModel(entry) {
   return entry?.modelEnv ? readSetting(entry.modelEnv) : entry?.defaultModel || '';
 }
 
+// ─── 按 (provider, model) 自适应学习的最小 token 预算 ──────────────────────
+const _adaptiveTokenFloors = new Map(); // key: `${provider}::${model}` -> { minMaxTokens, reason, updatedAt }
+
+function adaptiveModelKey(provider, model) {
+  return `${String(provider || '').toLowerCase()}::${String(model || '').trim()}`;
+}
+
+export function getAdaptiveMinMaxTokens(provider, model) {
+  return _adaptiveTokenFloors.get(adaptiveModelKey(provider, model))?.minMaxTokens || 0;
+}
+
+export function resetAdaptiveTokenFloors() {
+  _adaptiveTokenFloors.clear();
+}
+
+function getReasoningMaxTokensFloor() {
+  return boundedNumber(readSetting('CHAT_REASONING_MAX_TOKENS'), 4096, 512, 32768);
+}
+
+function getAdaptiveMaxTokensCeiling() {
+  return boundedNumber(readSetting('CHAT_ADAPTIVE_MAX_TOKENS_CEILING'), 8192, 2048, 32768);
+}
+
+function computeNextAdaptiveMaxTokens(currentMaxTokens, { hasReasoning = false } = {}) {
+  const ceiling = Math.max(getAdaptiveMaxTokensCeiling(), getReasoningMaxTokensFloor());
+  const cur = Math.max(0, Number(currentMaxTokens) || 0);
+  if (cur >= ceiling) return null;
+  const floorHint = hasReasoning ? Math.max(getReasoningMaxTokensFloor(), 2048) : 1024;
+  const rawNext = Math.max(cur * 2, floorHint);
+  const next = Math.min(ceiling, Math.ceil(rawNext / 512) * 512);
+  return next > cur ? next : null;
+}
+
+function rememberAdaptiveTokenFloor(provider, model, floor, reason = 'adaptive') {
+  if (!provider || !model || !Number.isFinite(floor) || floor <= 0) return 0;
+  const key = adaptiveModelKey(provider, model);
+  const prev = _adaptiveTokenFloors.get(key)?.minMaxTokens || 0;
+  if (floor <= prev) return prev;
+  _adaptiveTokenFloors.set(key, { minMaxTokens: floor, reason, updatedAt: Date.now() });
+  if (_adaptiveTokenFloors.size > 200) {
+    const oldestKey = _adaptiveTokenFloors.keys().next().value;
+    _adaptiveTokenFloors.delete(oldestKey);
+  }
+  log('info', `[chat] 自适应上调模型 token 预算 ${provider}/${model}: ${prev || 'default'} → ${floor} (${reason})`);
+  return floor;
+}
+
 export function isReasoningModel(model, role = 'primary', { inherited = false } = {}) {
   if ((role === 'primary' || inherited) && /^(1|true|yes|on)$/i.test(readSetting('CHAT_IS_REASONING_MODEL').trim())) {
     return true;
@@ -397,15 +444,25 @@ export async function chatComplete({
   const reasoningMode = isReasoningModel(model, effectiveRole, {
     inherited: target.inherited || (effectiveRole === 'aux' && model === activeModel(getActiveProviderName())),
   });
-  const effectiveMaxTokens = reasoningMode
-    ? Math.max(Number(max_tokens) || 0, boundedNumber(readSetting('CHAT_REASONING_MAX_TOKENS'), 4096, 512, 32768))
-    : max_tokens;
+  const reasoningFloor = getReasoningMaxTokensFloor();
+  const learnedFloor = getAdaptiveMinMaxTokens(name, model);
+  const effectiveMaxTokens = Math.max(
+    Number(max_tokens) || 0,
+    reasoningMode ? reasoningFloor : 0,
+    learnedFloor,
+  );
   const snapshot = { provider: name, model, role: effectiveRole };
+  const finalizeResult = (res) => {
+    if (res?.reasoning && !reasoningMode) {
+      rememberAdaptiveTokenFloor(name, model, Math.max(reasoningFloor, 2048), 'reasoning_observed');
+    }
+    return { ...res, ...snapshot };
+  };
   const controller = new AbortController();
   const t = setTimeout(() => controller.abort(), boundedNumber(timeout_ms, 60_000, 1_000, 180_000));
   try {
     if (name === 'anthropic') {
-      return { ...await anthropicChat({
+      return finalizeResult(await anthropicChat({
         system,
         messages,
         model,
@@ -413,10 +470,10 @@ export async function chatComplete({
         max_tokens: effectiveMaxTokens,
         top_p,
         signal: controller.signal,
-      }), ...snapshot };
+      }));
     }
     if (name === 'gemini') {
-      return { ...await geminiChat({
+      return finalizeResult(await geminiChat({
         system,
         messages,
         model,
@@ -424,7 +481,7 @@ export async function chatComplete({
         max_tokens: effectiveMaxTokens,
         top_p,
         signal: controller.signal,
-      }), ...snapshot };
+      }));
     }
     const client = getOpenAIClientFor(name);
     if (!model) {
@@ -465,13 +522,13 @@ export async function chatComplete({
           };
         }
       }
-      return { ...normalizeChatResponse({
+      return finalizeResult(normalizeChatResponse({
         text: textAcc,
         reasoning: reasoningAcc || null,
         finishReason,
         refusal,
         usage,
-      }), ...snapshot };
+      }));
     }
     const resp = await client.chat.completions.create(
       reqBody,
@@ -481,7 +538,7 @@ export async function chatComplete({
     const rawReasoning = typeof msg?.reasoning_content === 'string'
       ? msg.reasoning_content
       : (typeof msg?.reasoning === 'string' ? msg.reasoning : null);
-    return { ...normalizeChatResponse({
+    return finalizeResult(normalizeChatResponse({
       text: msg?.content,
       reasoning: rawReasoning,
       finishReason: resp.choices?.[0]?.finish_reason,
@@ -490,9 +547,18 @@ export async function chatComplete({
         prompt_tokens: resp.usage?.prompt_tokens || 0,
         completion_tokens: resp.usage?.completion_tokens || 0,
       },
-    }), ...snapshot };
+    }));
   } catch (error) {
-    Object.assign(error, snapshot);
+    Object.assign(error, snapshot, { effectiveMaxTokens });
+    if (error?.code === 'token_limit') {
+      const nextBudget = computeNextAdaptiveMaxTokens(effectiveMaxTokens, {
+        hasReasoning: Boolean(error.hasReasoning || reasoningMode),
+      });
+      if (nextBudget) {
+        rememberAdaptiveTokenFloor(name, model, nextBudget, 'token_limit');
+        error.adaptiveMaxTokens = nextBudget;
+      }
+    }
     throw error;
   } finally {
     clearTimeout(t);

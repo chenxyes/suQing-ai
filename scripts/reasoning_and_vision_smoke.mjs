@@ -52,7 +52,7 @@ const realFetch = globalThis.fetch;
 try {
   const { getDb, setAppSetting, deleteAppSetting } = await import('../src/db.mjs');
   db = getDb();
-  const { chatComplete, getActiveChatProvider, getActiveAuxChatProvider, isReasoningModel } = await import('../src/providers/chat.mjs');
+  const { chatComplete, getActiveChatProvider, getActiveAuxChatProvider, isReasoningModel, getAdaptiveMinMaxTokens, resetAdaptiveTokenFloors } = await import('../src/providers/chat.mjs');
   const { generateReply, extractStructuredInfo, activityToPhotoPrompt, recognizeImage } = await import('../src/ai.mjs');
   const { generateInnerMonologue } = await import('../src/inner_os.mjs');
   const { getReasoningTraces, clearReasoningTraces } = await import('../src/reasoning_debug.mjs');
@@ -193,7 +193,65 @@ try {
   const sentSocialPrompt = requests[1].body.messages[0].content.find(p => p.type === 'text')?.text || '';
   assert.equal(sentSocialPrompt, buildVisionPrompt('social_screenshot'));
 
-  // 7. debug-prompt.html inline JS syntax check
+  // 7. Adaptive per-model token budget learning + token_limit auto-escalation retry
+  resetAdaptiveTokenFloors();
+  process.env.CHAT_PROVIDER = 'openai-compatible';
+  delete process.env.CHAT_IS_REASONING_MODEL;
+  delete process.env.CHAT_AUX_PROVIDER;
+
+  // (a) Unflagged model emitting reasoning_content passively learns reasoning token floor
+  process.env.CHAT_AUX_MODEL = 'custom-flash-think';
+  requests = [];
+  queue = [
+    { body: { choices: [{ message: { content: '{"ok":1}', reasoning_content: 'hidden reasoning' }, finish_reason: 'stop' }] } },
+    { body: { choices: [{ message: { content: '{"ok":2}' }, finish_reason: 'stop' }] } },
+  ];
+  assert.equal(await extractStructuredInfo('json', 'in1', { maxTokens: 300 }), '{"ok":1}');
+  assert.equal(requests[0].body.max_tokens, 300);
+  assert.ok(getAdaptiveMinMaxTokens('openai-compatible', 'custom-flash-think') >= 4096, 'observing reasoning_content must teach adaptive token floor');
+  assert.equal(await extractStructuredInfo('json', 'in2', { maxTokens: 200 }), '{"ok":2}');
+  assert.ok(requests[1].body.max_tokens >= 4096, 'subsequent call must reuse learned adaptive floor');
+
+  // (b) Unflagged model hitting token_limit auto-escalates inside extractStructuredInfo and remembers floor
+  process.env.CHAT_AUX_MODEL = 'custom-flash-tight';
+  requests = [];
+  queue = [
+    { body: { choices: [{ message: { content: '', reasoning_content: 'ran out of budget' }, finish_reason: 'length' }] } },
+    { body: { choices: [{ message: { content: '{"picked":true}' }, finish_reason: 'stop' }] } },
+    { body: { choices: [{ message: { content: '{"next":true}' }, finish_reason: 'stop' }] } },
+  ];
+  const recoveredJson = await extractStructuredInfo('json', 'pick outfit', { maxTokens: 320 });
+  assert.equal(recoveredJson, '{"picked":true}');
+  assert.equal(requests.length, 2, 'must transparently auto-retry after adaptive token bump');
+  assert.equal(requests[0].body.max_tokens, 320);
+  assert.ok(requests[1].body.max_tokens >= 4096);
+  assert.equal(await extractStructuredInfo('json', 'pick next', { maxTokens: 320 }), '{"next":true}');
+  assert.equal(requests.length, 3, 'remembered floor must avoid repeated token_limit on subsequent call');
+  assert.ok(requests[2].body.max_tokens >= 4096);
+
+  // (c) Bounded bump count + ceiling cap prevent infinite retry loops
+  process.env.CHAT_AUX_MODEL = 'custom-flash-ceiling';
+  process.env.CHAT_ADAPTIVE_MAX_TOKENS_CEILING = '4096';
+  requests = [];
+  queue = [
+    { body: { choices: [{ message: { content: '' }, finish_reason: 'length' }] } },
+    { body: { choices: [{ message: { content: '' }, finish_reason: 'length' }] } },
+    { body: { choices: [{ message: { content: '' }, finish_reason: 'length' }] } },
+  ];
+  const cappedRes = await extractStructuredInfo('json', 'impossible', { maxTokens: 300 });
+  assert.equal(cappedRes, '{}');
+  assert.equal(requests.length, 3, 'must stop cleanly after MAX_ADAPTIVE_BUMPS=2 without looping');
+  assert.deepEqual(requests.map(r => r.body.max_tokens), [300, 1024, 2048]);
+  delete process.env.CHAT_ADAPTIVE_MAX_TOKENS_CEILING;
+
+  // (d) Clean non-reasoning model keeps compact max_tokens
+  process.env.CHAT_AUX_MODEL = 'deepseek-chat';
+  requests = [];
+  queue = [{ body: { choices: [{ message: { content: '{"compact":true}' }, finish_reason: 'stop' }] } }];
+  assert.equal(await extractStructuredInfo('json', 'compact', { maxTokens: 300 }), '{"compact":true}');
+  assert.equal(requests[0].body.max_tokens, 300);
+
+  // 8. debug-prompt.html inline JS syntax check
   const debugHtml = readFileSync(new URL('../public/app/debug-prompt.html', import.meta.url), 'utf8');
   for (const [, script] of debugHtml.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)) {
     if (script.trim()) new vm.Script(script);

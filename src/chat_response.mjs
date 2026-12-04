@@ -29,6 +29,7 @@ export function normalizeChatResponse({ text, reasoning = null, finishReason = n
   error.retryable = retryable;
   error.finish_reason = reason;
   error.usage = usage;
+  error.hasReasoning = Boolean(cleanReasoning);
   throw error;
 }
 
