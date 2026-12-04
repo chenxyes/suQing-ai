@@ -4379,17 +4379,28 @@ router.get('/companions/:id/wardrobe/3d-capabilities', requireAuth, async (req, 
     veo_configured: veo.configured,
     veo_model: veo.model,
     r2_configured: isR2Configured(),
-    max_upload_mb: 25,
+    max_upload_mb: 40,
+    supported_3d_formats: ['splat', 'glb'],
   });
 });
 
-// GET /api/wardrobe/colab-notebook — 下载 Google Colab Pro GPU 批量生成 .glb 模型脚本
+// GET /api/wardrobe/colab-notebook — 下载 Google Colab Pro GPU 批量生成单品 .glb 模型脚本
 router.get('/wardrobe/colab-notebook', requireAuth, (_req, res) => {
   const __dir = path.dirname(fileURLToPath(import.meta.url));
   const nbPath = path.resolve(__dir, '..', 'scripts', 'colab_wardrobe_3d.ipynb');
   if (!existsSync(nbPath)) return err(res, 'Colab 脚本文件不存在', 404);
   res.setHeader('Content-Type', 'application/x-ipynb+json; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="suqing_wardrobe_3d_colab.ipynb"');
+  return res.sendFile(path.basename(nbPath), { root: path.dirname(nbPath) });
+});
+
+// GET /api/wardrobe/colab-3dgs-notebook — 下载 Google Colab Pro L4 路线 B（Flow 视频 → 3DGS .splat）脚本
+router.get('/wardrobe/colab-3dgs-notebook', requireAuth, (_req, res) => {
+  const __dir = path.dirname(fileURLToPath(import.meta.url));
+  const nbPath = path.resolve(__dir, '..', 'scripts', 'colab_wardrobe_3dgs.ipynb');
+  if (!existsSync(nbPath)) return err(res, 'Colab 3DGS 脚本文件不存在', 404);
+  res.setHeader('Content-Type', 'application/x-ipynb+json; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="suqing_wardrobe_3dgs_colab.ipynb"');
   return res.sendFile(path.basename(nbPath), { root: path.dirname(nbPath) });
 });
 
@@ -4498,13 +4509,16 @@ router.post('/companions/:id/wardrobe/:itemId/model-3d', requireAuth, async (req
   const item = getWardrobeItem(id, itemId);
   if (!item) return err(res, '衣橱单品不存在', 404);
   if (!Buffer.isBuffer(req.body) || req.body.length < 64) {
-    return err(res, '请上传标准 .glb 3D 模型文件', 400);
+    return err(res, '请上传标准 3DGS (.splat) 或 glTF 2.0 (.glb) 3D 模型文件', 400);
   }
   try {
     const { saveWardrobe3dModel } = await import('./wardrobe_3d.mjs');
-    const saved = await saveWardrobe3dModel(id, item, req.body);
+    let filename = '';
+    try { filename = decodeURIComponent(String(req.get('x-file-name') || '')); } catch { filename = String(req.get('x-file-name') || ''); }
+    const saved = await saveWardrobe3dModel(id, item, req.body, { filename });
     return ok(res, {
       item: saved.item,
+      model_format: saved.ext,
       model_3d_url: saved.publicUrl || `/api/companions/${id}/wardrobe/${itemId}/asset?kind=model3d&t=${Date.now()}`,
     });
   } catch (e) {
@@ -4557,7 +4571,7 @@ router.get('/companions/:id/wardrobe/:itemId/asset', requireAuth, async (req, re
     if (!asset?.buffer?.length) return err(res, '3D 资产不存在', 404);
     const buf = asset.buffer;
     const ct = kind === 'model3d'
-      ? 'model/gltf-binary'
+      ? mimeFromFilename(rawPath || pubUrl || 'a.glb')
       : (asset.contentType?.startsWith('video/') ? asset.contentType : mimeFromFilename(rawPath || pubUrl || 'a.mp4'));
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Accept-Ranges', 'bytes');
@@ -6310,8 +6324,8 @@ export function startApiServer() {
   app.post('/api/wardrobe/catalog/poses', requireAuth, express.json({ limit: '10mb' }));
   app.post('/api/wardrobe/catalog/extract-preview', requireAuth, express.json({ limit: '10mb' }));
   app.post('/api/wardrobe/catalog/extract-save', requireAuth, express.json({ limit: '10mb' }));
-  app.post('/api/companions/:id/wardrobe/:itemId/turntable-upload', requireAuth, express.raw({ type: '*/*', limit: '26mb' }));
-  app.post('/api/companions/:id/wardrobe/:itemId/model-3d', requireAuth, express.raw({ type: '*/*', limit: '26mb' }));
+  app.post('/api/companions/:id/wardrobe/:itemId/turntable-upload', requireAuth, express.raw({ type: '*/*', limit: '42mb' }));
+  app.post('/api/companions/:id/wardrobe/:itemId/model-3d', requireAuth, express.raw({ type: '*/*', limit: '42mb' }));
 
   // Full memory migrations may exceed the ordinary chat/config body size.
   // Authenticate before allocating the larger import body; the default stays bounded.

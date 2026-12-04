@@ -15,7 +15,7 @@ import { log } from './logger.mjs';
 import { mirrorBufferToR2Quietly, r2DeleteObject } from './storage.mjs';
 import { wardrobeDirFor } from './wardrobe.mjs';
 
-export const MAX_3D_ASSET_BYTES = 25 * 1024 * 1024;
+export const MAX_3D_ASSET_BYTES = 40 * 1024 * 1024;
 export const DEFAULT_VEO_MODEL = 'veo-3.1-generate-preview';
 export const DEFAULT_VEO_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
 
@@ -59,23 +59,83 @@ export function validateVideoBuffer(buf) {
   if (buf[0] === 0x1A && buf[1] === 0x45 && buf[2] === 0xDF && buf[3] === 0xA3) {
     return { ok: true, ext: 'webm', mime: 'video/webm' };
   }
-  return { ok: false, error: '仅支持有效 MP4 或 WebM 视频文件（≤25MB）' };
+  return { ok: false, error: '仅支持有效 MP4 或 WebM 视频文件（≤40MB）' };
 }
 
 /**
- * 魔数校验标准二进制 glTF 2.0 (.glb)：头部为 `glTF` + version=2，限制 ≤25MB。
+ * 魔数校验标准二进制 glTF 2.0 (.glb)：头部为 `glTF` + version=2，限制 ≤40MB。
  */
 export function validateGlbBuffer(buf) {
   if (!Buffer.isBuffer(buf) || buf.length < 64) {
     return { ok: false, error: '3D 模型文件过小或无效（需为标准 .glb）' };
   }
   if (buf.length > MAX_3D_ASSET_BYTES) {
-    return { ok: false, error: '3D 模型文件超过 25MB 上限，请适当减面或压缩贴图后上传' };
+    return { ok: false, error: '3D 模型文件超过 40MB 上限，请适当减面或压缩贴图后上传' };
   }
   if (buf.subarray(0, 4).toString('ascii') === 'glTF' && buf.readUInt32LE(4) === 2) {
     return { ok: true, ext: 'glb', mime: 'model/gltf-binary' };
   }
-  return { ok: false, error: '仅支持标准二进制 glTF 2.0 (.glb) 3D 模型文件（≤25MB）' };
+  return { ok: false, error: '仅支持标准二进制 glTF 2.0 (.glb) 3D 模型文件（≤40MB）' };
+}
+
+/**
+ * 校验标准 antimatter15 3D Gaussian Splatting (.splat) 文件：
+ * 每个高斯点 32 字节（pos float32×3, scale float32×3, rgba uint8×4, rot uint8×4），总字节数须为 32 的整数倍。
+ */
+export function validateSplatBuffer(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 320) {
+    return { ok: false, error: '3DGS (.splat) 文件过小或无效（至少包含 10 个高斯点）' };
+  }
+  if (buf.length > MAX_3D_ASSET_BYTES) {
+    return { ok: false, error: '3DGS (.splat) 文件超过 40MB 上限，请调小 MAX_SPLATS 后重新导出' };
+  }
+  if (buf.length % 32 !== 0) {
+    return { ok: false, error: '仅支持标准 32 字节步长 3DGS (.splat) 文件' };
+  }
+  const splatCount = buf.length / 32;
+  const samples = Math.min(64, splatCount);
+  for (let s = 0; s < samples; s++) {
+    const idx = Math.floor((s * splatCount) / samples);
+    const off = idx * 32;
+    const x = buf.readFloatLE(off);
+    const y = buf.readFloatLE(off + 4);
+    const z = buf.readFloatLE(off + 8);
+    const sx = buf.readFloatLE(off + 12);
+    const sy = buf.readFloatLE(off + 16);
+    const sz = buf.readFloatLE(off + 20);
+    if (
+      !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)
+      || !Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(sz)
+      || Math.abs(x) > 1e5 || Math.abs(y) > 1e5 || Math.abs(z) > 1e5
+      || sx < 0 || sy < 0 || sz < 0 || sx > 1e5 || sy > 1e5 || sz > 1e5
+    ) {
+      return { ok: false, error: '3DGS (.splat) 顶点坐标或尺度数据损坏' };
+    }
+  }
+  return { ok: true, ext: 'splat', mime: 'application/octet-stream', splatCount };
+}
+
+/**
+ * 统一校验衣橱 3D 模型（支持 3DGS `.splat` 与 glTF 2.0 `.glb`）。
+ */
+export function validate3dModelBuffer(buf, filenameHint = '') {
+  if (!Buffer.isBuffer(buf) || buf.length < 64) {
+    return { ok: false, error: '3D 模型文件过小或无效' };
+  }
+  if (buf.length > MAX_3D_ASSET_BYTES) {
+    return { ok: false, error: '3D 模型文件超过 40MB 上限，请适当减面或压缩后上传' };
+  }
+  if (buf.subarray(0, 4).toString('ascii') === 'glTF' && buf.readUInt32LE(4) === 2) {
+    return { ok: true, ext: 'glb', mime: 'model/gltf-binary' };
+  }
+  const lower = String(filenameHint || '').trim().toLowerCase();
+  if (lower.endsWith('.glb')) {
+    return validateGlbBuffer(buf);
+  }
+  const splat = validateSplatBuffer(buf);
+  if (splat.ok) return splat;
+  if (lower.endsWith('.splat')) return splat;
+  return { ok: false, error: '仅支持标准 3DGS (.splat) 或 glTF 2.0 (.glb) 3D 模型文件（≤40MB）' };
 }
 
 export function buildTurntablePrompt(item = {}, companion = {}) {
@@ -496,14 +556,14 @@ export async function saveWardrobeTurntableVideo(companionId, item, buffer, { vi
   });
 }
 
-export async function saveWardrobe3dModel(companionId, item, buffer, { visualRoot } = {}) {
+export async function saveWardrobe3dModel(companionId, item, buffer, { visualRoot, filename = '' } = {}) {
   const prevPath = typeof item === 'object' ? item.model_3d_path : null;
-  const checked = validateGlbBuffer(buffer);
+  const checked = validate3dModelBuffer(buffer, filename);
   if (!checked.ok) throw new Error(checked.error);
   return persistWardrobe3dBinary(companionId, item, {
     buffer,
-    ext: 'glb',
-    mime: 'model/gltf-binary',
+    ext: checked.ext,
+    mime: checked.mime,
     prefix: 'model',
     pathField: 'model3dPath',
     urlField: 'model3dPublicUrl',

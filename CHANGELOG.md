@@ -4,12 +4,25 @@
 
 ---
 
-## [Unreleased] - 2026-12-03
+## [Unreleased] - 2026-12-04
+
+### Fixed
+- **修复左侧人物展示卡片在切换新服装后仍残留播放旧 Flow 360° 视频的 Bug（`public/app/dashboard.js`、`public/app/dashboard.html`、`scripts/wardrobe_3d_check.mjs`）**：
+  - `refreshHeroStage()` 移除旧的「跨槽位优先抢占 360° 视频」筛选逻辑，并在有在穿单品时不再回退至已脱下旧藏品的试穿照/视频（若新换穿的衣服尚未拍试穿照，则显示人物定妆照）；
+  - 严格限制仅当主舞台展示的单品处于在穿状态（`status === 'wearing'`）且为最新换穿主单品（`wearing[0]`）时才激活 360° 环拍视频；
+  - 新增 `stopHeroVideo()` 彻底清理 `onloadeddata`/`onerror`、移除 `src`、释放 Blob URL 并调用 `videoEl.load()`，同时以单调递增 `heroRefreshSeq` 拦截过期异步回调，防止切装后旧视频重现。
 
 ### Added
+- **数字衣橱路线 B · Google Flow 360° 视频 → Colab L4 3DGS (`.splat`) 真人高颜值真 3D 展示引擎（`public/app/splat-viewer.js`、`scripts/colab_wardrobe_3dgs.ipynb`、`src/wardrobe_3d.mjs`、`src/storage.mjs`、`src/api.mjs`、`public/app/dashboard.*`、`scripts/wardrobe_3d_check.mjs`）**：
+  - **自托管零外链 WebGL2 3DGS (`.splat`) 查看器（`public/app/splat-viewer.js`）**：按需懒加载、内联 Blob Worker 深度计数排序（无需 COOP/COEP），完整支持鼠标/触屏**上下左右全向 360° 立体轨道拖拽旋转**、滚轮/双指缩放、平移、自动旋转开关与上下翻转校正，保留真人肤质、发丝与薄纱通透感，彻底告别单图网格恐怖谷。
+  - **后端 `.splat` 兼容与 40MB 上传上限**：`validateSplatBuffer` / `validate3dModelBuffer` 校验标准 32 字节/点 `.splat` 与 `.glb`，文件大小上限提升至 `40MB`，展柜卡片角标自动区分 `🧊 3DGS` 与 `🧊 3D✓`，灯箱新增「📋 复制 Flow 360° 提示词」与「✨ 下载 Colab 3DGS 脚本」（`GET /api/wardrobe/colab-3dgs-notebook`）。
+  - **Colab Pro L4 GPU 视频转 3DGS Notebook（`scripts/colab_wardrobe_3dgs.ipynb`）**：适配 Python 3.13 / CUDA 13，支持 `offline_upload`（零公网端口暴露）与 `online_api` 双模式，自动完成 `ffmpeg` 抽帧、`rembg` 人物前景分离去除杂乱背景、`COLMAP` 相机位姿解算（纯白棚自动回落 360° 环拍轨道初始化）、`gsplat` L4 GPU 训练与 32 字节 `.splat` 规范化导出。
+
 - **数字衣橱 3D 旋转展示 · 终极双模引擎（Veo 360° 环拍 + Flow 直传 + 自托管 `.glb` 3D 查看器 + Colab Pro 批量生成脚本）（`src/wardrobe_3d.mjs`、`src/db.mjs`、`src/storage.mjs`、`src/api.mjs`、`public/app/dashboard.*`、`public/vendor/model-viewer.min.js`、`scripts/colab_wardrobe_3d.ipynb`、`scripts/wardrobe_3d_check.mjs`）**：
   - **Route 1（人物 360° 拖拽环拍主舞台与灯箱）**：新增 Google Gemini Veo Image-to-Video（`predictLongRunning` 异步轮询与成品下载）及免费 Google Flow MP4/WebM 二进制直传接口，本地落盘并自动镜像 Cloudflare R2 CDN；控制台左侧角色大舞台与衣橱灯箱均支持静音循环展示与鼠标/触屏左右拖拽 360° 实时控帧旋转，轻点才跳转衣橱。
-  - **Route 2（单品真 `.glb` 3D 模型交互查看器与 Colab Pro GPU 批处理）**：自托管 `@google/model-viewer` 懒加载引擎（严守 `CSP_ENABLED=true` 零外链脚本），支持 360° 自由轨道拖拽、滚轮/双指缩放与自动旋转；同步提供 Google Colab Pro GPU（Hunyuan3D-2，适配 T4/L4/A100 会员计算单元）一键下载 Notebook（`GET /api/wardrobe/colab-notebook`），可批量把透明平铺图转为 `.glb` 并直接推回 R2 CDN 与衣橱数据库。
+  - **Route 2（单品真 `.glb` 3D 模型交互查看器与 Colab Pro GPU 批处理）**：自托管 `@google/model-viewer` 懒加载引擎（严守 `CSP_ENABLED=true` 零外链脚本），支持 360° 自由轨道拖拽、滚轮/双指缩放与自动旋转；同步提供 Google Colab Pro GPU（Hunyuan3D-2，适配 L4 / A100 / T4 与 Python 3.13 + CUDA 13）Notebook（`scripts/colab_wardrobe_3d.ipynb`，支持 `GET /api/wardrobe/colab-notebook` 一键下载）：
+    - 默认切换为**纯离线上传/下载模式（`offline_upload`）**（零公网端口暴露，同时保留 `online_api` 批量回传可选）；
+    - 修复 Colab 环境 6 项兼容性与效果问题：过滤 `requirements.txt` 核心包防覆盖 CUDA PyTorch、锁定 `transformers>=4.46.3,<4.54.0` + `huggingface_hub<1.0` + `diffusers==0.32.2`、非隔离编译 `custom_rasterizer`/`differentiable_renderer`（`pybind11 ninja` + `--no-build-isolation` / `build_ext --inplace`）、严格先 `import torch` 避免 `libc10.so` 报错、新增透明通道检测自动 `BackgroundRemover` 抠图、以及 `FloaterRemover` + `DegenerateFaceRemover` + `FaceReducer(max_facenum=40000)` 减面控体积（≤25MB）与显存管道全局缓存。
 
 ### Added (Earlier in Unreleased)
 - **个人抖音工作台「人物一律 Q 版小人」约束 + Q 版三视图参考管理 + Sidecar 私密推送状态同步（`src/plugins/publishers/douyin_studio.mjs`、`src/api.mjs`、`public/app/studio.*`、`scripts/phase4_assets_check.mjs`）**：
