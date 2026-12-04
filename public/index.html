@@ -77,8 +77,8 @@
   <link rel="stylesheet" href="/app/tailwind.css" />
   <link rel="stylesheet" href="/app/glass.css" />
   <link rel="stylesheet" href="/app/fonts/fonts.css?v=2" />
-  <link rel="stylesheet" href="/app/grid.css?v=13" />
-  <script src="/app/grid-world.js?v=2" defer></script>
+  <link rel="stylesheet" href="/app/grid.css?v=14" />
+  <script src="/app/grid-world.js?v=3" defer></script>
 
   <style>
     /* Grid World · 落地页（依赖 body.gw 上的 --gw-* tokens，见 /app/grid.css） */
@@ -143,6 +143,9 @@
     body.gw details { border-color: var(--gw-rule) !important; background: var(--gw-paper-2) !important; }
     body.gw .animate-bounce { animation: none; }
     .lp-tick { width: 10px; height: 10px; flex: none; background: var(--gw-blue); }
+    .lp-nav-controls { display: inline-flex; align-items: center; gap: 6px; }
+    .lp-nav-controls .gw-account-btn { height: 32px; padding: 0 10px; border: 1px solid var(--gw-rule-soft); background: var(--gw-paper-2); color: var(--gw-ink); font-size: 13px; font-weight: 700; cursor: pointer; }
+    .lp-nav-controls .gw-account-btn:hover { border-color: var(--gw-blue); color: var(--gw-blue); }
     body.gw .hero-blob, body.gw .floating-card { display: none !important; }
     /* 关系阶段条：前段蓝、后段墨（取代 rose 渐变）；阶段名统一墨色 */
     html body.gw #relationship [class*="from-rose"], html body.gw #relationship [class*="from-pink"], html body.gw #relationship [class*="to-rose"] { background: var(--gw-ink) !important; }
@@ -309,7 +312,10 @@
       "溪语 AI 是一个": "Xiyu AI is an",
       "MIT 协议": "MIT-licensed",
       "的开源 AI 陪伴框架。你可以在 GitHub 看到完整源码、自行部署、提交 issue 或 PR。 Xiyu AI is an": "open-source AI companion framework. See the full source on GitHub, self-host, or open an issue/PR. Xiyu AI is an",
-      "关键词：开源 AI 陪伴 / open-source AI companion / LLM persona framework / WeChat AI bot / iLink ClawBot / Node.js / DeepSeek / OpenAI / Anthropic Claude / 智谱 GLM / 通义千问 / Moonshot Kimi / Doubao / xAI Grok / multi-provider LLM abstraction / long-term memory / 5-stage relationship arc / proactive messaging / in-browser playground / MIT license.": "Keywords: open-source AI companion / LLM persona framework / WeChat AI bot / iLink ClawBot / Node.js / DeepSeek / OpenAI / Anthropic Claude / Zhipu GLM / Qwen / Moonshot Kimi / Doubao / xAI Grok / multi-provider LLM abstraction / long-term memory / 5-stage relationship arc / proactive messaging / in-browser playground / MIT license."
+      "关键词：开源 AI 陪伴 / open-source AI companion / LLM persona framework / WeChat AI bot / iLink ClawBot / Node.js / DeepSeek / OpenAI / Anthropic Claude / 智谱 GLM / 通义千问 / Moonshot Kimi / Doubao / xAI Grok / multi-provider LLM abstraction / long-term memory / 5-stage relationship arc / proactive messaging / in-browser playground / MIT license.": "Keywords: open-source AI companion / LLM persona framework / WeChat AI bot / iLink ClawBot / Node.js / DeepSeek / OpenAI / Anthropic Claude / Zhipu GLM / Qwen / Moonshot Kimi / Doubao / xAI Grok / multi-provider LLM abstraction / long-term memory / 5-stage relationship arc / proactive messaging / in-browser playground / MIT license.",
+      "深色": "Dark",
+      "浅色": "Light",
+      "切换浅色 / 深色": "Toggle light / dark"
 };
   </script>
   <script src="/app/i18n.js" defer></script>
@@ -333,9 +339,12 @@
           <i data-lucide="arrow-right" class="w-3.5 h-3.5"></i>
         </a>
       </div>
-      <button type="button" id="menu-btn" class="md:hidden p-2 -mr-2" aria-label="菜单" aria-expanded="false" aria-controls="mobile-menu" data-i18n-aria="nav.menu">
-        <i data-lucide="menu" class="w-6 h-6 text-ink"></i>
-      </button>
+      <div class="flex items-center gap-2">
+        <div data-gw-controls class="lp-nav-controls"></div>
+        <button type="button" id="menu-btn" class="md:hidden p-2 -mr-2" aria-label="菜单" aria-expanded="false" aria-controls="mobile-menu" data-i18n-aria="nav.menu">
+          <i data-lucide="menu" class="w-6 h-6 text-ink"></i>
+        </button>
+      </div>
     </div>
     <div id="mobile-menu" class="hidden md:hidden border-t border-line">
       <div class="px-6 py-4 space-y-1 bg-white/95 backdrop-blur-xl">

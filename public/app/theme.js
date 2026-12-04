@@ -41,8 +41,44 @@
     } catch {}
   }
 
-  // 注入切换按钮 + 引导气泡
+  // 注入切换控件（优先页面内已存在按钮或挂载点，无挂载点时退回浮动按钮）
+  function isDark() {
+    return document.documentElement.getAttribute('data-theme') === 'dark';
+  }
+  function bindInlineButton(btn) {
+    if (!btn || btn.dataset.themeBound === '1') return;
+    btn.dataset.themeBound = '1';
+    const sync = () => {
+      const en = document.documentElement.getAttribute('lang') === 'en';
+      btn.textContent = isDark() ? (en ? 'Light' : '浅色') : (en ? 'Dark' : '深色');
+    };
+    sync();
+    btn.addEventListener('click', () => {
+      const next = isDark() ? 'light' : 'dark';
+      setPref(next);
+      apply(next);
+      sync();
+    });
+    window.addEventListener('xiyu:langchange', sync);
+  }
+
   function injectToggle() {
+    const existing = document.querySelector('#btn-gw-theme, #btn-dash-theme, #btn-pg-theme, [data-gw-theme-btn]');
+    if (existing) {
+      if (existing.id === 'btn-gw-theme') bindInlineButton(existing);
+      return;
+    }
+    const mount = document.querySelector('[data-gw-controls], .gw-topbar-actions, .gw-account');
+    if (mount) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'btn-gw-theme';
+      btn.className = 'gw-account-btn';
+      btn.title = '切换浅色 / 深色';
+      bindInlineButton(btn);
+      mount.appendChild(btn);
+      return;
+    }
     if (document.getElementById('xiyu-theme-toggle')) return;
 
     function showBubble(text, ms) {

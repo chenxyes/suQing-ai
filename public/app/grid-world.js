@@ -71,14 +71,20 @@
     const proxy = document.getElementById('btn-gw-lang');
     if (!proxy) return;
     const sync = () => {
+      // i18n.js 现直接绑定页面内 #btn-gw-lang；仅在存在旧浮动 #xiyu-lang-toggle 时做代理
       const real = document.getElementById('xiyu-lang-toggle');
-      if (!real) { proxy.hidden = true; return; }
+      if (!real) return;
       proxy.hidden = false;
-      // 浮动按钮显示当前语言（中 / EN）；代理按钮显示"切到"的目标语言
       proxy.textContent = real.textContent.trim() === 'EN' ? '中' : 'EN';
     };
-    proxy.addEventListener('click', () => { document.getElementById('xiyu-lang-toggle')?.click(); setTimeout(sync, 0); });
-    // i18n.js 在 DOMContentLoaded 后注入按钮
+    if (!proxy.dataset.i18nBound) {
+      proxy.addEventListener('click', () => {
+        const real = document.getElementById('xiyu-lang-toggle');
+        if (!real) return;
+        real.click();
+        setTimeout(sync, 0);
+      });
+    }
     setTimeout(sync, 0);
     window.addEventListener('load', sync);
   }
@@ -86,9 +92,13 @@
   // 3. 通用主题开关（非控制台页面使用；控制台的 #btn-dash-theme 由 dashboard.js 处理）
   function initThemeButton() {
     const btn = document.getElementById('btn-gw-theme');
-    if (!btn) return;
+    if (!btn || btn.dataset.themeBound === '1') return;
+    btn.dataset.themeBound = '1';
     const isDark = () => document.documentElement.getAttribute('data-theme') === 'dark';
-    const sync = () => { btn.textContent = isDark() ? '浅色' : '深色'; };
+    const sync = () => {
+      const en = document.documentElement.getAttribute('lang') === 'en';
+      btn.textContent = isDark() ? (en ? 'Light' : '浅色') : (en ? 'Dark' : '深色');
+    };
     sync();
     btn.addEventListener('click', () => {
       const next = isDark() ? 'light' : 'dark';
@@ -96,6 +106,7 @@
       try { localStorage.setItem('xiyu_theme', next); } catch {}
       sync();
     });
+    window.addEventListener('xiyu:langchange', sync);
   }
 
   function init() {

@@ -33,6 +33,7 @@
   - 隐私政策 / 用户协议（中英 4 页）与 `upgrade.html` 迁移至 Grid World：共享线框顶栏（首页、中英互链、主题），`grid.css` 新增 Read 模式 `.gw-read`（68ch 行宽、显示字体标题、章节细线分隔），硬编码粉色 / 灰色文字类映射到蓝 / mute。
 - 合并 `origin/main`（#37 / #38 3D 衣橱展示）：保留 Grid World 控制台横带与灯箱框架，接入 `#dash-hero-video` / `#dash-hero-360-pill`、`wardrobe-lb-*` 360° 环拍与 `.splat` / `.glb` 查看器，并将新增控件、状态文案与徽章样式换算为 `--gw-*` tokens、移除装饰 emoji 与圆角/毛玻璃。
 - 管理与调试页（`admin.html`、`admin-user-profile.html`、`annotate.html`、`debug-prompt.html`、`emotion-debug.html`）迁移至 Grid World：统一接入共享线框顶栏 `.gw-topbar` 与浅/深色切换，卡片、表格、状态徽章、情绪标签与用户画像热力图换算为 `--gw-*` tokens，移除粉色渐变/毛玻璃底与装饰性 emoji。
+- 浮动控件内联化与 `grid.css` `!important` 清理：`theme.js` / `i18n.js` 优先绑定页面内主题/语言按钮或挂载到 `[data-gw-controls]` / `.gw-topbar-actions` / `.gw-account`（仅无挂载点页面保留浮动兜底），并为 `index.html`、`playground.html`、`verify-letter.html` 补齐页面内控件；`grid.css` §5 删除不再需要的 `!important`（全文件 190 → 139），仅在覆盖 Tailwind 工具类、`glass.css` 暗色规则或 §4 `.dash-tab` 时保留并注明原因，移除 `grid.css` 对已不存在浮动开关的隐藏规则并升级 `?v=14` / `grid-world.js?v=3`。
 
 ### Docs
 - **新增代码质量报告 `docs/CODE_QUALITY_REPORT.md`**：基于 GitNexus 知识图谱（8,490 节点 / 20,177 边 / 300 执行流）与静态检查的全仓评估，含分维度评分、架构与循环依赖、热点复杂度、死代码候选、安全 / 可靠性 / 性能 / 测试 / 前端问题及 P0–P2 改进清单（均附 `file:line` 证据）。
