@@ -27,7 +27,7 @@ import {
 import { recognizeImage, generateImage } from './ai.mjs';
 import { ensureVisualIdentity, buildIdentityPrompt } from './visual_identity.mjs';
 import { ANTI_COLLAGE_PROMPT } from './photo_sender.mjs';
-import { getPoseById } from './pose_outfit_library.mjs';
+import { getPoseById, isGenericPoseExpression, pickNonRepeatingExpression } from './pose_outfit_library.mjs';
 import { readAssetBuffer, mirrorBufferToR2Quietly } from './storage.mjs';
 import { log } from './logger.mjs';
 
@@ -781,32 +781,42 @@ function pickLayeredFraming(items) {
 
 const EXPRESSION_POOL_BY_MOOD = {
   开心: [
-    'bright natural smile with relaxed happy eyes, slight gentle head tilt, easy lively energy',
-    'candid relaxed smile looking into the mirror, one hand resting lightly on her hip, breezy cheerful vibe',
-    'warm cheerful smile flashing a subtle casual peace sign near her shoulder, upbeat everyday joy',
+    'bright genuine open-mouth laugh showing her upper teeth, eyes happily crinkled into laughing crescents, lifted cheeks, playful head tilt',
+    'playfully winking one eye closed while the other eye sparkles brightly toward the camera, lively cheerful grin, head tilted playfully',
+    'gazing casually off to the side away from the lens with a lively beaming smile, chin turned slightly sideways, carefree candid moment',
+    'delighted animated expression with eyebrows gently lifted, wide sparkling eyes, lips slightly parted in a bright excited smile',
+    'warm sunlit smile showing a hint of upper teeth, relaxed happy eyes looking into the lens, gentle tilt of the chin',
   ],
   害羞: [
-    'soft gentle smile with a calm relaxed glance toward the mirror, tucking a wisp of hair behind her ear',
-    'subtle natural smile with eyes glancing slightly sideways, cozy relaxed charm',
+    'glancing slightly downward and sideways away from the lens with softly curved smiling eyes and a gentle tucked-in smile, tucking hair behind her ear',
+    'peeking playfully back toward the camera from a slight angle, bright shy eyes, lips gently curved in a quiet smile',
   ],
   撒娇: [
-    'playful lively expression tilting her head slightly, endearing bright gaze toward the camera',
-    'sweet cheerful smile with a relaxed shoulder tilt and playful eyes',
+    'cute lighthearted pout with subtly puffed cheeks and playfully pursed lips, big expressive eyes looking up toward the lens, head tilted',
+    'mischievous lively one-eye wink with a cheerful open grin and relaxed shoulder tilt',
   ],
   平静: [
-    'effortless natural candid expression, relaxed chic posture turning slightly sideways, soft everyday calm',
-    'gentle relaxed natural look, slightly turned three-quarter angle, calm poise',
-    'light curious natural expression checking her outfit in the mirror, natural candid hand placement',
+    'cool relaxed editorial expression, calm confident eyes gazing steadily at the lens, lips softly relaxed and barely parted, chin slightly lifted',
+    'gazing calmly off to the side with a relaxed serene expression, soft unposed lips, gentle three-quarter head angle',
+    'curious animated look with one eyebrow subtly raised, bright attentive eyes, relaxed natural mouth checking out her look',
+    'soft easygoing smile with relaxed warm eyes and a subtle head tilt, unposed calm charm',
   ],
 };
 
 function pickTryonExpressionAndStyling(companion = {}, items = []) {
   const mood = String(companion?.current_mood || '').trim();
-  const pool = EXPRESSION_POOL_BY_MOOD[mood] || [
-    ...EXPRESSION_POOL_BY_MOOD.开心,
-    ...EXPRESSION_POOL_BY_MOOD.平静,
-  ];
-  const expression = pool[Math.floor(Math.random() * pool.length)];
+  const pool = mood === '开心'
+    ? [
+        ...EXPRESSION_POOL_BY_MOOD.开心,
+        EXPRESSION_POOL_BY_MOOD.平静[0],
+        EXPRESSION_POOL_BY_MOOD.平静[2],
+      ]
+    : (EXPRESSION_POOL_BY_MOOD[mood] || [
+        ...EXPRESSION_POOL_BY_MOOD.开心,
+        ...EXPRESSION_POOL_BY_MOOD.平静,
+      ]);
+  const trackerKey = companion?.id ? `wardrobe:${companion.id}` : 'wardrobe:anon';
+  const expression = pickNonRepeatingExpression(pool, trackerKey);
 
   const combinedDesc = items.map(it => `${it.name || ''} ${it.color || ''} ${it.visual_prompt || ''}`).join(' ').toLowerCase();
   let makeupCue = 'fresh bare-faced natural everyday complexion matching Image 1 real skin tone and natural lip color';
@@ -845,27 +855,33 @@ export function buildLayeredTryonPrompt({
     ? fullBodyOotdFrame
     : (chosenPose?.framingPrompt || fallbackFrame.framing);
   const autoStyling = pickTryonExpressionAndStyling(companion, items);
-  const expression = chosenPose?.expressionPrompt || autoStyling.expression;
+  const expression = !isGenericPoseExpression(chosenPose?.expressionPrompt)
+    ? chosenPose.expressionPrompt
+    : autoStyling.expression;
   const makeupCue = chosenPose?.makeupCue || autoStyling.makeupCue;
   const parts = [];
 
   if (hasFaceRef) {
     parts.push(
-      'IDENTITY LOCK (HIGHEST PRIORITY): Image 1 is the EXACT young woman to photograph (if Image 1 is a multi-view reference sheet, ignore the sheet layout and text labels). Strictly preserve 100% of Image 1\'s facial bone structure and likeness — identical face shape, eyes, eyelids, eyebrows, nose, lips, jawline, natural skin tone, hair color, hairstyle, and natural body proportions. NEVER replace her with any model face from Image 2+. Keep her face natural and faithful to Image 1\'s real features and natural bare-faced complexion, while allowing a relaxed natural expression matching the pose.',
+      'IDENTITY LOCK (HIGHEST PRIORITY): Image 1 is the EXACT young woman to photograph (if Image 1 is a multi-view reference sheet, ignore the sheet layout and text labels). Strictly preserve her facial bone structure and likeness from Image 1 — same face shape, eye shape, nose bridge, jawline, natural bare-faced skin tone, hair color, hairstyle, and natural body proportions. NEVER replace her with any model face from Image 2+. CRITICAL: Preserve WHO she is, but DO NOT freeze or copy Image 1\'s static neutral closed-mouth front-facing expression or straight-ahead stare. Actively change her mouth shape, eye expression, eyebrows, gaze direction, and head angle to vividly perform the exact FACIAL EXPRESSION specified below.',
     );
   } else if (fallbackIdentityPrompt) {
     parts.push(`SUBJECT: ${fallbackIdentityPrompt}.`);
   }
 
+  parts.push(
+    `FACIAL EXPRESSION (MUST DIFFER FROM IMAGE 1's NEUTRAL FACE): ${expression}. Natural look: ${makeupCue}.`,
+  );
+
   if (poseRefIndex) {
     parts.push(
-      `POSE & FRAMING REFERENCE ONLY (Image ${poseRefIndex}): Replicate ONLY the body posture, arm/hand gesture, head tilt, and camera framing angle from Image ${poseRefIndex}${chosenPose?.posePrompt ? ` (${chosenPose.posePrompt})` : ''}. STRICTLY IGNORE and NEVER copy the person's face, identity, hair, clothing, or background from Image ${poseRefIndex}. Expression: ${expression}. Makeup: ${makeupCue}.`,
+      `POSE & FRAMING REFERENCE ONLY (Image ${poseRefIndex}): Replicate ONLY the body posture, arm/hand gesture, head tilt, and camera framing angle from Image ${poseRefIndex}${chosenPose?.posePrompt ? ` (${chosenPose.posePrompt})` : ''}. STRICTLY IGNORE and NEVER copy the person's face, identity, hair, clothing, or background from Image ${poseRefIndex}. Perform the exact FACIAL EXPRESSION above.`,
     );
   } else {
     parts.push(
       chosenPose?.posePrompt
-        ? `POSE, EXPRESSION & STYLING (${chosenPose.label}): Pose: ${chosenPose.posePrompt}. Expression: ${expression}. Makeup: ${makeupCue}. Keep her posture and expression vivid and natural.`
-        : `EXPRESSION, POSE & STYLING VARIATION: ${expression}. Makeup: ${makeupCue}. Keep her expression natural, vivid, and alive rather than a rigid ID-photo stare.`,
+        ? `POSE & STYLING (${chosenPose.label}): Pose: ${chosenPose.posePrompt}. Keep her posture vivid and natural while performing the FACIAL EXPRESSION above.`
+        : 'POSE VARIATION: Keep her posture relaxed, vivid, and alive rather than a rigid ID-photo stance.',
       `COMPOSITION: ${framing}`,
     );
   }

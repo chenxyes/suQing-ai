@@ -39,7 +39,7 @@ import { generateImage } from './ai.mjs';
 import { ensureVisualIdentity, buildIdentityPrompt } from './visual_identity.mjs';
 import { ANTI_COLLAGE_PROMPT } from './photo_sender.mjs';
 import { resolveWardrobeImagePath } from './wardrobe.mjs';
-import { getPoseById } from './pose_outfit_library.mjs';
+import { getPoseById, isGenericPoseExpression, pickNonRepeatingExpression } from './pose_outfit_library.mjs';
 import { readAssetBuffer, mirrorBufferToR2Quietly, deleteAsset } from './storage.mjs';
 import { log } from './logger.mjs';
 
@@ -581,10 +581,10 @@ async function decodeImageUrlToBuffer(rawUrl) {
 }
 
 const DATE_EXPRESSION_POOL = [
-  'genuine bright laughing smile with happily crinkled eyes, candid lively date atmosphere',
-  'sweet playful slight head tilt with a warm dimpled smile and relaxed hand gesture (like a casual peace sign or holding a drink)',
-  'soft affectionate gaze toward the camera with a gentle natural smile, warm golden candid vibe',
-  'cheerful relaxed candid smile caught mid-conversation, breezy authentic everyday energy',
+  'bright genuine open-mouth laugh showing her upper teeth with happily crinkled crescent eyes, candid lively date atmosphere',
+  'playfully winking one eye while smiling brightly toward the camera, slight playful head tilt and relaxed hand gesture',
+  'gazing warmly off-camera toward the side with a lively beaming smile, relaxed three-quarter chin angle, breezy candid energy',
+  'delighted animated expression with gently raised eyebrows, sparkling eyes, and parted lips in an excited warm smile caught mid-conversation',
 ];
 
 /**
@@ -606,29 +606,31 @@ export function buildDatePhotoPrompt({
   presetScenePrompt = '',
   userText = '',
   poseId = null,
+  companionId = null,
 } = {}) {
   const chosenPose = poseId ? getPoseById(poseId) : null;
-  const expressionCue = chosenPose?.expressionPrompt
-    || DATE_EXPRESSION_POOL[Math.floor(Math.random() * DATE_EXPRESSION_POOL.length)];
+  const expressionCue = !isGenericPoseExpression(chosenPose?.expressionPrompt)
+    ? chosenPose.expressionPrompt
+    : pickNonRepeatingExpression(DATE_EXPRESSION_POOL, companionId ? `date:${companionId}` : 'date:anon');
   const parts = [];
   if (hasCompanionRef) {
     parts.push(
-      'WOMAN IDENTITY LOCK (HIGHEST PRIORITY): Image 1 shows the EXACT young woman to photograph (if Image 1 is a multi-view reference sheet, ignore the sheet layout and text labels and extract ONLY the real young woman). Strictly preserve 100% of her face shape, eyes, eyelids, eyebrows, nose, lips, skin tone, hair color, wispy bangs, hairstyle, and natural proportions from Image 1. Never alter her face into a generic model, yet allow her facial expression, gaze, and light date makeup to look naturally lively and varied rather than copying Image 1\'s neutral stare.',
+      'WOMAN IDENTITY LOCK (HIGHEST PRIORITY): Image 1 shows the EXACT young woman to photograph (if Image 1 is a multi-view reference sheet, ignore the sheet layout and text labels and extract ONLY the real young woman). Strictly preserve her facial bone structure and likeness — face shape, eye shape, nose bridge, natural skin tone, hair color, wispy bangs, hairstyle, and natural proportions from Image 1. Never alter her face into a generic model. CRITICAL: Preserve WHO she is, but DO NOT freeze or copy Image 1\'s static neutral closed-mouth front-facing expression or straight-ahead stare; actively change her mouth shape, eye expression, eyebrows, gaze direction, and head angle to vividly perform the expression below.',
     );
   } else if (fallbackCharPrompt) {
     parts.push(`SUBJECT: ${fallbackCharPrompt}.`);
   }
 
+  parts.push(
+    `FACIAL EXPRESSION (MUST DIFFER FROM IMAGE 1's NEUTRAL FACE): ${expressionCue}; clean natural everyday complexion matching Image 1 real skin tone.`,
+  );
+
   if (poseRefIndex) {
     parts.push(
-      `POSE & FRAMING REFERENCE ONLY (Image ${poseRefIndex}): Replicate ONLY the body posture, hand gestures, couple spacing, and camera framing from Image ${poseRefIndex}${chosenPose?.posePrompt ? ` (${chosenPose.posePrompt})` : ''}. STRICTLY IGNORE and NEVER copy any person's face, hair, identity, or outfit from Image ${poseRefIndex}. Expression: ${expressionCue}; clean natural everyday complexion matching Image 1 skin tone.`,
+      `POSE & FRAMING REFERENCE ONLY (Image ${poseRefIndex}): Replicate ONLY the body posture, hand gestures, couple spacing, and camera framing from Image ${poseRefIndex}${chosenPose?.posePrompt ? ` (${chosenPose.posePrompt})` : ''}. STRICTLY IGNORE and NEVER copy any person's face, hair, identity, or outfit from Image ${poseRefIndex}. Perform the exact FACIAL EXPRESSION above.`,
     );
-  } else {
-    parts.push(
-      chosenPose?.posePrompt
-        ? `POSE & EXPRESSION (${chosenPose.label}): ${chosenPose.posePrompt}. Expression: ${expressionCue}; clean natural everyday complexion matching Image 1 skin tone.`
-        : `EXPRESSION & NATURAL LOOK: ${expressionCue}; clean natural everyday complexion matching Image 1 real skin tone.`,
-    );
+  } else if (chosenPose?.posePrompt) {
+    parts.push(`POSE (${chosenPose.label}): ${chosenPose.posePrompt}.`);
   }
 
   if (hasUserRef) {
@@ -782,6 +784,7 @@ export async function generateDatePhoto(companion, session = null, {
     presetScenePrompt: preset.scenePrompt,
     userText,
     poseId,
+    companionId: companion.id,
   });
 
   const referenceImage = refDataUrls.length > 1 ? refDataUrls : (refDataUrls[0] || null);

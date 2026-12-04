@@ -217,7 +217,7 @@ async function main() {
         descZh: `${p.line} · ${p.cat}：${p.zh}`,
         shotMode: isUpper ? 'CLOSE_SELFIE' : 'FULL_BODY_MIRROR',
         posePrompt: `${p.lineEn || 'full body, solo'}, ${p.en || ''}, ${front.en || 'front view'}`.replace(/,\s*,/g, ',').trim(),
-        expressionPrompt: 'natural warm candid expression matching the pose',
+        expressionPrompt: '',
         imageRef: uploaded.storageRef,
         publicUrl: uploaded.publicUrl,
       };

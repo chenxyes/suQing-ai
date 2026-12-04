@@ -425,6 +425,39 @@ try {
   }
   assert.equal(/\bblush\b|rosy cheeks|half-smile|\bsmirk\b/i.test(capturedPlannerPrompt.slice(0, capturedPlannerPrompt.indexOf('要求：'))), false, 'photo_planner 上下文 facialCue 不得包含腮红或假笑');
 
+  // ── 12. 回归：姿势库泛化表情占位词绕过 + 防连续同表情 + 明确打破 Image 1 固定中性脸 ──
+  const genericPose = database.createCustomPose({
+    id: 'pw_pose_generic_test',
+    kind: 'solo',
+    label: '测试通用姿势',
+    tag: '街拍',
+    framingLabel: '全身标准',
+    descZh: '站姿',
+    shotMode: 'FULL_BODY_MIRROR',
+    posePrompt: 'standing naturally',
+    expressionPrompt: 'natural warm candid expression matching the pose',
+    imageRef: 'local:test.webp',
+  });
+  const extractExprLine = (prompt) => prompt.split('\n').find(l => l.startsWith('FACIAL EXPRESSION')) || '';
+  const p1 = wardrobe.buildLayeredTryonPrompt({
+    items: [plainTop],
+    hasFaceRef: true,
+    companion: { id: 1, current_mood: '开心' },
+    poseId: genericPose.id,
+  }).prompt;
+  const p2 = wardrobe.buildLayeredTryonPrompt({
+    items: [plainTop],
+    hasFaceRef: true,
+    companion: { id: 1, current_mood: '开心' },
+    poseId: genericPose.id,
+  }).prompt;
+  assert.ok(p1.includes('DO NOT freeze or copy Image 1\'s static neutral'), 'IDENTITY LOCK 必须明确解除对 Image 1 固定中性表情的锁死');
+  assert.ok(p1.includes('FACIAL EXPRESSION'), '必须显式提升 FACIAL EXPRESSION 为独立高优先级段落');
+  assert.ok(!p1.includes('natural warm candid expression matching the pose'), 'posewear 通用占位 expression_prompt 不得覆盖动态情绪表情池');
+  assert.notEqual(extractExprLine(p1), extractExprLine(p2), '同角色连续两次生成试穿图必须切换不同面部表情');
+  assert.equal(faceArtifactRe.test(p1) || faceArtifactRe.test(p2), false, '动态表情池仍须严禁 blush/half-smile/dewy/smirk');
+  database.deleteCustomPose(genericPose.id);
+
   console.log('wardrobe_tryon_check: all wardrobe, try-on, delivery, face-lock, layering and Phase 4-A pose/preset assertions passed');
 } finally {
   server?.close();

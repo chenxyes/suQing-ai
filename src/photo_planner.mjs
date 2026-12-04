@@ -11,6 +11,7 @@ import { getDb, shanghaiDayBounds, listWardrobeItems } from './db.mjs';
 import { log } from './logger.mjs';
 import { getImageProviderCapabilities } from './providers/image.mjs';
 import { getVisualIdentity, selectReferenceImage } from './visual_identity.mjs';
+import { pickNonRepeatingExpression } from './pose_outfit_library.mjs';
 import { moonFactLine } from './utils/moon_phase.mjs';   // v1.21.5 PR-C 月相锚定
 import { sunsetFactLine } from './utils/sun_times.mjs';  // v1.21.6 PR-C 晚霞窗口锚定
 import { realityDateFacts } from './utils/reality_facts.mjs';   // v1.21.4 PR-W3 节气/节日历法事实
@@ -405,18 +406,64 @@ function compactAppearance(c) {
   return parts.join(', ') || 'unknown';
 }
 
-// v1.10.34: 当前情绪 → 英文表情/氛围词，让生图模型给出贴合情绪的自然神态
-function moodToFacialCue(mood) {
+// v1.10.34: 当前情绪 → 英文表情/氛围词，让生图模型给出贴合情绪的动态自然神态
+const PLANNER_FACIAL_POOLS = {
+  happy: [
+    'bright open-mouth smile showing upper teeth, happily crinkled eyes, lively head tilt',
+    'playfully winking one eye with a cheerful grin, fresh lively energy',
+    'lively beaming smile glancing slightly off-camera, carefree candid expression',
+  ],
+  shy: [
+    'glancing slightly downward and sideways with softly curved smiling eyes and a gentle tucked-in smile',
+    'peeking playfully toward the camera at a slight angle, bright gentle eyes, soft smile',
+  ],
+  calm: [
+    'cool relaxed expression, calm attentive eyes, lips softly relaxed and barely parted, slight three-quarter angle',
+    'thoughtful off-camera glance to the side, relaxed serene expression, soft unposed lips',
+    'curious animated look with subtly raised eyebrow, bright eyes, relaxed natural mouth',
+  ],
+  tired: [
+    'soft relaxed expression, slightly sleepy gentle eyes, calm unforced look, head tilted lightly',
+    'quiet drowsy gaze looking slightly off-camera, relaxed unposed mouth',
+  ],
+  miss: [
+    'soft thoughtful expression, distant warm eyes looking off to the side, relaxed natural face',
+    'gentle wistful glance toward the side window light, relaxed soft mouth',
+  ],
+  sad: [
+    'subtle quiet soft expression, gentle warm eyes looking downward, natural unforced face',
+    'pensive gentle gaze off-camera, soft unposed features',
+  ],
+  pout: [
+    'cute lighthearted pout with subtly puffed cheeks and playfully pursed lips, bright eyes looking up',
+    'playful mischievous one-eye wink with a cheerful open grin, tilted head',
+  ],
+  angry: [
+    'mildly sulky pout with brows lightly knitted, puffed cheeks, playful annoyed look',
+    'sideways sulky glance with slightly pursed lips, natural soft lighting',
+  ],
+  default: [
+    'bright genuine smile showing a hint of teeth, relaxed happy eyes, slight head tilt',
+    'gazing casually off to the side with a lively relaxed expression, soft unposed mouth',
+    'curious animated look with bright attentive eyes, eyebrows lightly lifted, relaxed natural smile',
+  ],
+};
+
+function moodToFacialCue(mood, companionId = null) {
   const m = String(mood || '').toLowerCase();
-  if (/开心|happy|joy|excited|兴奋/.test(m)) return 'bright natural smile, soft cheerful eyes, fresh lively expression';
-  if (/害羞|shy|bashful|羞涩/.test(m)) return 'soft gentle expression, slightly looking away, calm natural complexion, gentle eyes';
-  if (/温柔|gentle|calm|平静/.test(m)) return 'calm relaxed expression, peaceful eyes, natural gentle look';
-  if (/疲惫|tired|累/.test(m)) return 'soft relaxed expression, slightly sleepy gentle eyes, natural unforced look';
-  if (/思念|想念|miss|melancholy/.test(m)) return 'soft thoughtful expression, distant warm eyes, relaxed natural face';
-  if (/sad|难过|低落/.test(m)) return 'subtle quiet soft expression, gentle warm eyes, natural unforced face';
-  if (/撒娇|pout|coy/.test(m)) return 'playful lively gaze, bright eyes, slightly tilted head, natural cute vibe';
-  if (/恼|生气|angry/.test(m)) return 'mildly sulky gentle expression, relaxed natural features, soft lighting';
-  return 'relaxed natural expression, gentle bright eyes, fresh unposed young look';
+  let key = 'default';
+  if (/开心|happy|joy|excited|兴奋/.test(m)) key = 'happy';
+  else if (/害羞|shy|bashful|羞涩/.test(m)) key = 'shy';
+  else if (/温柔|gentle|calm|平静/.test(m)) key = 'calm';
+  else if (/疲惫|tired|累/.test(m)) key = 'tired';
+  else if (/思念|想念|miss|melancholy/.test(m)) key = 'miss';
+  else if (/sad|难过|低落/.test(m)) key = 'sad';
+  else if (/撒娇|pout|coy/.test(m)) key = 'pout';
+  else if (/恼|生气|angry/.test(m)) key = 'angry';
+  return pickNonRepeatingExpression(
+    PLANNER_FACIAL_POOLS[key],
+    companionId ? `planner:${companionId}` : `planner:${key}`,
+  );
 }
 
 // v1.10.34: clothing_style → 英文具体着装关键词
@@ -481,7 +528,7 @@ function buildPlannerPrompt({ companion, userText, recentMessages, trigger, proa
   const mm = String(now.getUTCMinutes()).padStart(2, '0');
   const dp = dayPartHint(h);
   const appearance = compactAppearance(companion);
-  const facialCue = moodToFacialCue(companion?.current_mood);
+  const facialCue = moodToFacialCue(companion?.current_mood, companion?.id);
   let wearingItems = [];
   try {
     wearingItems = companion?.id ? (listWardrobeItems(companion.id, { status: 'wearing', limit: 3 }) || []) : [];
@@ -571,7 +618,7 @@ ${recent || '(none)'}
 3. 主动照片必须低频，像临时想分享当下。
 ★★★ imagePrompt 美学强约束（v1.10.34）★★★
 4. imagePrompt 必须是英文。**（若 shot mode = SCENERY-POV 或 ACTIVITY-POV，本条及 5/6/9 不适用：只写景/桌面物件、绝不写人物外貌/脸/表情/着装。）** 其余机位下，**主角必须是 naturally pretty young woman, fresh and photogenic, gentle delicate facial features, relaxed natural expression**（不要 plain / haggard / exhausted / tired）。**但必须是一张真实手机随手拍的「真人照片」——真实自然的肤质（有细微纹理、毛孔、自然光影，保持参考图原本自然素颜肤色，不要刻意加腮红或怪异抿嘴笑，不要 airbrushed / over-smoothed / waxy / plastic / poreless / 3d render / CGI doll face），五官有真人那种轻微不对称，像小红书/朋友圈的真实生活自拍，不是影楼写真也不是网红磨皮假图。**
-5. imagePrompt 必须显式包含上面 "companion current mood / facial cue" 给的英文表情描述（如 "calm relaxed expression, peaceful eyes"），自然松弛、不允许 expressionless 或 sad-looking，也不要每张都硬加夸张露齿或僵硬假笑。
+5. imagePrompt 必须显式包含上面 "companion current mood / facial cue" 给的英文表情描述（明确写出嘴型、眼神、视线方向或微偏头动作，如 "bright open-mouth smile, happily crinkled eyes" 或 "gazing casually off to the side"），绝不要每次都画成参考图那种正面呆板闭嘴微抿的表情；自然松弛、不允许 expressionless 或 sad-looking。
 6. imagePrompt 必须显式包含上面 "companion clothing in english" 的英文着装关键词（若已给出今日在穿衣橱单品，必须严格穿那几件衣服，不能擅自改款换色）。**禁止 navy office sweater / formal collar shirt / professional attire**。
 7. **必须严格按上面给出的 shot mode 写构图**：
    - **ENVIRONMENTAL SELFIE**：人是绝对主角的近景自拍（chest/waist up, face in sharp focus, one arm reaching toward camera），身后是当前那个景（晚霞/海/城市灯光等）做氛围且自然虚化——像真人在好看的地方拍给对象的"环境自拍"。**人是主体、景是背景**，绝不能缩成远处小背影。

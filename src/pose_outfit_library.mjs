@@ -28,7 +28,7 @@ export const SOLO_POSES = Object.freeze([
     shotMode: 'MIRROR_SELFIE',
     framingPrompt: 'Three-quarter or full-body casual mirror selfie in a softly lit sunlit bedroom, holding smartphone in one hand',
     posePrompt: 'flashing a cute playful peace sign near her cheek with her free hand, slight playful head tilt, relaxed natural stance',
-    expressionPrompt: 'bright cheerful smile with relaxed happy eyes',
+    expressionPrompt: 'bright joyful open-mouth smile showing upper teeth with happily crinkled crescent eyes',
     makeupCue: 'fresh natural bare-faced complexion matching Image 1 skin tone, natural lip color',
   },
   {
@@ -42,7 +42,7 @@ export const SOLO_POSES = Object.freeze([
     shotMode: 'FULL_BODY_MIRROR',
     framingPrompt: 'Candid three-quarter street or bright room portrait captured from a slight rear-side angle',
     posePrompt: 'turning her upper body gracefully back over her shoulder toward the camera, hair softly flowing with the motion',
-    expressionPrompt: 'soft gentle glance-back smile with warm eyes',
+    expressionPrompt: 'turning back with a lively surprised-warm smile, sparkling eyes looking over her shoulder',
     makeupCue: 'clean natural everyday skin texture matching Image 1 skin tone, natural lip tone',
   },
   {
@@ -56,7 +56,7 @@ export const SOLO_POSES = Object.freeze([
     shotMode: 'FULL_BODY_MIRROR',
     framingPrompt: 'Full-body standing mirror or urban walkway fashion snapshot, head-to-toe framing showing outfit silhouette clearly',
     posePrompt: 'one hand tucked casually into her jacket or skirt pocket, subtle confident shoulder lean, slight chic chin tilt',
-    expressionPrompt: 'cool effortless natural expression with relaxed assured gaze',
+    expressionPrompt: 'cool poised editorial gaze directly at the camera, relaxed softly parted lips, chin slightly lifted',
     makeupCue: 'clean minimal natural everyday complexion matching Image 1 skin tone, natural lip tone',
   },
   {
@@ -70,7 +70,7 @@ export const SOLO_POSES = Object.freeze([
     shotMode: 'MIRROR_SELFIE',
     framingPrompt: 'Waist-up or three-quarter candid smartphone portrait in warm afternoon indoor daylight',
     posePrompt: 'gently tucking a stray lock of hair behind her ear with slim fingers, relaxed slight body angle',
-    expressionPrompt: 'soft gentle smile with affectionate eyes glancing toward the camera',
+    expressionPrompt: 'glancing gently sideways with soft smiling eyes and a quiet affectionate smile',
     makeupCue: 'fresh natural everyday complexion matching Image 1 skin tone, natural soft lips',
   },
   {
@@ -84,7 +84,7 @@ export const SOLO_POSES = Object.freeze([
     shotMode: 'SIDE_CARRY_HALF_BODY',
     framingPrompt: 'Three-quarter mirror selfie turning 45 degrees sideways in a bright tidy room so her side silhouette and bag are clearly featured',
     posePrompt: 'resting one hand lightly on her bag strap on her shoulder while holding her phone with the other hand, neat upright posture',
-    expressionPrompt: 'lively satisfied smile checking out her look',
+    expressionPrompt: 'bright satisfied teeth-showing smile looking cheerfully toward the camera',
     makeupCue: 'fresh clean natural skin texture matching Image 1 skin tone',
   },
   {
@@ -98,7 +98,7 @@ export const SOLO_POSES = Object.freeze([
     shotMode: 'CLOSE_SELFIE',
     framingPrompt: 'Chest-up candid smartphone portrait seated beside a sunlit window with soft sheer curtains',
     posePrompt: 'resting her chin lightly on one palm on the windowsill, relaxed tilted head',
-    expressionPrompt: 'warm gentle natural smile bathed in soft window light',
+    expressionPrompt: 'dreamy thoughtful gaze looking gently off-camera toward the window light, relaxed soft lips',
     makeupCue: 'bare-faced fresh natural complexion with soft lashes matching Image 1 skin tone',
   },
   {
@@ -112,7 +112,7 @@ export const SOLO_POSES = Object.freeze([
     shotMode: 'MIRROR_SELFIE',
     framingPrompt: 'Candid boyfriend-POV smartphone photo seated across a cozy wooden cafe table with soft warm ambient light',
     posePrompt: 'leaning slightly forward with elbows resting comfortably on the table beside an iced latte cup',
-    expressionPrompt: 'warm friendly conversational smile looking straight at the camera',
+    expressionPrompt: 'lively conversational open smile looking warmly across the table, happy crinkled eyes',
     makeupCue: 'natural bare-faced everyday complexion matching Image 1 skin tone',
   },
   {
@@ -126,7 +126,7 @@ export const SOLO_POSES = Object.freeze([
     shotMode: 'FULL_BODY_MIRROR',
     framingPrompt: 'Full-body candid street-style snapshot on a sunny tree-lined sidewalk, full head-to-toe framing clearly showing footwear and entire layered look',
     posePrompt: 'caught mid-stride taking a light natural step forward, relaxed swinging arm, candid motion',
-    expressionPrompt: 'carefree bright candid smile looking toward the camera',
+    expressionPrompt: 'carefree laughing smile caught mid-stride, bright crinkled eyes, joyful natural energy',
     makeupCue: 'fresh outdoor daylight natural complexion with real skin texture matching Image 1',
   },
   {
@@ -140,7 +140,7 @@ export const SOLO_POSES = Object.freeze([
     shotMode: 'FULL_BODY_MIRROR',
     framingPrompt: 'Full-body or three-quarter casual portrait against a minimalist warm-toned sunlit wall with soft window shadows',
     posePrompt: 'leaning her back casually against the wall with one foot lightly stepped forward, relaxed hands at her sides or holding phone',
-    expressionPrompt: 'calm artistic relaxed natural expression with gentle gaze',
+    expressionPrompt: 'calm chic relaxed gaze looking slightly off-angle, composed soft lips, poised effortless look',
     makeupCue: 'clean minimal natural everyday complexion matching Image 1 skin tone, natural lip color',
   },
   {
@@ -154,7 +154,7 @@ export const SOLO_POSES = Object.freeze([
     shotMode: 'CLOSE_SELFIE',
     framingPrompt: 'Close chest-up or waist-up playful smartphone selfie with soft bright indoor lighting',
     posePrompt: 'tilting her head playfully with one hand lightly touching her collar or sleeve',
-    expressionPrompt: 'cute playful one-eye wink with a bright cheerful smile',
+    expressionPrompt: 'cute playful one-eye wink with a bright lively open grin',
     makeupCue: 'fresh youthful natural complexion matching Image 1 skin tone, natural lips',
   },
 ]);
@@ -389,6 +389,31 @@ export const OUTFIT_PRESETS = Object.freeze([
 
 const POSE_BY_ID = new Map([...SOLO_POSES, ...COUPLE_POSES].map(p => [p.id, p]));
 const PRESET_BY_ID = new Map(OUTFIT_PRESETS.map(p => [p.id, p]));
+const GENERIC_POSE_EXPRESSION_RE = /^(?:natural\s+(?:warm\s+)?(?:candid\s+)?expression(?:\s+matching\s+the\s+pose)?|warm\s+candid\s+expression)$/i;
+const lastPickedExpressionByKey = new Map();
+
+/** 判断姿势库的 expressionPrompt 是否仅为通用占位词，若是则让位于动态情绪表情池。 */
+export function isGenericPoseExpression(expr) {
+  const clean = String(expr || '').trim();
+  return !clean || GENERIC_POSE_EXPRESSION_RE.test(clean);
+}
+
+/** 从候选表情池中抽取一条，避免同一对象连续两次命中完全相同的表情。 */
+export function pickNonRepeatingExpression(pool, key = 'default') {
+  if (!Array.isArray(pool) || !pool.length) return '';
+  if (pool.length === 1) return pool[0];
+  const k = String(key || 'default');
+  const prev = lastPickedExpressionByKey.get(k);
+  const candidates = prev ? pool.filter(item => item !== prev) : pool;
+  const list = candidates.length ? candidates : pool;
+  const picked = list[Math.floor(Math.random() * list.length)];
+  lastPickedExpressionByKey.set(k, picked);
+  if (lastPickedExpressionByKey.size > 500) {
+    const firstKey = lastPickedExpressionByKey.keys().next().value;
+    lastPickedExpressionByKey.delete(firstKey);
+  }
+  return picked;
+}
 
 export function listPoses({ kind = 'all' } = {}) {
   let custom = [];
