@@ -641,7 +641,19 @@ try {
   assert.equal(database.deleteCustomExpression(exprBad.id)?.id, exprBad.id);
   assert.equal(database.listCustomExpressions().length, 1);
 
-  console.log('✅ phase4_assets_check passed (R2 SigV4, custom catalog, garment extractor, pose-ref, expression-ref, autonomous chain & 8-ref limit all green)');
+  assert.equal(stylist.isNaturalOotdPose({ id: 'pw_pose_full_single_P018', label: '站姿·双手叉腰', tag: '站姿', framingLabel: '全身标准', posePrompt: 'full body, solo, standing, hands on hips' }), true);
+  assert.equal(stylist.isNaturalOotdPose({ id: 'mirror_peace', label: '对镜比耶', tag: '甜美', framingLabel: '对镜半身', shotMode: 'MIRROR_SELFIE', posePrompt: 'standing mirror selfie' }), true);
+  for (const badPose of [
+    { id: 'pw_pose_full_single_P056', label: '仰卧·双腿垂直向上', tag: '躺卧', framingLabel: '全身标准', posePrompt: 'full body, lying on back, both legs straight up' },
+    { id: 'pw_pose_full_single_P073', label: '站姿后仰', tag: '后仰', framingLabel: '全身标准', posePrompt: 'full body, standing backbend' },
+    { id: 'pw_pose_full_single_P041', label: '鸭子坐·双手放腿上', tag: '侧坐·鸭子坐', framingLabel: '全身标准', posePrompt: 'full body, W-sitting' },
+    { id: 'pw_pose_full_single_P066', label: '蹲姿·回头', tag: '蹲姿', framingLabel: '全身标准', posePrompt: 'full body, squatting, looking back' },
+    { id: 'pw_pose_full_single_P038', label: '跪立·侧倾手撑地', tag: '跪立', framingLabel: '全身标准', posePrompt: 'full body, kneeling, leaning sideways' },
+  ]) {
+    assert.equal(stylist.isNaturalOotdPose(badPose), false, `高畸变姿势 ${badPose.label} 不得进入苏晴自主 OOTD 候选池`);
+  }
+
+  console.log('✅ phase4_assets_check passed (R2 SigV4, custom catalog, garment extractor, pose-ref, expression-ref, natural OOTD pose filter & 8-ref limit all green)');
 } finally {
   s3Server?.close();
   db?.close();

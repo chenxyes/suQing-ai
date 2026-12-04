@@ -901,7 +901,7 @@ export function buildLayeredTryonPrompt({
 
   if (poseRefIndex) {
     parts.push(
-      `POSE & FRAMING REFERENCE ONLY (Image ${poseRefIndex}): Replicate ONLY the body posture, arm/hand gesture, head tilt, and camera framing angle from Image ${poseRefIndex}${chosenPose?.posePrompt ? ` (${chosenPose.posePrompt})` : ''}. STRICTLY IGNORE and NEVER copy the person's face, identity, hair, clothing, or background from Image ${poseRefIndex}. Perform the exact FACIAL EXPRESSION above.`,
+      `POSE & FRAMING REFERENCE ONLY (Image ${poseRefIndex}): Replicate the body posture, arm/hand gesture, and camera framing angle from Image ${poseRefIndex}${chosenPose?.posePrompt ? ` (${chosenPose.posePrompt})` : ''}, keeping limbs, knees, feet, and torso biomechanically natural and front-facing consistent. STRICTLY IGNORE and NEVER copy the mannequin/person's face, identity, hair, clothing, or background from Image ${poseRefIndex}. Perform the exact FACIAL EXPRESSION above.`,
     );
   } else {
     parts.push(
@@ -950,7 +950,8 @@ export function buildLayeredTryonPrompt({
   }
 
   parts.push(
-    'PHOTO REALISM: Candid authentic smartphone snapshot, natural room daylight, realistic fabric folds and natural unretouched skin texture matching Image 1, natural relaxed mouth and zero plastic AI smoothness.',
+    'ANATOMY & PROPORTIONS: Strictly maintain physically accurate natural human anatomy — head, shoulders, torso, hips, knees, legs, and feet must align in a coherent biomechanically natural direction (never reversed knees or feet, never 180-degree twisted torso or legs, natural grounded contact with floor or seat, well-proportioned limbs and natural five-finger hands).',
+    'PHOTO REALISM & SHARPNESS: Crisp, sharp in-focus modern smartphone photograph with high-definition detail on her face, eyes, eyelashes, hair strands, and garment fabric texture; bright clean natural room daylight, balanced exposure, zero motion blur, zero haziness or low-resolution softness, realistic unretouched skin texture matching Image 1, natural relaxed mouth and zero plastic AI smoothness.',
     ANTI_COLLAGE_PROMPT,
   );
 

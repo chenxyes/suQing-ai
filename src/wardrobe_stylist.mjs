@@ -192,6 +192,41 @@ export function isFullBodyFriendlyPose(pose) {
   return true;
 }
 
+const HIGH_DISTORTION_POSE_RE = /躺卧|仰卧|俯卧|侧卧|后仰|跪立|单膝跪|鸭子坐|蹲姿|踮脚蹲|前倾|扭身|双腿悬空|半躺|挺胸后仰/;
+const HIGH_DISTORTION_POSE_EN_RE = /\b(?:lying|prone|backbend|arching|kneeling|w-sitting|squatting|legs lifted|reclining|bending forward|hips pushed back)\b/i;
+
+/**
+ * 判断姿势是否适合日常自然全身/半身 OOTD 自主拍照（过滤仰卧/俯卧/后仰/鸭子坐/深蹲/剧烈扭转等高畸变风险姿势，保留手选自由）。
+ */
+export function isNaturalOotdPose(pose) {
+  if (!isFullBodyFriendlyPose(pose)) return false;
+  const labelText = `${pose.label || ''} ${pose.tag || ''} ${pose.descZh || ''}`;
+  if (HIGH_DISTORTION_POSE_RE.test(labelText)) return false;
+  if (HIGH_DISTORTION_POSE_EN_RE.test(String(pose.posePrompt || ''))) return false;
+  return true;
+}
+
+function pickBalancedNaturalPoses(allPoses = [], limit = 24) {
+  const natural = allPoses.filter(isNaturalOotdPose);
+  const fullBody = allPoses.filter(isFullBodyFriendlyPose);
+  const pool = natural.length >= 4 ? natural : (fullBody.length >= 4 ? fullBody : allPoses);
+  const shuffle = (arr) => [...arr].sort(() => Math.random() - 0.5);
+  const builtIn = shuffle(pool.filter(p => !p.isCustom));
+  const standing = shuffle(pool.filter(p => p.isCustom && /站姿/.test(`${p.tag || ''} ${p.label || ''}`)));
+  const sitting = shuffle(pool.filter(p => p.isCustom && !/站姿/.test(`${p.tag || ''} ${p.label || ''}`)));
+  const seen = new Set();
+  const merged = [];
+  for (const bucket of [builtIn.slice(0, 6), standing.slice(0, 10), sitting.slice(0, 8), pool]) {
+    for (const p of bucket) {
+      if (!p?.id || seen.has(p.id)) continue;
+      seen.add(p.id);
+      merged.push(p);
+      if (merged.length >= limit) return merged;
+    }
+  }
+  return merged;
+}
+
 function currentSeasonZh(now = new Date()) {
   const month = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', month: 'numeric' }).format(now));
   if (month >= 3 && month <= 5) return '春季';
@@ -263,11 +298,10 @@ export async function decideSuQingOutfitAndPose(companion, {
   const allPresets = allowPresets ? listOutfitPresets() : [];
   const allPoses = listPoses({ kind: 'solo' });
 
-  // 采样候选控制上下文体积；姿势优先筛选全身/镜面构图，避免晨间自主穿搭被上半身特写占满
+  // 采样候选控制上下文体积；姿势优先筛选自然日常站姿/坐姿全身构图，避开躺卧/后仰/鸭子坐/剧烈扭转等高畸变姿势
   const seasonalPresets = allPresets.filter(p => p.color === season || (p.styleTags || []).includes(season));
   const presetPool = [...seasonalPresets.slice(0, 14), ...allPresets.filter(p => !seasonalPresets.includes(p)).slice(0, 10)].slice(0, 20);
-  const fullBodyPoses = allPoses.filter(isFullBodyFriendlyPose);
-  const posePool = (fullBodyPoses.length >= 4 ? fullBodyPoses : allPoses).slice(0, 28);
+  const posePool = pickBalancedNaturalPoses(allPoses, 24);
   const exprPool = listPhotogenicExpressionsForMood(mood, 16);
 
   let todayScheduleText = '';

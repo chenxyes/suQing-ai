@@ -692,7 +692,8 @@ export function buildDatePhotoPrompt({
   }
 
   parts.push(
-    'PHOTO REALISM: Authentic unfiltered smartphone photograph, realistic natural lighting and shadows, genuine skin texture, zero plastic AI smoothness.',
+    'ANATOMY & PROPORTIONS: Strictly maintain physically accurate natural human anatomy — head, shoulders, torso, hips, knees, legs, and feet must align in a coherent biomechanically natural direction (never reversed knees or feet, never 180-degree twisted torso or legs, natural limbs and hands).',
+    'PHOTO REALISM & SHARPNESS: Crisp, sharp in-focus unfiltered smartphone photograph with clear detail on faces, eyes, hair, and clothing texture; realistic natural lighting and shadows, zero motion blur, genuine skin texture, zero plastic AI smoothness.',
     ANTI_COLLAGE_PROMPT,
   );
   return parts.filter(Boolean).join('\n');

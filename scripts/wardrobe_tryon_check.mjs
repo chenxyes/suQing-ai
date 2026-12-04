@@ -544,6 +544,8 @@ try {
   assert.equal(autoBuiltInRes.expressionId, customExpr8.id, '内置姿势未手选表情时也应自动抽选库内表情参考');
   assert.equal(autoBuiltInRefs.length, 3, '应自动挂载 1 人物 + 1 单品 + 1 表情共 3 张参考图');
   assert.ok(autoBuiltInPrompt.includes('FACIAL EXPRESSION REFERENCE ONLY (Image 3'), '内置姿势自动选中的表情也必须写入表情参考图绑定');
+  assert.ok(autoBuiltInPrompt.includes('ANATOMY & PROPORTIONS') && autoBuiltInPrompt.includes('never reversed knees or feet'), '试穿 Prompt 必须包含肢体防反向解剖约束');
+  assert.ok(autoBuiltInPrompt.includes('zero motion blur'), '试穿 Prompt 必须包含清晰度对焦约束');
 
   database.deleteCustomPose(customPose8.id);
   database.deleteCustomExpression(customExpr8.id);
