@@ -1335,6 +1335,16 @@ html[data-theme="dark"] .dash-info-strip strong {
   height: 100%;
   display: block;
 }
+.wardrobe-lb-model-slot .wardrobe-splat-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: grab;
+  touch-action: none;
+}
+.wardrobe-lb-model-slot .wardrobe-splat-canvas:active {
+  cursor: grabbing;
+}
 .wardrobe-model-viewer {
   width: 100%;
   height: 100%;
@@ -1447,6 +1457,10 @@ html[data-theme="dark"] .dash-info-strip strong {
   border: 1px solid rgba(255, 255, 255, 0.25);
   backdrop-filter: blur(8px);
   cursor: pointer;
+}
+.wardrobe-3d-chip.is-3dgs {
+  background: linear-gradient(135deg, rgba(255, 118, 174, 0.88) 0%, rgba(168, 85, 247, 0.85) 100%);
+  border-color: rgba(255, 210, 232, 0.72);
 }
 .wardrobe-3d-chip:hover {
   background: #E0578A;

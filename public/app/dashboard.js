@@ -1744,6 +1744,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
   const lbModelWrap = document.getElementById('wardrobe-lb-model-wrap');
   const lbModelSlot = document.getElementById('wardrobe-lb-model-slot');
   const lbModelAutoRotate = document.getElementById('wardrobe-lb-model-autorotate');
+  const lbModelFlipY = document.getElementById('wardrobe-lb-model-flipy');
   const lbModelReset = document.getElementById('wardrobe-lb-model-reset');
   const lbEmptyStage = document.getElementById('wardrobe-lb-empty-stage');
   const lbEmptyIcon = document.getElementById('wardrobe-lb-empty-icon');
@@ -1766,6 +1767,8 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
   let catalogCache = null;
   let capabilities3dCache = null;
   let modelViewerLoadPromise = null;
+  let splatViewerLoadPromise = null;
+  let activeSplatController = null;
   let activeLightboxItem = null;
   let activeLightboxKind = 'tryon';
   const blobUrlCache = new Map();
@@ -1976,7 +1979,12 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         return capabilities3dCache;
       }
     } catch {}
-    return { veo_configured: false, veo_model: 'veo-3.1-generate-preview', r2_configured: false, max_upload_mb: 25 };
+    return { veo_configured: false, veo_model: 'veo-3.1-generate-preview', r2_configured: false, max_upload_mb: 40 };
+  }
+
+  function isSplatModelItem(it) {
+    const ref = String(it?.model_3d_public_url || it?.model_3d_path || '').toLowerCase();
+    return /\.splat(?:$|\?)/.test(ref);
   }
 
   function ensureModelViewerLoaded() {
@@ -1992,6 +2000,33 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         });
     }
     return modelViewerLoadPromise;
+  }
+
+  function ensureSplatViewerLoaded() {
+    if (!splatViewerLoadPromise) {
+      splatViewerLoadPromise = import('/app/splat-viewer.js?v=1').catch((err) => {
+        splatViewerLoadPromise = null;
+        throw err;
+      });
+    }
+    return splatViewerLoadPromise;
+  }
+
+  async function fetchAuthedMediaArrayBuffer(proxyUrl, { publicUrl = '' } = {}) {
+    if (publicUrl && /^https?:\/\//i.test(publicUrl)) {
+      try {
+        const direct = await fetch(publicUrl, { mode: 'cors' });
+        if (direct.ok) {
+          const buf = await direct.arrayBuffer();
+          if (buf.byteLength >= 64) return buf;
+        }
+      } catch { /* fallback to authed proxy */ }
+    }
+    const resp = await fetch(proxyUrl, { headers: { Authorization: 'Bearer ' + token } });
+    if (!resp.ok) throw new Error('媒体加载失败 HTTP ' + resp.status);
+    const buf = await resp.arrayBuffer();
+    if (buf.byteLength < 64) throw new Error('媒体文件为空');
+    return buf;
   }
 
   async function fetchAuthedMediaBlobUrl(proxyUrl, { publicUrl = '' } = {}) {
@@ -2054,7 +2089,12 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     lbImg?.classList.add('hidden');
     lbVideoWrap?.classList.add('hidden');
     lbModelWrap?.classList.add('hidden');
+    lbModelFlipY?.classList.add('hidden');
     lbEmptyStage?.classList.add('hidden');
+    if (activeSplatController) {
+      try { activeSplatController.destroy(); } catch {}
+      activeSplatController = null;
+    }
     if (lbVideoWrap) delete lbVideoWrap.dataset.dragScrubActive;
     if (lbVideo) {
       try { lbVideo.pause(); } catch {}
@@ -2092,10 +2132,13 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     }
   });
 
-  async function downloadColabNotebook() {
+  async function downloadColabNotebook(kind = '3dgs') {
+    const is3dgs = kind === '3dgs';
+    const endpoint = is3dgs ? '/api/wardrobe/colab-3dgs-notebook' : '/api/wardrobe/colab-notebook';
+    const fileName = is3dgs ? 'suqing_wardrobe_3dgs_colab.ipynb' : 'suqing_wardrobe_3d_colab.ipynb';
     try {
-      setLbStatus('正在下载 Google Colab Pro 批量建 3D 脚本 (.ipynb)…');
-      const r = await fetch('/api/wardrobe/colab-notebook', {
+      setLbStatus('正在下载 ' + fileName + ' …');
+      const r = await fetch(endpoint, {
         headers: { Authorization: 'Bearer ' + token },
       });
       if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -2103,14 +2146,34 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = 'suqing_wardrobe_3d_colab.ipynb';
+      link.download = fileName;
       document.body.appendChild(link);
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setLbStatus('✓ 已下载 suqing_wardrobe_3d_colab.ipynb，上传到 Google Colab 开启 L4/T4 GPU 即可批量转 3D！');
+      setLbStatus(
+        is3dgs
+          ? '✓ 已下载 ' + fileName + '：把 Flow 生成的 360° MP4 上传进去，L4 GPU 即可重建真人高颜值 .splat 真 3D！'
+          : '✓ 已下载 ' + fileName + '：适合将透明白底平铺商品图转为 .glb 单品藏品。',
+      );
     } catch (e) {
       setLbStatus('下载 Colab 脚本失败：' + e.message, true);
+    }
+  }
+
+  async function copyFlowOrbitPrompt(item) {
+    const outfit = String(item?.visual_prompt || item?.name || 'her exact full-body outfit').replace(/\s+/g, ' ').trim().slice(0, 180);
+    const promptText = [
+      'Static frozen full-body standing pose from the reference image.',
+      `Keep her exact face, hairstyle, body proportions, and full outfit (${outfit}) completely still and unchanged like a fashion mannequin in mid-pose.`,
+      'Smooth, steady 360-degree camera orbit circling completely around her from front to left side to back to right side and back to front at constant eye-level distance.',
+      'Even bright studio lighting, plain softly textured clean neutral studio backdrop, crisp sharp focus on every frame, no morphing, no zoom, no cut.',
+    ].join(' ');
+    try {
+      await navigator.clipboard.writeText(promptText);
+      setLbStatus('✓ 已复制「Google Flow 360° 固定姿态环拍」专用提示词！在 Flow 上传试穿照 + 粘贴此词生 MP4，既可左右拖拽，又能喂给 Colab 重建真 3DGS (.splat)。');
+    } catch {
+      setLbStatus('请手动复制 Flow 提示词：' + promptText);
     }
   }
 
@@ -2138,21 +2201,23 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
   async function uploadRaw3dBinary(item, file, endpointKind) {
     const isVideo = endpointKind === 'turntable';
     if (!file) return;
-    if (file.size > 25 * 1024 * 1024) {
-      setLbStatus('文件超过 25MB 上限，请压缩后再上传', true);
+    if (file.size > 40 * 1024 * 1024) {
+      setLbStatus('文件超过 40MB 上限，请压缩后再上传', true);
       return;
     }
     const route = isVideo
       ? '/api/companions/' + companionId + '/wardrobe/' + item.id + '/turntable-upload'
       : '/api/companions/' + companionId + '/wardrobe/' + item.id + '/model-3d';
-    setLbStatus(isVideo ? '正在上传 360° 视频并同步 CDN…' : '正在上传 .glb 3D 模型并同步 CDN…');
+    const isSplat = /\.splat$/i.test(file.name || '');
+    setLbStatus(isVideo ? '正在上传 360° 视频并同步 CDN…' : (isSplat ? '正在上传 3DGS (.splat) 点云模型并同步 CDN…' : '正在上传 .glb 3D 模型并同步 CDN…'));
     Array.from(lbActions?.querySelectorAll('button') || []).forEach(b => { b.disabled = true; });
     try {
       const r = await fetch(route, {
         method: 'POST',
         headers: {
           Authorization: 'Bearer ' + token,
-          'Content-Type': file.type || (isVideo ? 'video/mp4' : 'model/gltf-binary'),
+          'Content-Type': file.type || (isVideo ? 'video/mp4' : (isSplat ? 'application/octet-stream' : 'model/gltf-binary')),
+          'X-File-Name': encodeURIComponent(file.name || ''),
         },
         body: file,
       });
@@ -2161,7 +2226,11 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       const nextItem = out.data?.item || out.item;
       if (nextItem) replaceCachedWardrobeItem(nextItem);
       await openLightbox(nextItem || item, endpointKind);
-      setLbStatus(isVideo ? '✓ 360° 环拍视频已上线！' : '✓ 3D 模型 (.glb) 已上线，试试拖拽旋转和滚轮缩放吧！');
+      setLbStatus(
+        isVideo
+          ? '✓ 360° 环拍视频已上线！'
+          : (isSplat ? '✓ 3DGS (.splat) 真人高颜值 3D 模型已上线，支持上下左右任意角度拖拽与缩放！' : '✓ 3D 模型 (.glb) 已上线，试试拖拽旋转和滚轮缩放吧！'),
+      );
     } catch (e) {
       setLbStatus('上传失败：' + e.message, true);
       Array.from(lbActions?.querySelectorAll('button') || []).forEach(b => { b.disabled = false; });
@@ -2309,68 +2378,101 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
             appendActionBtn('✨ Veo 生成（需先配 Gemini Key）', '', () => handleVeoGenerate(it));
           }
           appendActionBtn('📤 上传 Flow 360° MP4', cap.veo_configured ? '' : 'is-primary', () => lbVideoFile?.click());
+          appendActionBtn('📋 复制 Flow 360° 提示词', '', () => copyFlowOrbitPrompt(it));
         }
         return;
       }
 
       if (kind === 'model3d') {
         if (hasModel3d && lbModelWrap && lbModelSlot) {
+          const isSplat = isSplatModelItem(it);
           lbModelWrap.classList.remove('hidden');
-          setLbStatus('正在加载 3D 交互引擎…');
+          setLbStatus(isSplat ? '正在初始化 WebGL2 3DGS 点云引擎…' : '正在加载 3D 交互引擎…');
           try {
-            await ensureModelViewerLoaded();
             const directUrl = itemImageUrl(it, 'model3d');
             const proxyUrl = itemImageUrl(it, 'model3d', { forceProxy: true });
-            const srcUrl = await fetchAuthedMediaBlobUrl(proxyUrl, {
-              publicUrl: /^https?:\/\//i.test(directUrl) ? directUrl : '',
-            });
-            if (activeLightboxKind !== 'model3d' || activeLightboxItem?.id !== it.id) return;
-            setLbStatus('');
-            const mv = document.createElement('model-viewer');
-            mv.className = 'wardrobe-model-viewer';
-            mv.setAttribute('src', srcUrl);
-            mv.setAttribute('alt', it.name + ' 3D 模型');
-            mv.setAttribute('camera-controls', '');
-            mv.setAttribute('auto-rotate', '');
-            mv.setAttribute('auto-rotate-delay', '400');
-            mv.setAttribute('shadow-intensity', '0.85');
-            mv.setAttribute('exposure', '1.05');
-            mv.setAttribute('environment-image', 'neutral');
-            mv.setAttribute('touch-action', 'pan-y');
-            lbModelSlot.innerHTML = '';
-            lbModelSlot.appendChild(mv);
+            if (isSplat) {
+              const [{ mountSplatViewer }, arrayBuf] = await Promise.all([
+                ensureSplatViewerLoaded(),
+                fetchAuthedMediaArrayBuffer(proxyUrl, {
+                  publicUrl: /^https?:\/\//i.test(directUrl) ? directUrl : '',
+                }),
+              ]);
+              if (activeLightboxKind !== 'model3d' || activeLightboxItem?.id !== it.id) return;
+              const ctrl = mountSplatViewer(lbModelSlot, arrayBuf, { autoRotate: true, flipY: false });
+              activeSplatController = ctrl;
+              setLbStatus('✓ 已加载 3DGS 高斯点云（' + (ctrl.getSplatCount() / 1000).toFixed(1) + 'k splats），支持上下左右全向拖拽旋转与缩放');
+              let autoSpin = true;
+              if (lbModelAutoRotate) {
+                lbModelAutoRotate.textContent = '⟳ 自动转: 开';
+                lbModelAutoRotate.onclick = () => {
+                  autoSpin = !autoSpin;
+                  ctrl.setAutoRotate(autoSpin);
+                  lbModelAutoRotate.textContent = autoSpin ? '⟳ 自动转: 开' : '⟳ 自动转: 关';
+                };
+              }
+              if (lbModelFlipY) {
+                lbModelFlipY.classList.remove('hidden');
+                lbModelFlipY.onclick = () => ctrl.toggleFlipY();
+              }
+              if (lbModelReset) {
+                lbModelReset.onclick = () => ctrl.resetCamera();
+              }
+            } else {
+              await ensureModelViewerLoaded();
+              const srcUrl = await fetchAuthedMediaBlobUrl(proxyUrl, {
+                publicUrl: /^https?:\/\//i.test(directUrl) ? directUrl : '',
+              });
+              if (activeLightboxKind !== 'model3d' || activeLightboxItem?.id !== it.id) return;
+              setLbStatus('');
+              const mv = document.createElement('model-viewer');
+              mv.className = 'wardrobe-model-viewer';
+              mv.setAttribute('src', srcUrl);
+              mv.setAttribute('alt', it.name + ' 3D 模型');
+              mv.setAttribute('camera-controls', '');
+              mv.setAttribute('auto-rotate', '');
+              mv.setAttribute('auto-rotate-delay', '400');
+              mv.setAttribute('shadow-intensity', '0.85');
+              mv.setAttribute('exposure', '1.05');
+              mv.setAttribute('environment-image', 'neutral');
+              mv.setAttribute('touch-action', 'pan-y');
+              lbModelSlot.innerHTML = '';
+              lbModelSlot.appendChild(mv);
 
-            let autoSpin = true;
-            if (lbModelAutoRotate) {
-              lbModelAutoRotate.textContent = '⟳ 自动转: 开';
-              lbModelAutoRotate.onclick = () => {
-                autoSpin = !autoSpin;
-                if (autoSpin) mv.setAttribute('auto-rotate', '');
-                else mv.removeAttribute('auto-rotate');
-                lbModelAutoRotate.textContent = autoSpin ? '⟳ 自动转: 开' : '⟳ 自动转: 关';
-              };
-            }
-            if (lbModelReset) {
-              lbModelReset.onclick = () => {
-                mv.cameraOrbit = 'auto auto auto';
-                mv.fieldOfView = 'auto';
-              };
+              let autoSpin = true;
+              if (lbModelAutoRotate) {
+                lbModelAutoRotate.textContent = '⟳ 自动转: 开';
+                lbModelAutoRotate.onclick = () => {
+                  autoSpin = !autoSpin;
+                  if (autoSpin) mv.setAttribute('auto-rotate', '');
+                  else mv.removeAttribute('auto-rotate');
+                  lbModelAutoRotate.textContent = autoSpin ? '⟳ 自动转: 开' : '⟳ 自动转: 关';
+                };
+              }
+              if (lbModelReset) {
+                lbModelReset.onclick = () => {
+                  mv.cameraOrbit = 'auto auto auto';
+                  mv.fieldOfView = 'auto';
+                };
+              }
             }
           } catch (e) {
             setLbStatus('3D 模型加载失败：' + e.message, true);
           }
-          appendActionBtn('📤 替换 .glb 模型', '', () => lbGlbFile?.click());
-          appendActionBtn('📓 下载 Colab Pro 脚本', '', downloadColabNotebook);
+          appendActionBtn('📤 替换 .splat / .glb', '', () => lbGlbFile?.click());
+          appendActionBtn('✨ Colab 3DGS 脚本（真人→.splat）', '', () => downloadColabNotebook('3dgs'));
           appendActionBtn('🗑 移除 3D', 'is-danger', () => delete3dAsset(it, 'model3d'));
         } else {
           if (lbEmptyStage) lbEmptyStage.classList.remove('hidden');
           if (lbEmptyIcon) lbEmptyIcon.textContent = '🧊';
-          if (lbEmptyTitle) lbEmptyTitle.textContent = '还没挂载单品真 3D 模型 (.glb)';
+          if (lbEmptyTitle) lbEmptyTitle.textContent = '还没挂载真人 3DGS (.splat) 或 .glb 模型';
           if (lbEmptyDesc) {
-            lbEmptyDesc.textContent = '可用你的 Google AI Pro（每月 200 计算单元）打开配套 Colab Pro GPU 脚本一键批量把衣橱转成 .glb，也可直接上传本地 .glb 模型！';
+            lbEmptyDesc.textContent = '推荐路线 B：先复制提示词去 Google Flow 将试穿照生为 360° 视频，再在 Colab L4 运行 3DGS 脚本一键转出真人高颜值 .splat 模型，网页即可上下左右立体旋转！';
           }
-          appendActionBtn('🧊 上传 3D 模型 (.glb)', 'is-primary', () => lbGlbFile?.click());
-          appendActionBtn('📓 下载 Colab Pro 批量脚本', '', downloadColabNotebook);
+          appendActionBtn('🧊 上传 3D (.splat / .glb)', 'is-primary', () => lbGlbFile?.click());
+          appendActionBtn('✨ 下载 Colab 3DGS 脚本', '', () => downloadColabNotebook('3dgs'));
+          appendActionBtn('📋 复制 Flow 360° 提示词', '', () => copyFlowOrbitPrompt(it));
+          appendActionBtn('📓 单品 .glb 脚本', '', () => downloadColabNotebook('glb'));
         }
       }
     }
@@ -2805,6 +2907,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       const hasSource = !!it.source_image_path;
       const hasTurntable = !!(it.turntable_public_url || it.turntable_video_path);
       const hasModel3d = !!(it.model_3d_public_url || it.model_3d_path);
+      const isSplat3d = isSplatModelItem(it);
       const defaultMode = hasTryon ? 'tryon' : 'source';
       const curMode = cellViewMode.get(it.id) || defaultMode;
       const otherMode = curMode === 'tryon' ? 'source' : 'tryon';
@@ -2822,8 +2925,8 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         '<button type="button" data-act="open-360" class="wardrobe-3d-chip" title="' + (hasTurntable ? '查看 360° 环拍展示' : '制作或上传 360° 环拍') + '">' +
           (hasTurntable ? '🎬 360°' : '🎬 环拍') +
         '</button>' +
-        '<button type="button" data-act="open-3d" class="wardrobe-3d-chip" title="' + (hasModel3d ? '打开交互式 3D 模型 (.glb)' : '挂载或 Colab 批量生成 .glb 3D 模型') + '">' +
-          (hasModel3d ? '🧊 3D✓' : '🧊 3D') +
+        '<button type="button" data-act="open-3d" class="wardrobe-3d-chip' + (isSplat3d ? ' is-3dgs' : '') + '" title="' + (isSplat3d ? '打开 3DGS 真人高颜值 3D 模型 (.splat)' : hasModel3d ? '打开交互式 3D 模型 (.glb)' : '上传 .splat / .glb 3D 模型或下载 Colab 3DGS 脚本') + '">' +
+          (isSplat3d ? '🧊 3DGS' : (hasModel3d ? '🧊 3D✓' : '🧊 3D')) +
         '</button>' +
       '</div>';
 
@@ -3836,6 +3939,8 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     syncThemeLabel();
   });
 
+  let heroRefreshSeq = 0;
+
   async function refreshHeroStage() {
     const stage = document.getElementById('dash-hero-stage');
     const imgEl = document.getElementById('dash-hero-img');
@@ -3846,6 +3951,27 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     const chipsEl = document.getElementById('dash-hero-chips');
     if (!stage || !imgEl || !companionId || !token) return;
 
+    const seq = ++heroRefreshSeq;
+    const isStale = () => seq !== heroRefreshSeq;
+
+    const stopHeroVideo = () => {
+      if (!videoEl) return;
+      videoEl.onloadeddata = null;
+      videoEl.onerror = null;
+      delete videoEl.dataset.loadedSig;
+      delete stage.dataset.dragScrubActive;
+      stage.classList.remove('is-360-active');
+      pill360El?.classList.add('hidden');
+      try { videoEl.pause(); } catch {}
+      videoEl.classList.add('hidden');
+      videoEl.removeAttribute('src');
+      if (videoEl.dataset.blobUrl) {
+        try { URL.revokeObjectURL(videoEl.dataset.blobUrl); } catch {}
+        delete videoEl.dataset.blobUrl;
+      }
+      try { videoEl.load(); } catch {}
+    };
+
     try {
       const [wRes, dRes] = await Promise.all([
         fetch('/api/companions/' + companionId + '/wardrobe', { headers: { Authorization: 'Bearer ' + token } }),
@@ -3853,18 +3979,36 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       ]);
       const wJson = await wRes.json().catch(() => ({}));
       const dJson = await dRes.json().catch(() => ({}));
+      if (isStale()) return;
+
       const items = (wJson.ok && wJson.data && wJson.data.items) || [];
       const wearing = items.filter(it => it.status === 'wearing');
-      // 左侧人物主舞台优先展示在穿含 360° 环拍或试穿照的单品，绝不把无头商品平铺图顶上人物展台
-      const heroItem = wearing.find(it => (it.turntable_public_url || it.turntable_video_path) && (it.tryon_public_url || it.tryon_image_path))
-        || wearing.find(it => it.tryon_public_url || it.tryon_image_path)
-        || items.find(it => it.tryon_public_url || it.tryon_image_path)
-        || null;
+      const hasTryon = (it) => Boolean(it && (it.tryon_public_url || it.tryon_image_path));
+      const hasTurntable = (it) => Boolean(it && (it.turntable_public_url || it.turntable_video_path));
+      const primaryWearing = wearing[0] || null;
+      const wearingWithTryon = wearing.find(hasTryon) || null;
+      // 左侧人物主舞台严格跟随当前在穿穿搭：
+      // - 有在穿单品时只展示当前在穿且有试穿照的最新单品；若新换上的衣服尚未拍试穿照，则回退展示人物定妆照，绝不回退到已脱下单品的旧照/旧视频
+      // - 仅当一件衣服都未穿时，才回退展示最近一件含试穿照的藏品（静态图，不自动播旧视频）
+      const heroItem = wearingWithTryon || (!wearing.length ? (items.find(hasTryon) || null) : null);
       const activeDate = (dJson.ok && dJson.data && dJson.data.activeSession) || null;
+
+      // 仅当主舞台单品处于在穿状态且为最新穿上的主单品时才点亮 360° 环拍视频，绝不让旧单品视频继续占位
+      const hasHero360 = Boolean(
+        videoEl &&
+        heroItem &&
+        heroItem.status === 'wearing' &&
+        primaryWearing &&
+        Number(heroItem.id) === Number(primaryWearing.id) &&
+        hasTurntable(heroItem)
+      );
+      if (!hasHero360) {
+        stopHeroVideo();
+      }
 
       let directCdnUrl = '';
       let imgUrl = '';
-      if (heroItem && (heroItem.tryon_public_url || heroItem.tryon_image_path)) {
+      if (heroItem && hasTryon(heroItem)) {
         if (heroItem.tryon_public_url && /^https?:\/\//i.test(heroItem.tryon_public_url)) {
           directCdnUrl = heroItem.tryon_public_url;
         }
@@ -3877,9 +4021,9 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
 
       const loadHeroViaProxy = async () => {
         const imgResp = await fetch(imgUrl, { headers: { Authorization: 'Bearer ' + token } });
-        if (!imgResp.ok) return;
+        if (!imgResp.ok || isStale()) return;
         const blob = await imgResp.blob();
-        if (blob.size < 64) return;
+        if (blob.size < 64 || isStale()) return;
         if (imgEl.dataset.blobUrl) {
           try { URL.revokeObjectURL(imgEl.dataset.blobUrl); } catch {}
         }
@@ -3893,18 +4037,19 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       if (directCdnUrl) {
         let retried = false;
         imgEl.onerror = () => {
-          if (retried) return;
+          if (retried || isStale()) return;
           retried = true;
           loadHeroViaProxy().catch(() => {});
         };
         imgEl.src = directCdnUrl;
         stage.classList.remove('hidden');
       } else {
+        imgEl.onerror = null;
         await loadHeroViaProxy();
+        if (isStale()) return;
       }
 
-      // 若当前主舞台单品配有 360° 环拍视频，自动点亮并支持鼠标/手指左右拖拽旋转
-      const hasHero360 = Boolean(videoEl && heroItem && (heroItem.turntable_public_url || heroItem.turntable_video_path));
+      // 若当前在穿主单品配有 360° 环拍视频，自动点亮并支持鼠标/手指左右拖拽旋转
       if (hasHero360) {
         window.__bindDragScrubVideo?.(stage, videoEl);
         const directVideoUrl = (heroItem.turntable_public_url && /^https?:\/\//i.test(heroItem.turntable_public_url))
@@ -3914,6 +4059,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         const videoSig = heroItem.id + ':' + (heroItem.turntable_public_url || heroItem.turntable_video_path);
 
         const revealHeroVideo = () => {
+          if (isStale()) return;
           videoEl.classList.remove('hidden');
           imgEl.classList.add('hidden');
           pill360El?.classList.remove('hidden');
@@ -3923,17 +4069,18 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         };
 
         if (videoEl.dataset.loadedSig !== videoSig) {
+          stopHeroVideo();
           videoEl.dataset.loadedSig = videoSig;
           let videoFallbackDone = false;
           videoEl.onloadeddata = revealHeroVideo;
           videoEl.onerror = async () => {
-            if (videoFallbackDone) return;
+            if (videoFallbackDone || isStale()) return;
             videoFallbackDone = true;
             try {
               const r = await fetch(proxyVideoUrl, { headers: { Authorization: 'Bearer ' + token } });
-              if (!r.ok) return;
+              if (!r.ok || isStale()) return;
               const blob = await r.blob();
-              if (blob.size < 128) return;
+              if (blob.size < 128 || isStale()) return;
               if (videoEl.dataset.blobUrl) {
                 try { URL.revokeObjectURL(videoEl.dataset.blobUrl); } catch {}
               }
@@ -3950,15 +4097,9 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         } else if (videoEl.readyState >= 2) {
           revealHeroVideo();
         }
-      } else if (videoEl) {
-        delete videoEl.dataset.loadedSig;
-        delete stage.dataset.dragScrubActive;
-        stage.classList.remove('is-360-active');
-        pill360El?.classList.add('hidden');
-        try { videoEl.pause(); } catch {}
-        videoEl.classList.add('hidden');
-        videoEl.removeAttribute('src');
       }
+
+      if (isStale()) return;
 
       if (badgeEl) {
         if (activeDate) {

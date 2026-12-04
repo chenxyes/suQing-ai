@@ -16,7 +16,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="stylesheet" href="/app/tailwind.css?v=43" />
   <link rel="stylesheet" href="/app/glass.css?v=43" />
-  <link rel="stylesheet" href="/app/dashboard.css?v=46" />
+  <link rel="stylesheet" href="/app/dashboard.css?v=47" />
   <link rel="stylesheet" href="/app/stickers.css?v=35" />
   <script src="/app/theme.js" defer></script>
   <script src="/app/shared.js" defer></script>
@@ -785,6 +785,7 @@
                       <span class="wardrobe-lb-drag-hint">🧊 拖拽旋转 · 滚轮/双指缩放</span>
                       <div class="wardrobe-lb-hud-group">
                         <button id="wardrobe-lb-model-autorotate" type="button" class="wardrobe-lb-hud-btn">⟳ 自动转: 开</button>
+                        <button id="wardrobe-lb-model-flipy" type="button" class="wardrobe-lb-hud-btn hidden">↕ 翻转</button>
                         <button id="wardrobe-lb-model-reset" type="button" class="wardrobe-lb-hud-btn">⟲ 复位</button>
                       </div>
                     </div>
@@ -808,7 +809,7 @@
                   <div id="wardrobe-lb-status" class="wardrobe-lb-status hidden"></div>
                 </div>
                 <input id="wardrobe-lb-video-file" type="file" accept="video/mp4,video/webm,.mp4,.webm" class="hidden" />
-                <input id="wardrobe-lb-glb-file" type="file" accept=".glb,model/gltf-binary" class="hidden" />
+                <input id="wardrobe-lb-glb-file" type="file" accept=".splat,.glb,model/gltf-binary,application/octet-stream" class="hidden" />
               </div>
             </div>
 
@@ -1410,7 +1411,7 @@
   <div id="silent-orb" role="button" tabindex="0" aria-label="退出沉默陪伴模式" title="沉默陪伴模式开启中 · 点击退出"></div>
   <script src="/vendor/lucide.min.js" defer></script>
   <script src="/app/pose-previews.js?v=43" defer></script>
-  <script src="/app/dashboard.js?v=52" defer></script>
+  <script src="/app/dashboard.js?v=54" defer></script>
   <script src="/app/dashboard-model-drawer.js?v=35" defer></script>
   <script src="/app/stickers.js?v=35" defer></script>
 </body>

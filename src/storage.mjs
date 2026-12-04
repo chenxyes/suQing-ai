@@ -249,10 +249,11 @@ export async function testR2Connection(cfg = getR2Config()) {
 }
 
 export function mimeFromFilename(name = '') {
-  const lower = String(name || '').toLowerCase();
+  const lower = String(name || '').toLowerCase().split('?')[0];
   if (lower.endsWith('.mp4')) return 'video/mp4';
   if (lower.endsWith('.webm')) return 'video/webm';
   if (lower.endsWith('.glb')) return 'model/gltf-binary';
+  if (lower.endsWith('.splat')) return 'application/octet-stream';
   if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
   if (lower.endsWith('.webp')) return 'image/webp';
   if (lower.endsWith('.gif')) return 'image/gif';
