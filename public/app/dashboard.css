@@ -1219,16 +1219,15 @@ html[data-theme="dark"] .dash-info-strip strong {
   align-items: center;
   justify-content: center;
   padding: 18px;
-  background: var(--gw-paper-2);
-  backdrop-filter: none;
+  background: rgba(11, 14, 20, 0.72);
   backdrop-filter: none;
 }
 .wardrobe-lightbox.hidden { display: none; }
 .wardrobe-lightbox-card {
   position: relative;
   width: 100%;
-  max-width: 440px;
-  max-height: 90vh;
+  max-width: 480px;
+  max-height: 92vh;
   display: flex;
   flex-direction: column;
   border-radius: 0;
@@ -1236,22 +1235,277 @@ html[data-theme="dark"] .dash-info-strip strong {
   background: var(--gw-paper-2);
   border: 1px solid var(--gw-rule);
   box-shadow: none;
-  color: var(--gw-paper);
+  color: var(--gw-ink);
 }
 .wardrobe-lightbox-imgwrap {
   position: relative;
-  background: var(--gw-paper-2);
+  background: var(--gw-paper);
+  border-bottom: 1px solid var(--gw-rule-soft);
   display: flex;
   align-items: center;
   justify-content: center;
-  max-height: 68vh;
+  min-height: 280px;
+  max-height: 66vh;
   overflow: hidden;
 }
 .wardrobe-lightbox-imgwrap img {
   max-width: 100%;
-  max-height: 68vh;
+  max-height: 66vh;
   object-fit: contain;
   display: block;
+}
+.wardrobe-lightbox-imgwrap img.hidden {
+  display: none;
+}
+.wardrobe-lb-close-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 25;
+  width: 32px;
+  height: 32px;
+  border-radius: 0;
+  background: var(--gw-paper-2);
+  color: var(--gw-ink);
+  font-size: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  border: 1px solid var(--gw-rule);
+}
+.wardrobe-lb-close-btn:hover {
+  background: var(--gw-blue);
+  color: var(--gw-on-blue);
+  border-color: var(--gw-blue);
+}
+.wardrobe-lightbox-foot {
+  padding: 12px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.wardrobe-lightbox-headrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.wardrobe-lb-tab {
+  padding: 4px 10px;
+  border-radius: 0;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid var(--gw-rule-soft);
+  background: var(--gw-paper);
+  color: var(--gw-ink);
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+.wardrobe-lb-tab:hover {
+  border-color: var(--gw-blue);
+  color: var(--gw-blue);
+}
+.wardrobe-lb-tab.is-active {
+  background: var(--gw-blue);
+  border-color: var(--gw-blue);
+  color: var(--gw-on-blue);
+}
+.wardrobe-lb-video-wrap,
+.wardrobe-lb-model-wrap {
+  position: relative;
+  width: 100%;
+  height: 410px;
+  max-height: 62vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--gw-paper);
+}
+.wardrobe-lb-video-wrap.hidden,
+.wardrobe-lb-model-wrap.hidden,
+.wardrobe-lb-empty.hidden,
+.wardrobe-lb-actions.hidden,
+.wardrobe-lb-status.hidden {
+  display: none;
+}
+.wardrobe-lb-video-wrap { cursor: grab; touch-action: pan-y; user-select: none; }
+.wardrobe-lb-video-wrap:active { cursor: grabbing; }
+.wardrobe-lb-video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
+}
+.wardrobe-lb-model-slot {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.wardrobe-lb-model-slot .wardrobe-splat-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: grab;
+  touch-action: none;
+}
+.wardrobe-lb-model-slot .wardrobe-splat-canvas:active {
+  cursor: grabbing;
+}
+.wardrobe-model-viewer {
+  width: 100%;
+  height: 100%;
+  display: block;
+  background: transparent;
+  --poster-color: transparent;
+}
+.wardrobe-lb-stage-hud {
+  position: absolute;
+  inset: auto 10px 10px 10px;
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+}
+.wardrobe-lb-hud-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.wardrobe-lb-drag-hint {
+  padding: 4px 10px;
+  border-radius: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--gw-ink);
+  background: var(--gw-paper-2);
+  border: 1px solid var(--gw-rule);
+  backdrop-filter: none;
+}
+.wardrobe-lb-hud-btn {
+  pointer-events: auto;
+  padding: 4px 10px;
+  border-radius: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--gw-ink);
+  background: var(--gw-paper-2);
+  border: 1px solid var(--gw-rule);
+  backdrop-filter: none;
+  cursor: pointer;
+}
+.wardrobe-lb-hud-btn:hover {
+  background: var(--gw-blue);
+  color: var(--gw-on-blue);
+  border-color: var(--gw-blue);
+}
+.wardrobe-lb-empty {
+  width: 100%;
+  min-height: 290px;
+  padding: 28px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  background: var(--gw-paper);
+}
+.wardrobe-lb-empty-icon {
+  font-family: var(--gw-font-num);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1.2;
+  padding: 6px 12px;
+  border: 1px solid var(--gw-rule);
+  background: var(--gw-paper-2);
+  color: var(--gw-blue);
+  margin-bottom: 12px;
+}
+.wardrobe-lb-empty-title { font-size: 14px; font-weight: 700; color: var(--gw-ink); margin-bottom: 6px; }
+.wardrobe-lb-empty-desc { font-size: 11.5px; color: var(--gw-mute); max-width: 310px; line-height: 1.55; }
+.wardrobe-lb-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+}
+.wardrobe-lb-act-btn {
+  padding: 6px 11px;
+  border-radius: 0;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid var(--gw-rule-soft);
+  background: var(--gw-paper);
+  color: var(--gw-ink);
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+.wardrobe-lb-act-btn:hover {
+  border-color: var(--gw-blue);
+  color: var(--gw-blue);
+}
+.wardrobe-lb-act-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.wardrobe-lb-act-btn.is-primary {
+  background: var(--gw-blue);
+  border-color: var(--gw-blue);
+  color: var(--gw-on-blue);
+}
+.wardrobe-lb-act-btn.is-primary:hover {
+  background: var(--gw-blue-ink);
+  border-color: var(--gw-blue-ink);
+  color: var(--gw-on-blue);
+}
+.wardrobe-lb-act-btn.is-danger {
+  background: var(--gw-paper-2);
+  border-color: var(--gw-danger);
+  color: var(--gw-danger);
+}
+.wardrobe-lb-act-btn.is-danger:hover {
+  background: var(--gw-danger);
+  color: var(--gw-on-blue);
+}
+.wardrobe-lb-status {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--gw-blue-ink);
+}
+.wardrobe-lb-status.is-error {
+  color: var(--gw-danger);
+}
+.wardrobe-3d-badges {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.wardrobe-3d-chip {
+  padding: 2px 7px;
+  border-radius: 0;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--gw-ink);
+  background: var(--gw-paper-2);
+  border: 1px solid var(--gw-rule);
+  backdrop-filter: none;
+  cursor: pointer;
+}
+.wardrobe-3d-chip.is-3dgs {
+  background: var(--gw-blue);
+  border-color: var(--gw-blue);
+  color: var(--gw-on-blue);
+}
+.wardrobe-3d-chip:hover {
+  background: var(--gw-blue);
+  border-color: var(--gw-blue);
+  color: var(--gw-on-blue);
 }
 
 /* 暗色模式展柜 */
@@ -1330,13 +1584,45 @@ html[data-theme="dark"] .dash-hero-stage {
   border-color: var(--gw-rule-soft);
   box-shadow: none;
 }
-.dash-hero-stage img {
+.dash-hero-stage img,
+.dash-hero-video {
   width: 100%;
   height: 100%;
   object-fit: cover;
   object-position: center top;
   display: block;
   transition: transform 0.45s cubic-bezier(.16, 1, .3, 1);
+}
+.dash-hero-stage img.hidden,
+.dash-hero-video.hidden,
+.dash-hero-360-pill.hidden {
+  display: none;
+}
+.dash-hero-stage.is-360-active {
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+}
+.dash-hero-stage.is-360-active:active {
+  cursor: grabbing;
+}
+.dash-hero-360-pill {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 4;
+  padding: 1px 5px;
+  border-radius: 0;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  color: var(--gw-paper);
+  background: var(--gw-ink);
+  border: 0;
+  border-left: 1px solid var(--gw-rule);
+  border-bottom: 1px solid var(--gw-rule);
+  backdrop-filter: none;
 }
 .dash-hero-stage:hover img { transform: scale(1.03); }
 .dash-hero-overlay {

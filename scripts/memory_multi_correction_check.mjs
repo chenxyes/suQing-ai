@@ -27,15 +27,20 @@ const dependencies = {
 };
 async function load(file) {
   if (modules.has(file)) return modules.get(file);
-  const mod = new vm.SourceTextModule(readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8'), { context });
+  const mod = new vm.SourceTextModule(readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8'), { context, identifier: file });
   modules.set(file, mod);
   await mod.link(async spec => {
     if (spec === './memory_indexing.mjs') return load(spec.slice(2));
     if (!dependencies[spec]) throw new Error(`Unexpected dependency: ${spec}`);
+    const stubKey = `stub:${spec}`;
+    if (modules.has(stubKey)) return modules.get(stubKey);
     const values = dependencies[spec];
-    return new vm.SyntheticModule(Object.keys(values), function () {
+    const stub = new vm.SyntheticModule(Object.keys(values), function () {
       for (const [key, value] of Object.entries(values)) this.setExport(key, value);
-    }, { context });
+    }, { context, identifier: spec });
+    // Keep synthetic wrappers alive across Node 20 VM link/evaluate GC.
+    modules.set(stubKey, stub);
+    return stub;
   });
   return mod;
 }
