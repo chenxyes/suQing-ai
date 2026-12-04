@@ -85,10 +85,17 @@ async function chatCompleteWithRetry(args, { label = 'chat' } = {}) {
 
 // ─── 图像生成 ─────────────────────────────────────────────────────────────
 
-export async function generateImage(prompt, { size = '1024x1024', referenceImage = null } = {}) {
+export async function generateImage(prompt, {
+  size = '1024x1024',
+  referenceImage = null,
+  model = null,
+  inputFidelity = null,
+  background = null,
+  skipBeautify = false,
+} = {}) {
   const _t0 = Date.now();
   try {
-    const r = await imageGenerate(prompt, { size, referenceImage });
+    const r = await imageGenerate(prompt, { size, referenceImage, model, inputFidelity, background, skipBeautify });
     recordAiUsageEvent({ provider: process.env.IMAGE_PROVIDER, model: process.env.IMAGE_MODEL, capability: 'image', images: 1, latencyMs: Date.now() - _t0, status: 'ok' });
     return r;
   } catch (e) {

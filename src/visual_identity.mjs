@@ -159,8 +159,8 @@ export function buildVisualIdentitySpec({ companion = {}, persona = {}, emotionS
   return {
     // v1.10.42: 用具象视觉特征代替"adult mid-20s"硬编码。让模型画"非常
     // 年轻但成年看起来"，跟 photo_planner v1.10.41 prompt 对齐。
-    ageLook: 'very youthful first-year university freshman vibe, soft baby-faced look',
-    face: 'soft round full cheeks, large warm doe eyes, small delicate chin, dewy clear skin, gentle warm natural smile, fresh makeup-free complexion',
+    ageLook: 'fresh young adult early-twenties look, natural youthful proportions',
+    face: 'natural soft facial features, clear bright eyes, natural unretouched skin texture, relaxed natural expression, fresh makeup-free complexion',
     hair: `${hairColor} ${hairStyle} hair, stable across photos`,
     body: 'slim petite youthful frame, natural proportions, modest casual styling',
     style: `${clothing} clothing style, casual youthful daily wear`,

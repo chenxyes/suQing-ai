@@ -217,7 +217,12 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
       const effectiveText = imagePurpose === 'gift' && !/送|试穿|买|换上/.test(text)
         ? `${text}\n送你这个试试看`
         : text;
-      wardrobeOutcome = await handleInboundWardrobeTurn({ companion, userText: effectiveText, inboundImages });
+      wardrobeOutcome = await handleInboundWardrobeTurn({
+        companion,
+        userText: effectiveText,
+        inboundImages,
+        recentMessages: recentTurns.slice(-6),
+      });
       if (wardrobeOutcome?.contextNote) wardrobeNote = wardrobeOutcome.contextNote;
     } catch (e) { log('warn', `[Wardrobe] web turn hook failed: ${e.message}`); }
   }
@@ -283,6 +288,19 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
     return systemPrompt;
   }
 
+  const _lastPhotoTs = companion?.last_photo_at
+    ? new Date(String(companion.last_photo_at).replace(' ', 'T') + (String(companion.last_photo_at).includes('Z') ? '' : 'Z')).getTime()
+    : NaN;
+  const _recentlySentInTurns = (recentTurns || []).slice(-4).some(t =>
+    t?.role === 'assistant' && /\[已发送(?:今日穿搭)?照片\]|发了一张照片：|\[试穿照：|\[已(?:一起)?拍好并看过了/.test(String(t.content || '')),
+  );
+  const photoState = (wardrobeOutcome?.shouldSendTryonPhoto || dateOutcome?.triggerCyberPhoto || dateOutcome?.triggerDatePhoto || (Number.isFinite(_lastPhotoTs) && (Date.now() - _lastPhotoTs) < 5 * 60_000) || _recentlySentInTurns)
+    ? {
+        autoPhotoPending: Boolean(wardrobeOutcome?.shouldSendTryonPhoto || dateOutcome?.triggerCyberPhoto || dateOutcome?.triggerDatePhoto),
+        recentlySentPhoto: (Number.isFinite(_lastPhotoTs) && (Date.now() - _lastPhotoTs) < 5 * 60_000) || _recentlySentInTurns,
+      }
+    : null;
+
   const systemPrompt = grounded || (behaviorOn && crisisLevel === 'high') ? null : await buildLegacyWebPrompt();
   let reply;
   try {
@@ -291,7 +309,7 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
       : grounded ? (await generateGroundedReply({ companion, userText: text, history,
         memories, userProfile, behaviorPlan, arcState: arcCtx.arcState, probe, channel: 'web',
         personaFacts, preferences, dailySchedule, shapingHint, wardrobeHint, presenceHint, dateModeHint,
-        dateSession: dateOutcome?.activeSession || null, relationshipEvent,
+        dateSession: dateOutcome?.activeSession || null, relationshipEvent, photoState,
       })).reply : await generateReply(systemPrompt, history, text, {
       temperature: companion.temperature,
       max_tokens: companion.max_tokens,

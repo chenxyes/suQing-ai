@@ -583,7 +583,7 @@ async function decodeImageUrlToBuffer(rawUrl) {
 const DATE_EXPRESSION_POOL = [
   'genuine bright laughing smile with happily crinkled eyes, candid lively date atmosphere',
   'sweet playful slight head tilt with a warm dimpled smile and relaxed hand gesture (like a casual peace sign or holding a drink)',
-  'soft affectionate gaze toward the camera with a natural shy rosy smile, warm golden candid vibe',
+  'soft affectionate gaze toward the camera with a gentle natural smile, warm golden candid vibe',
   'cheerful relaxed candid smile caught mid-conversation, breezy authentic everyday energy',
 ];
 
@@ -621,13 +621,13 @@ export function buildDatePhotoPrompt({
 
   if (poseRefIndex) {
     parts.push(
-      `POSE & FRAMING REFERENCE ONLY (Image ${poseRefIndex}): Replicate ONLY the body posture, hand gestures, couple spacing, and camera framing from Image ${poseRefIndex}${chosenPose?.posePrompt ? ` (${chosenPose.posePrompt})` : ''}. STRICTLY IGNORE and NEVER copy any person's face, hair, identity, or outfit from Image ${poseRefIndex}. Expression: ${expressionCue}; fresh light everyday date makeup with natural glow.`,
+      `POSE & FRAMING REFERENCE ONLY (Image ${poseRefIndex}): Replicate ONLY the body posture, hand gestures, couple spacing, and camera framing from Image ${poseRefIndex}${chosenPose?.posePrompt ? ` (${chosenPose.posePrompt})` : ''}. STRICTLY IGNORE and NEVER copy any person's face, hair, identity, or outfit from Image ${poseRefIndex}. Expression: ${expressionCue}; clean natural everyday complexion matching Image 1 skin tone.`,
     );
   } else {
     parts.push(
       chosenPose?.posePrompt
-        ? `POSE & EXPRESSION (${chosenPose.label}): ${chosenPose.posePrompt}. Expression: ${expressionCue}; fresh light everyday date makeup with natural glow.`
-        : `EXPRESSION & DATE MAKEUP: ${expressionCue}; fresh light everyday date makeup with natural glow and soft rosy tint.`,
+        ? `POSE & EXPRESSION (${chosenPose.label}): ${chosenPose.posePrompt}. Expression: ${expressionCue}; clean natural everyday complexion matching Image 1 skin tone.`
+        : `EXPRESSION & NATURAL LOOK: ${expressionCue}; clean natural everyday complexion matching Image 1 real skin tone.`,
     );
   }
 
@@ -789,6 +789,7 @@ export async function generateDatePhoto(companion, session = null, {
     size: sceneRefIndex ? '1024x1024' : '1024x1536',
     referenceImage,
     inputFidelity: 'high',
+    skipBeautify: true,
   });
   const decoded = await decodeImageUrlToBuffer(rawUrl);
   if (!decoded?.buffer?.length) {

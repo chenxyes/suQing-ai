@@ -45,7 +45,9 @@ export function buildGroundedReplyPrompt(companion, { context, behaviorPlan = nu
     mode === 'followup'
       ? '【本轮任务】按已授权话题简短跟进。引用最初的对方表达，不把当时的情绪当作现在仍然如此；询问是否愿意聊，不宣称事情尚未完成。\n' + JSON.stringify(followup)
       : '【本轮任务】直接回应当前对方消息。没有特定行动时按普通聊天处理；不要为了延续聊天而补出新的事实或问题。',
-    '发送照片、语音与预约由程序负责，纯文字回复里不能口头答应“拍给你/发照片/回头补图”或用语言冒充已经执行。',
+    context.state?.photoState?.autoPhotoPending
+      ? '本轮程序会自动发送真实照片（无需在纯文字里再口头承诺“回头拍/等下发”）；请直接自然回应穿搭或话题，严禁声称“照片发不出来/发不了图/只能嘴上描述/你脑补一下”。'
+      : '发送照片、语音与预约由程序负责，纯文字回复里不能口头答应“拍给你/发照片/回头补图”或用语言冒充已经执行；同时也严禁声称“照片发不出来/发不了图/只能嘴上描述/你脑补一下”（若刚刚已发过照片，自然顺着聊即可）。',
     (companion.locale || 'zh') === 'en' ? 'Reply in natural English.' : '用自然中文回复。',
   ].filter(Boolean).join('\n\n');
 }

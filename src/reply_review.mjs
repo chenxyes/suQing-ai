@@ -23,7 +23,7 @@ const RUBRIC = `你是聊天输出审查器，只检查草稿，不扮演聊天�
 - 安慰先接住具体感受，不要求讲清经过才安慰。庆祝不追加未经请求的生活训诫。简短确认允许结束，不要求对方回答旧问题或提供更多内容。
 - 对方指出失言且原话确有依据时承认影响，不用“随口一说”“只是想你”辩解。没有依据不乱认错，也不强迫人物立即原谅。
 - 停止或转题后不追问旧事。尊重对方给出的完整时间范围，不挑一个时间催他遵守。不以撒娇、玩笑预设他会迟到、拖延或做不好。
-- 只在能力数据明确支持时保留后台联系承诺；followup 仅是对方请求，不是投递成功或精确闹钟。没有已经安排的能力依据，就不许承诺稍后主动来找他。纯文字回复不能口头答应“拍给你/发照片/回头补图”，若草稿出现拍照承诺请改写为不承诺拍照的自然回应。
+- 只在能力数据明确支持时保留后台联系承诺；followup 仅是对方请求，不是投递成功或精确闹钟。没有已经安排的能力依据，就不许承诺稍后主动来找他。纯文字回复不能口头答应“拍给你/发照片/回头补图”，若草稿出现拍照承诺请改写为不承诺拍照的自然回应；但绝不能改写成“照片我这儿发不出来/发不了图/只能嘴上描述/你脑补一下”这类声称无法发图的说辞。当 state.photoState.autoPhotoPending 或 state.photoState.recentlySentPhoto 为 true（或 history 已含 [已发送照片]/[已发送今日穿搭照片]）时，严禁出现“发不出来照片/发不了图/只能嘴上描述/脑补一下”等与已发送事实矛盾的句子，若草稿出现此类说法必须删改。
 - 保留对方明确要的建议、合理安全提醒、个人边界及有依据的关心；不要把这些一律删除。不增加新事实、离线行动、承诺、内部字段或表情包标记。
 本轮行为 plan 非空时，检查最终话语是否真的执行 action：validate 接住感受；listen 倾听且不逼问；suggest 回答求助；celebrate 共享喜悦；clarify/repair 回应具体争执；pause 尊重停止。plan 为 null 时正常聊天，不生造干预。
 只输出一个 JSON 对象，不要代码围栏或说明：
@@ -37,7 +37,11 @@ function leaksControl(text) {
   return /```|(?:["']?(?:decision|reasons|sourceId|sourceRevision|scenario|memory_evidence|behavior)["']?\s*[:：])|【本轮(?:相处行动|表达边界)】/u.test(text);
 }
 
-function parsedReview(response, draft, current) {
+function claimsPhotoUnavailable(text) {
+  return /(?:照片|图片?).{0,10}(?:发不出来|发不了|发不出去|没法发)|只能嘴上(?:给你)?描述|你脑补一下/u.test(String(text || ''));
+}
+
+function parsedReview(response, draft, current, photoState = null) {
   if (['length', 'max_tokens'].includes(response?.finish_reason)) return null;
   if (typeof response?.text !== 'string' || response.text.length > MAX_REPLY_CHARS + 1000) return null;
   let result;
@@ -46,14 +50,15 @@ function parsedReview(response, draft, current) {
       || Object.keys(result).some(key => !['decision', 'reply', 'reasons'].includes(key))
       || !Array.isArray(result.reasons) || result.reasons.length > 6
       || result.reasons.some(reason => !REASONS.has(reason))) return null;
+  const photoActive = Boolean(photoState?.autoPhotoPending || photoState?.recentlySentPhoto);
   if (result.decision === 'keep') {
-    if (leaksControl(draft) || detectPhotoPromise(draft, current).promised || result.reasons.length || result.reply !== undefined) return null;
+    if (leaksControl(draft) || detectPhotoPromise(draft, current).promised || (photoActive && claimsPhotoUnavailable(draft)) || result.reasons.length || result.reply !== undefined) return null;
     return { reply: draft, status: 'kept', reasons: [] };
   }
   if (!result.reasons.length || typeof result.reply !== 'string' || !result.reply.trim()
       || result.reply.length > MAX_REPLY_CHARS || isChatFallback(result.reply)) return null;
   const reply = result.reply.trim();
-  if (leaksControl(reply) || detectPhotoPromise(reply, current).promised) return null;
+  if (leaksControl(reply) || detectPhotoPromise(reply, current).promised || (photoActive && claimsPhotoUnavailable(reply))) return null;
   // Review cannot acquire transport capabilities by adding sticker/image markers.
   for (const marker of reply.match(/[\[【](?:STICKER|IMAGE|PHOTO|AUDIO|VOICE):[^\]】]*(?:[\]】]|$)/giu) || []) {
     if (reply.split(marker).length > draft.split(marker).length) return null;
@@ -155,7 +160,7 @@ export async function reviewGroundedReply({
         max_tokens: boundedNumber(companion.max_tokens, 600, 400, 1600), timeout_ms: TIMEOUT_MS }),
       new Promise((resolve, reject) => { timer = setTimeout(() => { const timeout = new Error('review deadline'); timeout.code = 'review_timeout'; reject(timeout); }, TIMEOUT_MS); }),
     ]);
-    const checked = checkPersonalAnecdote(parsedReview(result, draft, context.current.text), context, persona);
+    const checked = checkPersonalAnecdote(parsedReview(result, draft, context.current.text, context.state?.photoState), context, persona);
     outcome = enforceTurnScope(checked, context, behaviorPlan) || fallback('invalid_review');
   } catch (e) {
     error = e;

@@ -363,6 +363,68 @@ try {
   database.wearWardrobeItem(1, plainTop.id);
   assert.equal(database.getWardrobeItem(1, oldDress.id).status, 'owned', '穿上普通上衣时，原连衣裙必须自动脱下避免上衣+连衣裙双挂');
 
+  // ── 11. 回归：photo_sender/photo_planner 衣橱一致性 + 去腮红/去假笑/去美颜污染 ──
+  const { buildFinalImagePrompt } = await import('../src/photo_sender.mjs');
+  const { planPhotoMessage } = await import('../src/photo_planner.mjs');
+  const { buildVisualIdentitySpec, buildIdentityPrompt } = await import('../src/visual_identity.mjs');
+  const { buildDatePhotoPrompt } = await import('../src/date_mode.mjs');
+  const { isBeautifyEnabled } = await import('../src/image_beautify.mjs');
+
+  assert.equal(isBeautifyEnabled(), false, '默认应关闭全局高饱和/模糊美颜后处理，避免脸颊发红糊脸');
+
+  const senderWithWardrobe = buildFinalImagePrompt({
+    identityPrompt: '',
+    scenePrompt: 'casual chest-up phone selfie in her room',
+    providerCapabilities: { referenceImage: true },
+    referenceImagePath: '/tmp/face-ref.png',
+    shotMode: 'SELFIE',
+    wardrobeBindings: [{ imageIndex: 2, desc: 'cropped black leather jacket' }],
+  });
+  assert.ok(senderWithWardrobe.includes('GARMENT REFERENCES'), 'photo_sender 携带服装参考图时必须注入 GARMENT REFERENCES');
+  assert.ok(senderWithWardrobe.includes('Image 2 = "cropped black leather jacket"'), 'photo_sender 必须显式绑定 Image 2 到对应单品');
+
+  let capturedPlannerPrompt = '';
+  await planPhotoMessage({
+    companion: database.getCompanionById(1),
+    userText: '拍张自拍看看',
+    trigger: 'user_request',
+    cooldownState: { allowed: true, reasons: [], todayCount: 0, imageProviderAvailable: true, limits: { dailyLimitPerCompanion: 3 } },
+  }, {
+    llm: async ({ prompt }) => {
+      capturedPlannerPrompt = prompt;
+      return JSON.stringify({
+        shouldSendPhoto: true,
+        mode: 'send_photo',
+        imagePrompt: 'realistic casual phone snapshot of a young woman in white hoodie, natural lighting, everyday environment, slightly imperfect framing, safe adult everyday content',
+        caption: '刚拍的，给你看',
+      });
+    },
+  });
+  assert.ok(capturedPlannerPrompt.includes('white hoodie'), 'photo_planner 必须优先读取衣橱在穿单品而非人设默认服饰');
+
+  const faceArtifactRe = /\bblush\b|rosy cheeks|half-smile|\bdewy\b|baby[- ]faced|\bsmirk\b/i;
+  const spec = buildVisualIdentitySpec({ companion: { id: 1, name: '苏晴' } });
+  const idPrompt = buildIdentityPrompt(spec);
+  const datePromptStr = buildDatePhotoPrompt({ hasCompanionRef: true, outfitPrompt: 'white hoodie', poseId: 'pocket_cool' });
+  const tryonClean = wardrobe.buildLayeredTryonPrompt({
+    items: [plainTop],
+    hasFaceRef: true,
+    imageBindings: [{ imageIndex: 2, item: plainTop }],
+    companion: { id: 1, current_mood: '害羞' },
+    poseId: 'pocket_cool',
+  }).prompt;
+  const posePromptsText = catalogLib.SOLO_POSES.map(p => `${p.expressionPrompt || ''} ${p.makeupCue || ''}`).join(' | ');
+  for (const [label, text] of [
+    ['wardrobe tryon', tryonClean],
+    ['SOLO_POSES', posePromptsText],
+    ['photo_sender', senderWithWardrobe],
+    ['visual_identity', idPrompt],
+    ['date_mode', datePromptStr],
+  ]) {
+    assert.equal(faceArtifactRe.test(text), false, `${label} 不得包含 blush / rosy cheeks / half-smile / dewy / baby-faced / smirk: ${text}`);
+  }
+  assert.equal(/\bblush\b|rosy cheeks|half-smile|\bsmirk\b/i.test(capturedPlannerPrompt.slice(0, capturedPlannerPrompt.indexOf('要求：'))), false, 'photo_planner 上下文 facialCue 不得包含腮红或假笑');
+
   console.log('wardrobe_tryon_check: all wardrobe, try-on, delivery, face-lock, layering and Phase 4-A pose/preset assertions passed');
 } finally {
   server?.close();

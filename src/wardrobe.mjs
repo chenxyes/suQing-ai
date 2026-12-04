@@ -406,6 +406,7 @@ export async function handleInboundWardrobeTurn({
   companion,
   userText,
   inboundImages = [],
+  recentMessages = [],
   recognize = recognizeImage,
   extractFlatlay = undefined,
   visualRoot = DEFAULT_VISUAL_ROOT,
@@ -425,6 +426,7 @@ export async function handleInboundWardrobeTurn({
       const talkIntent = await classifyWardrobeTalkIntentSmart(userText, {
         allowLlm: allowLlmIntent,
         extractJson: extractJson || undefined,
+        recentMessages,
       });
       if (talkIntent?.kind === 'autonomous_style') {
         const picked = await decideSuQingOutfitAndPose(companion, {
@@ -436,6 +438,9 @@ export async function handleInboundWardrobeTurn({
           const poseLbl = picked.pose?.label ? `，拍照姿势选了「${picked.pose.label}」` : '';
           const noteLine = picked.stylistNote?.note ? `（你的搭配想法：${picked.stylistNote.note}）` : '';
           const safePoseId = picked.pose && isFullBodyFriendlyPose(picked.pose) ? picked.pose.id : null;
+          const photoLine = talkIntent.wantPhoto
+            ? '系统马上会自动发一张你的完整全身今日穿搭照给他，自然分享搭配小心思即可，绝对不要说“照片发不出来/只能嘴上描述/你脑补一下”，也不要口头说回头再拍。'
+            : '用你自己的第一人称自然和他分享你的搭配小心思。';
           return {
             intent: 'autonomous_style',
             item: picked.items[0],
@@ -443,7 +448,7 @@ export async function handleInboundWardrobeTurn({
             poseId: safePoseId,
             stylistNote: picked.stylistNote,
             shouldSendTryonPhoto: talkIntent.wantPhoto,
-            contextNote: `[系统提示：作为衣橱主理人，你刚刚自己挑好了今天的穿搭「${names}」${poseLbl}${noteLine}。用你自己的第一人称自然和他分享你的搭配小心思。]`,
+            contextNote: `[系统提示：作为衣橱主理人，你刚刚自己挑好了今天的穿搭「${names}」${poseLbl}${noteLine}。${photoLine}]`,
           };
         }
       }
@@ -461,7 +466,7 @@ export async function handleInboundWardrobeTurn({
             poseId: safePoseId,
             stylistNote,
             shouldSendTryonPhoto: true,
-            contextNote: `[系统提示：他想看你今天身上这身穿搭「${names}」，系统马上会自动发一张你的完整全身今日穿搭照给他，自然聊聊这身穿搭和感受即可，不用口头说回头再拍。]`,
+            contextNote: `[系统提示：他想看你今天身上这身穿搭「${names}」，系统马上会自动发一张你的完整全身今日穿搭照给他，自然聊聊这身穿搭和感受即可，不用口头说回头再拍，更严禁说“照片发不出来/只能嘴上描述/你脑补一下”。]`,
           };
         }
       }
@@ -776,22 +781,22 @@ function pickLayeredFraming(items) {
 
 const EXPRESSION_POOL_BY_MOOD = {
   开心: [
-    'bright cheerful smile with crinkled happy eyes, slight playful head tilt, relaxed lively energy',
-    'candid laughing half-smile looking into the mirror, one hand resting lightly on her hip, breezy cheerful vibe',
-    'sweet radiant grin flashing a subtle cute peace sign near her cheek, upbeat everyday joy',
+    'bright natural smile with relaxed happy eyes, slight gentle head tilt, easy lively energy',
+    'candid relaxed smile looking into the mirror, one hand resting lightly on her hip, breezy cheerful vibe',
+    'warm cheerful smile flashing a subtle casual peace sign near her shoulder, upbeat everyday joy',
   ],
   害羞: [
-    'soft bashful smile with a slight shy glance toward the mirror, tucking a wisp of hair behind her ear, gentle rosy cheeks',
-    'subtle blushing half-smile with eyes glancing slightly sideways, cozy shy charm',
+    'soft gentle smile with a calm relaxed glance toward the mirror, tucking a wisp of hair behind her ear',
+    'subtle natural smile with eyes glancing slightly sideways, cozy relaxed charm',
   ],
   撒娇: [
-    'playful pouting cute half-smile tilting her head slightly, endearing lively gaze toward the camera',
-    'sweet mischievous smile with a playful wink and relaxed shoulder tilt',
+    'playful lively expression tilting her head slightly, endearing bright gaze toward the camera',
+    'sweet cheerful smile with a relaxed shoulder tilt and playful eyes',
   ],
   平静: [
-    'effortless natural candid half-smile, relaxed chic posture turning slightly sideways, soft everyday calm',
-    'gentle warm closed-mouth smile, slightly turned three-quarter angle, relaxed natural poise',
-    'light curious smile examining her outfit in the mirror, natural candid hand placement',
+    'effortless natural candid expression, relaxed chic posture turning slightly sideways, soft everyday calm',
+    'gentle relaxed natural look, slightly turned three-quarter angle, calm poise',
+    'light curious natural expression checking her outfit in the mirror, natural candid hand placement',
   ],
 };
 
@@ -800,16 +805,15 @@ function pickTryonExpressionAndStyling(companion = {}, items = []) {
   const pool = EXPRESSION_POOL_BY_MOOD[mood] || [
     ...EXPRESSION_POOL_BY_MOOD.开心,
     ...EXPRESSION_POOL_BY_MOOD.平静,
-    ...EXPRESSION_POOL_BY_MOOD.害羞,
   ];
   const expression = pool[Math.floor(Math.random() * pool.length)];
 
   const combinedDesc = items.map(it => `${it.name || ''} ${it.color || ''} ${it.visual_prompt || ''}`).join(' ').toLowerCase();
-  let makeupCue = 'fresh everyday light Korean/Chinese campus makeup with soft dewy skin and natural peach lip gloss';
+  let makeupCue = 'fresh bare-faced natural everyday complexion matching Image 1 real skin tone and natural lip color';
   if (/黑|酷|皮衣|机车|工装|羽绒|dark|black|leather|street/.test(combinedDesc)) {
-    makeupCue = 'clean chic everyday makeup with subtle defined eyeliner, natural matte-satin skin, and muted rose-berry lip tint';
+    makeupCue = 'clean minimal everyday look matching Image 1 real skin tone, natural matte skin texture, natural lip color';
   } else if (/粉|白|奶|jk|裙|蕾丝|甜|cream|pastel|pink|pleated/.test(combinedDesc)) {
-    makeupCue = 'soft sweet light makeup with gentle apricot-pink blush on the apples of her cheeks and sheer glossy peach-pink lips';
+    makeupCue = 'clean soft natural everyday complexion matching Image 1 real skin tone, healthy skin texture and natural lips';
   }
   return { expression, makeupCue };
 }
@@ -847,7 +851,7 @@ export function buildLayeredTryonPrompt({
 
   if (hasFaceRef) {
     parts.push(
-      'IDENTITY LOCK (HIGHEST PRIORITY): Image 1 is the EXACT young woman to photograph (if Image 1 is a multi-view reference sheet, ignore the sheet layout and text labels). Strictly preserve 100% of Image 1\'s facial bone structure and likeness — identical face shape, eyes, eyelids, eyebrows, nose, lips, jawline, skin tone, hair color, hairstyle, and natural body proportions. NEVER replace her with any model face from Image 2+. However, do NOT freeze or copy Image 1\'s stiff neutral expression or pose.',
+      'IDENTITY LOCK (HIGHEST PRIORITY): Image 1 is the EXACT young woman to photograph (if Image 1 is a multi-view reference sheet, ignore the sheet layout and text labels). Strictly preserve 100% of Image 1\'s facial bone structure and likeness — identical face shape, eyes, eyelids, eyebrows, nose, lips, jawline, natural skin tone, hair color, hairstyle, and natural body proportions. NEVER replace her with any model face from Image 2+. Keep her face natural and faithful to Image 1\'s real features and natural bare-faced complexion, while allowing a relaxed natural expression matching the pose.',
     );
   } else if (fallbackIdentityPrompt) {
     parts.push(`SUBJECT: ${fallbackIdentityPrompt}.`);
@@ -904,7 +908,7 @@ export function buildLayeredTryonPrompt({
   }
 
   parts.push(
-    'PHOTO REALISM: Candid authentic smartphone snapshot, natural room daylight, realistic fabric folds and natural skin texture, zero plastic AI smoothness.',
+    'PHOTO REALISM: Candid authentic smartphone snapshot, natural room daylight, realistic fabric folds and natural unretouched skin texture matching Image 1, natural relaxed mouth and zero plastic AI smoothness.',
     ANTI_COLLAGE_PROMPT,
   );
 
@@ -1014,6 +1018,7 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
     size: '1024x1536',
     referenceImage,
     inputFidelity: 'high',
+    skipBeautify: true,
   });
   const filePrefix = options.filePrefix || (ordered.length > 1 ? 'outfit' : `tryon_${ordered[0].id}`);
   const persisted = await persistGeneratedImage(rawUrl, companion.id, filePrefix, visualRoot);

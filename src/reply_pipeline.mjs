@@ -16,7 +16,7 @@ export async function generateGroundedReply(options, { generate = generateReply,
   const { companion, userText, history = [], memories = [], userProfile = null, events = null,
     behaviorPlan = null, arcState = 'normal', accountId = null, probe = false, channel = 'web',
     personaFacts = [], preferences = null, dailySchedule = null, shapingHint = '', wardrobeHint = '',
-    presenceHint = '', dateModeHint = '', dateSession = null,
+    presenceHint = '', dateModeHint = '', dateSession = null, photoState = null,
     mode = 'reply', followup = null, relationshipEvent = null, safetyLevel = 'none', now = new Date() } = options;
   if (!usesGroundedReplies(companion, safetyLevel)) return { reply: CHAT_FALLBACK, review: { status: 'ineligible', reasons: [] } };
   const recallEnabled = !!Number(companion.memory_enabled);
@@ -43,6 +43,7 @@ export async function generateGroundedReply(options, { generate = generateReply,
   context.state = { activity: activityAt(companion, dailySchedule, now, userText), timeZone: 'Asia/Shanghai',
     mood: companion.current_mood || '平静', arcState, relationshipEvent, channel,
     ...(dateState ? { dateSession: dateState } : {}),
+    ...(photoState ? { photoState } : {}),
     shaping: String(shapingHint || '').slice(0, 1600) };
   const searchContext = mode === 'followup' ? '' : await search(context.current.text);
   if (searchContext) context.webSearch = searchContext;

@@ -302,6 +302,77 @@ try {
   assert.equal(ootdTurn?.intent, 'today_ootd_photo');
   assert.equal(ootdTurn?.shouldSendTryonPhoto, true);
   assert.equal(ootdTurn?.poseId, 'mirror_peace', '今日穿搭拍照应自动沿用苏晴自己选定的全身友好姿势');
+  assert.ok(ootdTurn?.contextNote?.includes('照片发不出来'), 'today_ootd_photo 提示词必须明确禁说照片发不出来');
+
+  // 回归：只问“你今天穿了什么”（未表达想看/拍）不得触发发图；下一轮追问“发张照片看看”应结合上下文直接命中 today_ootd_photo
+  assert.equal(
+    await stylist.classifyWardrobeTalkIntentSmart('你今天穿了什么', { allowLlm: false }),
+    null,
+    '只问今天穿了什么、未表达想看照片时不得触发自动发图',
+  );
+  const followUpTurn = await wardrobe.handleInboundWardrobeTurn({
+    companion: comp99,
+    userText: '发张照片看看',
+    inboundImages: [],
+    allowLlmIntent: false,
+    recentMessages: [
+      { role: 'user', content: '你今天穿了什么呀' },
+      { role: 'assistant', content: '夹克配白拼黑的长裤，自己搭的' },
+    ],
+  });
+  assert.equal(followUpTurn?.intent, 'today_ootd_photo', '多轮上下文紧接穿搭聊“发张照片看看”必须命中 today_ootd_photo');
+  assert.equal(followUpTurn?.shouldSendTryonPhoto, true);
+  assert.equal(followUpTurn?.poseId, 'mirror_peace');
+
+  // 回归：真实 extractStructuredInfo 调用必须传 3 个参数（system + user string + ctx），不得把 { maxTokens } 当成 content 对象
+  {
+    const envKeys = ['CHAT_PROVIDER', 'CHAT_MODEL', 'OPENAI_COMPATIBLE_API_KEY', 'OPENAI_COMPATIBLE_BASE_URL', 'PROVIDER_RETRY_MAX', 'PROVIDER_RETRY_BASE_DELAY_MS'];
+    const prevEnv = Object.fromEntries(envKeys.map(k => [k, process.env[k]]));
+    const llmRequests = [];
+    const mockChatSrv = http.createServer(async (req, res) => {
+      let rawBody = '';
+      for await (const chunk of req) rawBody += chunk;
+      const body = JSON.parse(rawBody);
+      llmRequests.push(body);
+      const isClassifier = body.messages?.some(m => typeof m.content === 'string' && m.content.includes('穿搭意图分类器'));
+      const content = isClassifier
+        ? JSON.stringify({ kind: 'none', want_photo: false })
+        : JSON.stringify({
+            source: 'wardrobe',
+            wardrobe_ids: [ownedB.id],
+            preset_id: '',
+            pose_id: 'pocket_cool',
+            stylist_note: '夹克配长裤换个酷一点的感觉～',
+          });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 10 } }));
+    });
+    await new Promise(resolve => mockChatSrv.listen(0, '127.0.0.1', resolve));
+    try {
+      process.env.CHAT_PROVIDER = 'openai-compatible';
+      process.env.CHAT_MODEL = 'stylist-fixture';
+      process.env.OPENAI_COMPATIBLE_API_KEY = 'fixture-key';
+      process.env.OPENAI_COMPATIBLE_BASE_URL = `http://127.0.0.1:${mockChatSrv.address().port}/v1`;
+      process.env.PROVIDER_RETRY_MAX = '0';
+      process.env.PROVIDER_RETRY_BASE_DELAY_MS = '0';
+
+      const askOnlyWear = await stylist.classifyWardrobeTalkIntentSmart('今天穿啥出门呀');
+      assert.equal(askOnlyWear, null, '纯问穿啥不表达想看时 LLM 分类应返回 null');
+      const realPicked = await stylist.decideSuQingOutfitAndPose(comp99, { occasion: '出门散步', allowPresets: false });
+      assert.equal(realPicked.pose?.id, 'pocket_cool', '真实 extractStructuredInfo 路径应能成功解析姿势决定');
+      assert.ok(realPicked.stylistNote?.note.includes('酷一点'), '真实 extractStructuredInfo 路径应保留 LLM 返回的搭配笔记');
+      assert.equal(llmRequests.length, 2);
+      for (const reqPayload of llmRequests) {
+        assert.ok(reqPayload.messages.every(m => typeof m.content === 'string'), 'extractStructuredInfo 所有消息 content 必须为字符串');
+      }
+    } finally {
+      mockChatSrv.close();
+      for (const k of envKeys) {
+        if (prevEnv[k] === undefined) delete process.env[k];
+        else process.env[k] = prevEnv[k];
+      }
+    }
+  }
 
   // 验证精选预设入柜去重匹配（有 preset_id 严格按 id；旧数据按 slot+name+visual_prompt 精确匹配，同名不同款绝不误撞）
   const presetOwned = database.createWardrobeItem({

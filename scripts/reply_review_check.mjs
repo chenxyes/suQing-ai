@@ -80,6 +80,19 @@ try {
     const decision = await review({ ...input, probe: true }, async () => ({ text: JSON.stringify({ decision:'revise', reply, reasons:['style'] }) }));
     assert.equal(decision.reply, CHAT_FALLBACK, 'review cannot create a media action');
   }
+  const photoCtx = { ...context, state: { photoState: { autoPhotoPending: true, recentlySentPhoto: false } } };
+  assert.equal(
+    (await review({ ...input, context: photoCtx, draft: '哈哈照片我这儿可发不出来，只能嘴上给你描述啦', probe: true }, keep)).reply,
+    CHAT_FALLBACK,
+    'photoState active 时 review 不得放行声称发不出来照片的草稿',
+  );
+  assert.equal(
+    (await review({ ...input, context: photoCtx, draft: '今天这身还挺酷的', probe: true }, async () => ({
+      text: JSON.stringify({ decision: 'revise', reply: '照片发不了，你脑补一下吧', reasons: ['style'] }),
+    }))).reply,
+    CHAT_FALLBACK,
+    'photoState active 时 review 不得改写成照片发不了/只能脑补',
+  );
   const approved = async (user, history, reply) => review({ ...input, probe:true, draft:reply, context:{ ...context,
     current:{role:'user',text:user}, history } }, keep);
   assert.equal((await approved('好的', [{role:'user',text:'先不聊这个了，今天想吃面'}], '那你想吃什么面呢？')).reply, '好。');

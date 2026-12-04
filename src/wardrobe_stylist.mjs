@@ -73,7 +73,25 @@ export function detectAutonomousStyleRequest(text = '') {
 
 const OOTD_SUBJECT_RE = /(?:今日|今天|今儿|现在|身上|这身|这一套).{0,6}(?:穿[了的着啥什么]|穿搭|打扮|造型|衣服|套装|裙子|战袍)|今日穿搭|今天的穿搭|今天穿搭|这身穿搭|全身穿搭|ootd|OOTD/u;
 const OOTD_SHOW_RE = /看看|瞅瞅|瞧瞧|给我看|发(?:我|给|一?张|来|过来)?|拍(?:一?张|个|给)?|自拍|照片|上身|晒|展示|来一?张|欣赏/u;
+const OOTD_FOLLOWUP_SHOW_RE = /想看(?:看|一下)?|看看|瞅瞅|瞧瞧|给我看|发(?:我|给|来|过来|一?张|个)|拍(?:一?张|个|张)|自拍|照片|上身|晒|展示|来一?张/u;
+const NON_OOTD_SUBJECT_RE = /(?:晚霞|夕阳|日落|风景|景色|天空|月亮|星空|夜景|作业|功课|卷子|笔记|代码|饭|菜|早饭|午饭|晚饭|奶茶|猫|狗|宠物|窗外|外面)/u;
 const WARDROBE_SOFT_CUE_RE = /穿|穿搭|衣服|裙子?|外套|裤子?|鞋|包|搭配|造型|打扮|OOTD|ootd|一身|套装|战袍|换身/u;
+const WARDROBE_CONTEXT_RE = /今日穿搭|今天穿|穿搭|搭配|换了|这身|那套|夹克|外套|上衣|衬衫|毛衣|卫衣|大衣|裙子|短裙|长裤|裤子|牛仔裤|OOTD|ootd|试穿|穿了/u;
+
+function formatRecentTurnsForWardrobe(recentMessages, currentText = '') {
+  if (!Array.isArray(recentMessages) || !recentMessages.length) return [];
+  const trimmed = [...recentMessages];
+  if (trimmed.length) {
+    const lastContent = String(trimmed[trimmed.length - 1]?.content ?? trimmed[trimmed.length - 1]?.text ?? '').trim();
+    if (lastContent && lastContent === String(currentText || '').trim()) {
+      trimmed.pop();
+    }
+  }
+  return trimmed.slice(-4).map((m) => ({
+    speaker: (m?.direction === 'in' || m?.role === 'user') ? '他' : '她',
+    text: String(m?.content ?? m?.text ?? '').trim().slice(0, 120),
+  })).filter(m => m.text);
+}
 
 /**
  * 识别对话中“想看她今日穿搭照片”的自然口令（柔性语义双线索，兼容任意语序和语气词）。
@@ -91,7 +109,7 @@ export function detectTodayOotdPhotoRequest(text = '') {
 }
 
 /**
- * 柔性快判 + 轻量 LLM 兜底的穿搭/主理人意图分类器（仅在含软关键词且快判未命中时触发 LLM，普通闲聊零额外成本）。
+ * 柔性快判 + 轻量 LLM 兜底的穿搭/主理人意图分类器（仅在含软关键词或紧接穿搭话题要看图时触发，普通闲聊零额外成本）。
  */
 export async function classifyWardrobeTalkIntentSmart(text = '', deps = {}) {
   const s = String(text || '').trim();
@@ -103,21 +121,35 @@ export async function classifyWardrobeTalkIntentSmart(text = '', deps = {}) {
   const ootdFast = detectTodayOotdPhotoRequest(s);
   if (ootdFast) return ootdFast;
 
-  if (!WARDROBE_SOFT_CUE_RE.test(s)) return null;
+  const recentTurns = formatRecentTurnsForWardrobe(deps.recentMessages, s);
+  const hasRecentWardrobeContext = recentTurns.some(t => WARDROBE_CONTEXT_RE.test(t.text));
+  if (hasRecentWardrobeContext && OOTD_FOLLOWUP_SHOW_RE.test(s) && !NON_OOTD_SUBJECT_RE.test(s)) {
+    log('info', `[WardrobeStylist] 多轮上下文命中 today_ootd_photo text="${s.slice(0, 40)}"`);
+    return { kind: 'today_ootd_photo', viaContext: true };
+  }
+
+  if (!WARDROBE_SOFT_CUE_RE.test(s) && !(hasRecentWardrobeContext && OOTD_SHOW_RE.test(s))) return null;
   if (deps.allowLlm === false) return null;
 
-  const askLlm = deps.extractJson || extractStructuredInfo;
+  const callStructured = deps.extractJson
+    ? (sys, user, opts) => deps.extractJson(`${sys}\n\n${user}`, opts)
+    : (sys, user, opts) => extractStructuredInfo(sys, user, opts);
   try {
+    const recentBlock = recentTurns.length
+      ? `最近几句对话：\n${recentTurns.map(t => `${t.speaker}: ${t.text}`).join('\n')}`
+      : '最近几句对话：(无)';
+    const systemPrompt = '你是虚拟伴侣穿搭意图分类器。只输出严格 JSON，不要额外解释或代码块。';
     const prompt = [
       '判断下面这句发给虚拟伴侣的话是否属于以下衣橱穿搭拍照意图之一：',
-      '1. "today_ootd_photo"：想看她今天/现在穿了什么、想看她今日穿搭/打扮/造型照片（例如“你今天穿了什么啊，给我看看呗”“展示一下你今天的战袍”“今天打扮成啥样了发来看看”）。',
+      '1. "today_ootd_photo"：对方明确表达想看她今天/现在穿了什么的照片、自拍、上身照或穿搭展示（例如“你今天穿了什么啊，给我看看呗”“展示一下你今天的战袍”“今天打扮成啥样了发来看看”，或者上一轮在聊今天穿搭，这一轮接着说“发张照片看看”“给我瞅瞅”）。注意：如果对方只是单纯问“你今天穿了什么”“今天穿啥呀”，没有表达“想看/拍/发照片/展示”的意愿，必须返回 "none"。',
       '2. "autonomous_style"：把今天穿什么/怎么搭的决定权交给她自己挑选（如果同时想看照片则 want_photo=true）。',
-      '3. "none"：只是普通聊衣服、回忆或无关闲聊，并没有要求看今日穿搭照也没有让她自己挑衣服。',
-      `原话：「${s}」`,
+      '3. "none"：只是普通询问穿了什么、聊衣服、评价穿搭或无关闲聊，并没有要求看今日穿搭照也没有让她自己挑衣服。',
+      recentBlock,
+      `他的最新消息：「${s}」`,
       '只返回严格 JSON：{"kind":"today_ootd_photo|autonomous_style|none","want_photo":false}',
     ].join('\n');
     const raw = await Promise.race([
-      askLlm(prompt, { maxTokens: 60 }),
+      callStructured(systemPrompt, prompt, { maxTokens: 80, temperature: 0 }),
       new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 5000)),
     ]);
     const parsed = parseStylistJson(typeof raw === 'string' ? raw : JSON.stringify(raw || ''));
@@ -234,7 +266,9 @@ export async function decideSuQingOutfitAndPose(companion, {
   } catch { /* non-blocking */ }
 
   let decision = null;
-  const askLlm = deps.extractJson || extractStructuredInfo;
+  const callStructured = deps.extractJson
+    ? (sys, user, opts) => deps.extractJson(`${sys}\n\n${user}`, opts)
+    : (sys, user, opts) => extractStructuredInfo(sys, user, opts);
   if (wardrobeItems.length > 0 || presetPool.length > 0) {
     const closetSummary = wardrobeItems.slice(0, 20).map(it =>
       `id:${it.id} [${it.slot}/${it.status}/穿${it.wear_count || 0}次${it.gifted_by === 'user' ? '/他送的' : ''}] ${it.name}${it.color ? `(${it.color})` : ''}`,
@@ -246,6 +280,7 @@ export async function decideSuQingOutfitAndPose(companion, {
       `pose:${p.id} [${p.framingLabel || p.tag}] ${p.label}`,
     ).join('\n');
 
+    const stylistSystemPrompt = '你是衣橱主理人穿搭决策助手。只输出严格 JSON，不要额外解释或代码块。';
     const prompt = [
       `你是${companion.name || '苏晴'}，现在是你自己衣橱的主理人。请结合当前季节（${season}）、你现在的心情（${mood}）${todayScheduleText ? `、今日安排（${todayScheduleText}）` : ''}${occasion ? `、对方提到的场景需求（${occasion}）` : ''}，自主决定今天要穿哪一套衣服（可从已有衣橱挑 1-3 件不同槽位叠穿，也可以直接从灵感库挑一套新衣服），并选一个最搭的拍照姿势！`,
       '原则：尽量换一身和当前在穿不同的新鲜造型；如果有他送过但好久没穿的宝贝可以优先宠幸。',
@@ -257,7 +292,7 @@ export async function decideSuQingOutfitAndPose(companion, {
     ].filter(Boolean).join('\n\n');
 
     try {
-      const raw = await askLlm(prompt, { maxTokens: 280 });
+      const raw = await callStructured(stylistSystemPrompt, prompt, { maxTokens: 280, temperature: 0.7 });
       const parsed = parseStylistJson(typeof raw === 'string' ? raw : JSON.stringify(raw || ''));
       if (parsed && typeof parsed === 'object') {
         const validIds = Array.isArray(parsed.wardrobe_ids)

@@ -247,7 +247,7 @@ function firePhotoTask({ ctx, msg, botId, photoCompanion, binding, userText, com
             captionText = '';
           }
         }
-        saveConversationTurn(cid, 'assistant', captionText || '[photo]', photoTaskCtx.companion.chat_mode_active);
+        saveConversationTurn(cid, 'assistant', `[已发送照片] ${captionText || photoTaskCtx.companion.current_scene || '日常照片'}`, photoTaskCtx.companion.chat_mode_active);
         log('info', `[Bot] async photo sent companion=${cid}`);
         return;
       }
@@ -672,7 +672,11 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     // ── 数字衣橱：发图送礼/试穿/下单/换穿识别（fail-open，绝不阻断正常对话）──
     let wardrobeOutcome = null;
     try {
-      wardrobeOutcome = await handleInboundWardrobeTurn({ companion, userText, inboundImages });
+      const wardrobeRecent = stripCurrentTurnFromHistory(
+        getRecentHistory(msg.fromUser, botId, 8),
+        userParts || [userText],
+      );
+      wardrobeOutcome = await handleInboundWardrobeTurn({ companion, userText, inboundImages, recentMessages: wardrobeRecent });
       if (wardrobeOutcome?.item) {
         log('info', `[Wardrobe] intent=${wardrobeOutcome.intent} companion=${companion.id} item=#${wardrobeOutcome.item.id} "${wardrobeOutcome.item.name}" status=${wardrobeOutcome.item.status}`);
       }
@@ -1050,13 +1054,26 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     // （v1.21: _crisisLevel 的检测已前置到 arc tick 之前——危机下 arc 冷淡表达被挂起）
     const systemPrompt = grounded || _crisisLevel === 'high' ? null : await buildLegacyWechatPrompt();
     if (_crisisLevel !== 'high') touchRecalledMemories(companion.id, companion.user_id, memories.map(row => row.id));
+    const _lastPhotoTs = companion?.last_photo_at
+      ? new Date(String(companion.last_photo_at).replace(' ', 'T') + (String(companion.last_photo_at).includes('Z') ? '' : 'Z')).getTime()
+      : NaN;
+    const _recentlySentInTurns = (recentTurns || []).slice(-4).some(t =>
+      t?.role === 'assistant' && /\[已发送(?:今日穿搭)?照片\]|发了一张照片：|\[试穿照：|\[已(?:一起)?拍好并看过了/.test(String(t.content || '')),
+    );
+    const photoState = (hasDedicatedPhotoFlow || (Number.isFinite(_lastPhotoTs) && (Date.now() - _lastPhotoTs) < 5 * 60_000) || _recentlySentInTurns)
+      ? {
+          autoPhotoPending: Boolean(hasDedicatedPhotoFlow),
+          recentlySentPhoto: (Number.isFinite(_lastPhotoTs) && (Date.now() - _lastPhotoTs) < 5 * 60_000) || _recentlySentInTurns,
+        }
+      : null;
+
     async function genReplyOnce() {
       if (_crisisLevel === 'high') return buildCrisisReply();
       if (grounded) {
         const result = await generateGroundedReply({ companion, userText, history, memories, userProfile, behaviorPlan,
           arcState: arcCtx.arcState, accountId: binding.account_id || null, channel: 'wechat',
           personaFacts, preferences, dailySchedule, shapingHint, wardrobeHint, presenceHint, dateModeHint,
-          dateSession: dateOutcome?.activeSession || null, relationshipEvent });
+          dateSession: dateOutcome?.activeSession || null, relationshipEvent, photoState });
         return result.reply;
       }
       return generateReply(systemPrompt, history, userText, {
@@ -1303,7 +1320,7 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
               await sleep(randInt(700, 1400));
               await sendAndRecord(ctx, msg.fromUser, res.caption, msg.contextToken);
             }
-            saveConversationTurn(companion.id, 'assistant', res.caption || `[试穿照：${tryonItem.name}]`, companion.chat_mode_active);
+            saveConversationTurn(companion.id, 'assistant', `[已发送今日穿搭照片] ${res.caption || `试穿照：${tryonItem.name}`}`, companion.chat_mode_active);
             log('info', `[Wardrobe] 微信高保真试穿返图已发送 companion=${companion.id} item=#${tryonItem.id} refs=${genOut.refCount} shot=${genOut.shotMode}`);
           } else {
             log('warn', `[Wardrobe] 试穿返图未发出 companion=${companion.id} item=#${tryonItem.id} code=${res?.code || 'unknown'}`);

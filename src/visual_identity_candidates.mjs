@@ -22,7 +22,7 @@ const SEED_VARIATIONS = {
   // s2 阳光清新 / 户外走廊暖阳·风吹发丝 / 动态（对齐参考图1）
   s2: 'gentle soft close-lipped smile with lips kept softly together, a few strands of hair lightly blown by the breeze, standing in an outdoor covered walkway or sunny corridor, warm bright late-afternoon sunlight, fresh airy candid feeling with a hint of natural motion',
   // s3 害羞低头 / 室内窗边暖光 / 内向（保留原 s1 害羞感，去掉露齿）
-  s3: 'shy bashful expression glancing slightly downward with a soft closed-lip smile and rosy blushing cheeks, one hand gently touching hair near the face, warm soft indoor window light from the side, cozy quiet intimate bedroom or dorm mood',
+  s3: 'shy bashful expression glancing slightly downward with a soft closed-lip smile, one hand gently touching hair near the face, warm soft indoor window light from the side, cozy quiet intimate bedroom or dorm mood',
   // s4 远眺侧脸 / 黄金时分 / 文艺（用户钦点，保持不露齿）
   s4: 'serene gentle close-mouth smile with lips together and eyes gazing softly off into the distance to the side, three-quarter profile angle, warm golden-hour sunset light glowing on the cheek, soft green leafy or open sky background, dreamy literary mood',
 };

@@ -17,7 +17,7 @@
 import sharp from 'sharp';
 import { log } from './logger.mjs';
 
-const BEAUTIFY_ENABLED = String(process.env.IMAGE_BEAUTIFY_ENABLED ?? 'true').toLowerCase() !== 'false';
+const BEAUTIFY_ENABLED = String(process.env.IMAGE_BEAUTIFY_ENABLED ?? 'false').toLowerCase() === 'true';
 
 /**
  * @param {Buffer} buf 原始图片字节
@@ -40,12 +40,12 @@ export async function beautifyImage(buf, opts = {}) {
   try {
     let pipe = sharp(buf)
       .modulate({
-        brightness: opts.brightness ?? envNum('IMAGE_BEAUTIFY_BRIGHTNESS', 1.05),
-        saturation: opts.saturation ?? envNum('IMAGE_BEAUTIFY_SATURATION', 1.07),
+        brightness: opts.brightness ?? envNum('IMAGE_BEAUTIFY_BRIGHTNESS', 1.02),
+        saturation: opts.saturation ?? envNum('IMAGE_BEAUTIFY_SATURATION', 1.0),
       })
-      .linear(opts.contrast ?? envNum('IMAGE_BEAUTIFY_CONTRAST', 1.03), opts.contrastOffset ?? envNum('IMAGE_BEAUTIFY_CONTRAST_OFFSET', -4));
+      .linear(opts.contrast ?? envNum('IMAGE_BEAUTIFY_CONTRAST', 1.0), opts.contrastOffset ?? envNum('IMAGE_BEAUTIFY_CONTRAST_OFFSET', 0));
     // sharp 的 blur sigma 合法区间 0.3–1000；<0.3 视为「不模糊」，直接跳过（避免崩 + 保留肤质）。
-    const blur = opts.blur ?? envNum('IMAGE_BEAUTIFY_BLUR', 0.3);
+    const blur = opts.blur ?? envNum('IMAGE_BEAUTIFY_BLUR', 0);
     if (blur >= 0.3) pipe = pipe.blur(blur);
     const out = await pipe.png({ quality: 92, compressionLevel: 6 }).toBuffer();
     log('debug', `[beautify] ok ${buf.length}→${out.length} blur=${blur} ${Date.now() - t0}ms`);

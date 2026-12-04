@@ -360,16 +360,24 @@ function buildScenePrompt({ activity, timeSlot, mood }) {
 // **之后**（sanitizePhotoPrompt 的 900 字截断会吃掉尾部，不能拼在它之前）。
 export const ANTI_COLLAGE_PROMPT = 'STRICTLY a single photo in one single frame — NOT a collage, no photo grid, no side-by-side panels, no photo strip, no multi-panel layout, no repeated copies of the same person';
 
-export function buildFinalImagePrompt({ identityPrompt, scenePrompt, providerCapabilities, referenceImagePath, shotMode = '' }) {
+export function buildFinalImagePrompt({ identityPrompt, scenePrompt, providerCapabilities, referenceImagePath, shotMode = '', wardrobeBindings = [] }) {
   // v1.19.2: SCENERY/ACTIVITY-POV 无人脸 —— 不写人物 identity，也不写"keep the same face"
   // 的 referenceNote（否则 i2i 会硬把脸塞进无脸的桌面/风景 POV，如电脑前的工作 POV 变成人脸 candid）。
   // v1.22.x（接线第六案）：无脸判定走**权威 shotMode**（有就信它），shotMode 缺失才退回文本嗅探。
   const sceneryShot = isNoFaceShot({ shotMode, scenePrompt });
+  const hasWardrobeRefs = !sceneryShot && Array.isArray(wardrobeBindings) && wardrobeBindings.length > 0;
+  const wardrobeBindingText = hasWardrobeRefs
+    ? `GARMENT REFERENCES: ${wardrobeBindings.map(b => `Image ${b.imageIndex} = "${b.desc || 'exact garment'}" (transfer ONLY this exact garment onto the woman from Image 1; ignore any background or mannequin)`).join('; ')}`
+    : '';
   const referenceNote = sceneryShot
     ? 'first-person POV photo of the scene/objects in front of her — do NOT show her face, do NOT make it a selfie; the objects/scenery fill the frame, at most one hand or sleeve at the edge'
     : (referenceImagePath && providerCapabilities?.referenceImage
-      ? 'use the provided reference image (Image 1) for FACE IDENTITY AND HAIRSTYLE (strictly preserve her exact face shape, eyes, nose, lips, bangs, hairstyle, hair color and natural proportions; if Image 1 is a multi-view character sheet, ignore the sheet layout and text labels); completely IGNORE and REPLACE the reference image background, location, lighting, time of day and body pose — build the entire scene, background, lighting, time of day and outfit strictly from this text prompt. The photo time of day and setting MUST match the text (e.g. if the text says night, it must look like night), never the reference. Frame as a close waist-up phone shot unless the text says it is a scenery/POV shot'
-      : 'keep the same adult person identity using the stable description');
+      ? (hasWardrobeRefs
+        ? `use Image 1 for FACE IDENTITY AND HAIRSTYLE (strictly preserve her exact face shape, eyes, nose, lips, bangs, hairstyle, hair color and natural bare-faced complexion matching Image 1; ignore multi-view sheet layout if present); ${wardrobeBindingText}; ignore Image 1 background/pose and build scene, lighting, time of day and pose from text while wearing the bound garment reference image(s). Frame as a close waist-up phone shot unless text says scenery/POV`
+        : 'use the provided reference image (Image 1) for FACE IDENTITY AND HAIRSTYLE (strictly preserve her exact face shape, eyes, nose, lips, bangs, hairstyle, hair color and natural bare-faced complexion matching Image 1; if Image 1 is a multi-view character sheet, ignore the sheet layout and text labels); completely IGNORE and REPLACE the reference image background, location, lighting, time of day and body pose — build the entire scene, background, lighting, time of day and outfit strictly from this text prompt. The photo time of day and setting MUST match the text (e.g. if the text says night, it must look like night), never the reference. Frame as a close waist-up phone shot unless the text says it is a scenery/POV shot')
+      : (hasWardrobeRefs
+        ? `keep the same adult person identity using the stable description; ${wardrobeBindingText}`
+        : 'keep the same adult person identity using the stable description'));
   // 去重：planner 写的 imagePrompt 常已含部分质感词，拼接前剔掉重复，
   // 避免顶到 900 字上限把独有的质感词（skin texture / grain / DoF）截掉。
   const sceneLower = String(scenePrompt || '').toLowerCase();
@@ -465,7 +473,7 @@ export async function sendCompanionPhoto({
   } else {
   try {
     let rawScene = imagePrompt || buildScenePrompt({ activity: finalActivity, timeSlot: derived.timeSlot, mood: derived.mood });
-    const autoWardrobePaths = [];
+    const autoWardrobeEntries = [];
     // 日常自拍/主动发图（有脸机位且未手动传额外参考图）自动联动数字衣橱今日在穿单品，保证脸+穿搭双一致
     const noFacePreview = isNoFaceShot({ shotMode, scenePrompt: rawScene });
     if (!noFacePreview && (!Array.isArray(extraReferenceImagePaths) || !extraReferenceImagePaths.length)) {
@@ -473,10 +481,15 @@ export async function sendCompanionPhoto({
         const wearing = listWardrobeItems(companion.id, { status: 'wearing', limit: 3 }) || [];
         if (wearing.length) {
           const outfitDesc = wearing.map(it => it.visual_prompt || `${it.color || ''} ${it.name}`.trim()).filter(Boolean).join(', ');
-          if (outfitDesc) rawScene = `${rawScene}, wearing her current outfit: ${outfitDesc}`;
+          if (outfitDesc && !rawScene.toLowerCase().includes(outfitDesc.slice(0, 24).toLowerCase())) {
+            rawScene = `${rawScene}, wearing her current outfit: ${outfitDesc}`;
+          }
           for (const it of wearing) {
-            if (it.source_image_path && existsSync(it.source_image_path) && autoWardrobePaths.length < 2) {
-              autoWardrobePaths.push(it.source_image_path);
+            if (it.source_image_path && existsSync(it.source_image_path) && autoWardrobeEntries.length < 2) {
+              autoWardrobeEntries.push({
+                path: it.source_image_path,
+                desc: String(it.visual_prompt || `${it.color || ''} ${it.name || ''}`.trim() || 'worn garment').trim(),
+              });
             }
           }
         }
@@ -493,17 +506,9 @@ export async function sendCompanionPhoto({
     const identityPrompt = maintainIdentity && !(isCustomProvider && hasLockedFaceRef)
       ? buildIdentityPrompt(visual?.identity)
       : '';
-    const finalPrompt = buildFinalImagePrompt({
-      identityPrompt,
-      scenePrompt,
-      providerCapabilities: visual?.capabilities,
-      referenceImagePath: visual?.referenceImagePath,
-      shotMode,   // 接线第六案：把权威机位喂进出图边界，无脸判定不再靠文本嗅探
-    });
-    if (!finalPrompt) {
-      return { ok: false, code: 'invalid_prompt', error: '照片 prompt 不合规', caption: finalCaption, activity: finalActivity };
-    }
+
     const referenceImages = [];
+    let faceRefLoaded = false;
     if (hasLockedFaceRef) {
       try {
         const rawRef = await readFile(visual.referenceImagePath);
@@ -511,26 +516,41 @@ export async function sendCompanionPhoto({
         const refBuf = isCustomProvider ? rawRef : await cropReferenceToFace(rawRef, aspect);
         const mime = refBuf === rawRef ? refMimeFromPath(visual.referenceImagePath) : 'image/png';
         referenceImages.push(`data:${mime};base64,${refBuf.toString('base64')}`);
+        faceRefLoaded = true;
         log('debug', `[Photo] i2i 人物参考图已载入 companion=${companion.id} raw=${rawRef.length} used=${refBuf.length}`);
       } catch (e) {
         log('warn', `[Photo] 读取人物参考图失败 companion=${companion.id}: ${e.message}`);
       }
     }
-    const mergedExtraPaths = (Array.isArray(extraReferenceImagePaths) && extraReferenceImagePaths.length)
-      ? extraReferenceImagePaths
-      : autoWardrobePaths;
-    if (mergedExtraPaths.length && (visual?.capabilities?.referenceImage || isCustomProvider)) {
-      for (const extraPath of mergedExtraPaths.slice(0, 3)) {
-        if (!extraPath || !existsSync(extraPath)) continue;
+    const mergedExtraEntries = (Array.isArray(extraReferenceImagePaths) && extraReferenceImagePaths.length)
+      ? extraReferenceImagePaths.map(p => ({ path: p, desc: 'exact worn garment' }))
+      : autoWardrobeEntries;
+    const wardrobeBindings = [];
+    if (mergedExtraEntries.length && (visual?.capabilities?.referenceImage || isCustomProvider)) {
+      for (const entry of mergedExtraEntries.slice(0, 3)) {
+        if (!entry?.path || !existsSync(entry.path)) continue;
         try {
-          const extraBuf = await readFile(extraPath);
-          const mime = refMimeFromPath(extraPath);
+          const extraBuf = await readFile(entry.path);
+          const mime = refMimeFromPath(entry.path);
           referenceImages.push(`data:${mime};base64,${extraBuf.toString('base64')}`);
+          wardrobeBindings.push({ imageIndex: referenceImages.length, desc: entry.desc });
           log('debug', `[Photo] 附带单品参考图已载入 companion=${companion.id} bytes=${extraBuf.length}`);
         } catch (e) {
           log('warn', `[Photo] 读取附带参考图失败 companion=${companion.id}: ${e.message}`);
         }
       }
+    }
+
+    const finalPrompt = buildFinalImagePrompt({
+      identityPrompt,
+      scenePrompt,
+      providerCapabilities: visual?.capabilities,
+      referenceImagePath: faceRefLoaded ? visual?.referenceImagePath : null,
+      shotMode,   // 接线第六案：把权威机位喂进出图边界，无脸判定不再靠文本嗅探
+      wardrobeBindings,
+    });
+    if (!finalPrompt) {
+      return { ok: false, code: 'invalid_prompt', error: '照片 prompt 不合规', caption: finalCaption, activity: finalActivity };
     }
     const referenceImage = referenceImages.length > 1 ? referenceImages : (referenceImages[0] || null);
     const sizedPrompt = `${finalPrompt}, ${aspectPromptHint(aspect)}`;
@@ -538,7 +558,7 @@ export async function sendCompanionPhoto({
     const reqSize = isCustomProvider
       ? (aspect === '4:3' ? '1536x1024' : aspect === '1:1' ? '1024x1024' : '1024x1536')
       : ASPECT_SIZE[aspect];
-    generated = { url: await generateImage(sizedPrompt, { size: reqSize, referenceImage }), prompt: sizedPrompt };
+    generated = { url: await generateImage(sizedPrompt, { size: reqSize, referenceImage, skipBeautify: true }), prompt: sizedPrompt };
   } catch (e) {
     log('warn', `[Photo] 生成照片失败 companion=${companion.id}: ${e.message}`);
     return { ok: false, code: 'generate_failed', error: e.message, caption: finalCaption, activity: finalActivity };

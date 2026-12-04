@@ -70,6 +70,21 @@ await generateGroundedReply({ ...options, userText: '', mode: 'followup', follow
 assert.equal(usesGroundedReplies(companion), true);
 assert.equal(usesGroundedReplies({ ...companion, safe_mode: 1 }), false);
 assert.equal(usesGroundedReplies(companion, 'medium'), false);
+await generateGroundedReply({
+  ...options,
+  userText: '你今天穿了什么呀，给我看看',
+  photoState: { autoPhotoPending: true, recentlySentPhoto: false },
+}, {
+  generate: async (system) => {
+    assert.ok(system.includes('本轮程序会自动发送真实照片'), 'autoPhotoPending 时必须明确告知程序会自动发图');
+    assert.ok(system.includes('照片发不出来'), '必须明令禁止声称照片发不出来');
+    return '今天穿了黑色小夹克配黑白拼色长裤，换了酷一点的感觉～';
+  },
+  review: async ({ context, draft }) => {
+    assert.deepEqual(context.state.photoState, { autoPhotoPending: true, recentlySentPhoto: false });
+    return { reply: draft, status: 'kept', reasons: [] };
+  },
+});
 await generateGroundedReply({ ...options, companion: { ...companion, memory_enabled: 0 },
   events: [{ id: 4, title: '私密约定', status: 'open' }], userProfile: { user_name: '私密资料' } }, {
   generate: async () => '嗯。',
