@@ -16,35 +16,35 @@
   <link rel="stylesheet" href="/app/tailwind.css" />
   <link rel="stylesheet" href="/app/glass.css" />
   <style>
-    body { background:
-      radial-gradient(ellipse 60% 50% at 50% 0%, rgba(255,182,217,.25), transparent 60%),
-      radial-gradient(ellipse 50% 40% at 100% 100%, rgba(255,182,217,.15), transparent 60%),
-      #FAFAFA; }
-    .card { background: rgba(255,255,255,.7); backdrop-filter: blur(20px); border: 1px solid #F0F0F2; border-radius: 20px; }
-    .tag-chip { padding: 2px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 600; border: 1px solid #F0F0F2; cursor: pointer; color: #86868B; background: #fff; }
-    .tag-chip.on { background: #FFE8F2; color: #FF6FA3; border-color: #FFB6D9; }
-    .lbl-btn { padding: 4px 16px; border-radius: 10px; font-size: 13px; font-weight: 700; border: 1px solid #F0F0F2; cursor: pointer; background: #fff; color: #86868B; }
-    .lbl-btn.good.on { background: #E8F8EE; color: #1F9D55; border-color: #1F9D55; }
-    .lbl-btn.bad.on  { background: #FFF1F0; color: #E0596B; border-color: #E0596B; }
+    .card { background: var(--gw-paper-2); border: 1px solid var(--gw-rule); border-radius: 0; box-shadow: none; }
+    .tag-chip { padding: 2px 10px; border-radius: 0; font-size: 11.5px; font-weight: 700; border: 1px solid var(--gw-rule-soft); cursor: pointer; color: var(--gw-mute); background: var(--gw-paper); }
+    .tag-chip.on { background: var(--gw-blue-wash); color: var(--gw-blue); border-color: var(--gw-blue); }
+    .lbl-btn { padding: 4px 16px; border-radius: 0; font-size: 13px; font-weight: 700; border: 1px solid var(--gw-rule-soft); cursor: pointer; background: var(--gw-paper); color: var(--gw-mute); }
+    .lbl-btn.good.on { background: var(--gw-paper-2); color: var(--gw-ok); border-color: var(--gw-ok); }
+    .lbl-btn.bad.on  { background: var(--gw-paper-2); color: var(--gw-danger); border-color: var(--gw-danger); }
     .mono { font-family: ui-monospace, monospace; font-size: 11.5px; }
-    .ctx { font-size: 12px; color: #86868B; }
+    .ctx { font-size: 12px; color: var(--gw-mute); }
+    body.gw .btn-primary { background: var(--gw-blue); color: var(--gw-on-blue); border: 1px solid var(--gw-blue); border-radius: 0; font-weight: 700; }
+    body.gw .btn-primary:hover { background: var(--gw-blue-ink); }
   </style>
   <script src="/app/theme.js" defer></script>
+  <link rel="stylesheet" href="/app/fonts/fonts.css?v=2" />
+  <link rel="stylesheet" href="/app/grid.css?v=13" />
+  <script src="/app/grid-world.js?v=2" defer></script>
 </head>
 
-<body class="min-h-screen font-sans text-ink antialiased">
+<body class="gw min-h-screen font-sans text-ink antialiased">
 
-  <header class="border-b border-line bg-white/80 backdrop-blur-xl sticky top-0 z-20">
-    <div class="mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2" style="max-width:1080px;">
-      <a href="/app/admin.html" class="flex items-center gap-2 flex-shrink-0">
-        <img src="/logo-256.webp?v=2" alt="" class="w-7 h-7 rounded-lg" />
-        <span class="text-[15px] font-semibold whitespace-nowrap">溪语AI · 样本标注</span>
-      </a>
-      <div class="flex items-center gap-3 text-[12.5px] text-mute">
-        <span>今日 <b id="st-today" class="text-ink">—</b></span>
-        <span>good <b id="st-good" class="text-[#1F9D55]">—</b></span>
-        <span>bad <b id="st-bad" class="text-[#E0596B]">—</b></span>
-        <a href="/app/admin.html" class="font-medium hover:text-ink">← Admin</a>
+  <header class="gw-topbar">
+    <div class="gw-topbar-inner mx-auto px-3 sm:px-6" style="max-width:1080px;">
+      <div class="flex items-center gap-4 min-w-0">
+        <a href="/app/dashboard.html" class="gw-wordmark"><b>溪语AI</b><span class="gw-slash" aria-hidden="true"></span></a>
+        <span class="gw-page-title truncate">样本标注</span>
+      </div>
+      <div class="gw-topbar-actions text-[12.5px]">
+        <span class="text-mute">今日 <b id="st-today" class="text-ink">—</b> · good <b id="st-good" style="color:var(--gw-ok)">—</b> · bad <b id="st-bad" style="color:var(--gw-danger)">—</b></span>
+        <a href="/app/admin.html">Admin</a>
+        <button type="button" id="btn-gw-theme" title="切换浅色 / 深色">深色</button>
       </div>
     </div>
   </header>
@@ -55,14 +55,14 @@
       <div>
         <label class="block text-[12px] font-semibold text-mute mb-1.5">Companion ID（空 = 全部）</label>
         <input id="input-id" type="number" placeholder="全部"
-               class="px-3 py-2 text-[14px] bg-cloud border border-line rounded-xl font-medium w-32" />
+               class="px-3 py-2 text-[14px] border border-line font-medium w-32" />
       </div>
       <div>
         <label class="block text-[12px] font-semibold text-mute mb-1.5">条数</label>
         <input id="input-limit" type="number" value="100"
-               class="px-3 py-2 text-[14px] bg-cloud border border-line rounded-xl font-medium w-24" />
+               class="px-3 py-2 text-[14px] border border-line font-medium w-24" />
       </div>
-      <button id="btn-load" class="px-5 py-2 text-[14px] font-semibold bg-sakura-deep text-white rounded-xl hover:opacity-90">加载</button>
+      <button id="btn-load" class="btn-primary px-5 py-2 text-[14px]">加载</button>
       <span id="hint" class="text-[12px] text-mute"></span>
     </div>
 
@@ -99,7 +99,7 @@
       const ann = t.annotation;
       const annTags = ann ? JSON.parse(ann.tags || '[]') : [];
       const ctxHtml = (t.context || []).map(c =>
-        `<div class="ctx">${c.role === 'user' ? '👤' : '🌸'} ${esc(c.content).slice(0, 200)}</div>`).join('');
+        `<div class="ctx">${c.role === 'user' ? '[用户]' : '[她]'} ${esc(c.content).slice(0, 200)}</div>`).join('');
       const tagsHtml = TAGS.map(tg =>
         `<span class="tag-chip${annTags.includes(tg) ? ' on' : ''}" data-tag="${esc(tg)}">${esc(tg)}</span>`).join('');
       const el = document.createElement('div');

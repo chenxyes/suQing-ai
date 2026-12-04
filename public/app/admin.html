@@ -17,69 +17,81 @@
   <link rel="stylesheet" href="/app/glass.css" />
   <style>
     html { -webkit-font-smoothing: antialiased; }
-    input:focus { outline: none; box-shadow: 0 0 0 3px rgba(255,182,217,.25); border-color: #FFB6D9 !important; }
-    .btn-primary { background: linear-gradient(135deg, #FFB6D9 0%, #FF8FB8 100%); }
-    .btn-primary:hover:not(:disabled) { box-shadow: 0 16px 48px rgba(255,143,184,.32); }
-    .btn-primary:disabled { opacity:.6; cursor: not-allowed; }
+    .card { background: var(--gw-paper-2); border: 1px solid var(--gw-rule); border-radius: 0; box-shadow: none; }
+    .btn-primary { background: var(--gw-blue); color: var(--gw-on-blue); border: 1px solid var(--gw-blue); border-radius: 0; font-weight: 700; }
+    .btn-primary:hover:not(:disabled) { background: var(--gw-blue-ink); border-color: var(--gw-blue-ink); }
+    .btn-primary:disabled { background: var(--gw-rule-soft); border-color: var(--gw-rule-soft); color: var(--gw-mute); cursor: not-allowed; }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-    table th { font-weight:600; }
-    .badge { display:inline-block; padding:2px 8px; border-radius:9999px; font-size:11px; font-weight:600; }
-    .badge-ok { background:#ECFDF5; color:#059669; }
-    .badge-ban { background:#FEF2F2; color:#DC2626; }
+    table th { font-weight: 600; }
+    .badge { display: inline-block; padding: 1px 8px; border-radius: 0; font-size: 11px; font-weight: 700; border: 1px solid currentColor; background: var(--gw-paper-2); }
+    .badge-ok { color: var(--gw-ok); }
+    .badge-ban { color: var(--gw-danger); }
   </style>
   <script src="/app/theme.js" defer></script>
+  <link rel="stylesheet" href="/app/fonts/fonts.css?v=2" />
+  <link rel="stylesheet" href="/app/grid.css?v=13" />
+  <script src="/app/grid-world.js?v=2" defer></script>
 </head>
 
-<body class="min-h-screen bg-cloud font-sans text-ink antialiased">
+<body class="gw min-h-screen font-sans text-ink antialiased">
+
+  <header class="gw-topbar">
+    <div class="gw-topbar-inner max-w-[1400px] mx-auto px-4 sm:px-6">
+      <div class="flex items-center gap-4 min-w-0">
+        <a href="/app/dashboard.html" class="gw-wordmark"><b>溪语AI</b><span class="gw-slash" aria-hidden="true"></span></a>
+        <span class="gw-page-title truncate">管理员后台</span>
+      </div>
+      <div class="gw-topbar-actions">
+        <a href="/app/dashboard.html">控制台</a>
+        <button type="button" id="btn-gw-theme" title="切换浅色 / 深色">深色</button>
+      </div>
+    </div>
+  </header>
 
   <!-- ====== 登录视图 ====== -->
-  <div id="view-login" class="min-h-screen flex items-center justify-center px-6 py-12">
-    <div class="w-full max-w-[400px]">
-      <div class="text-center mb-8">
-        <h1 class="text-[28px] font-bold tracking-tightest">管理员后台</h1>
-        <p class="mt-2 text-[14px] text-mute font-medium">登录凭据存在服务器 .admin-credentials 文件中</p>
-      </div>
-      <div class="bg-white rounded-3xl shadow-card p-8">
-        <form id="form-login" class="space-y-4">
-          <div>
-            <label class="block text-[13px] font-semibold mb-2">用户名</label>
-            <input name="username" type="text" required autocomplete="username"
-                   class="w-full px-4 py-3 text-[15px] bg-cloud border border-line rounded-2xl font-medium" />
-          </div>
-          <div>
-            <label class="block text-[13px] font-semibold mb-2">密码</label>
-            <input name="password" type="password" required autocomplete="current-password"
-                   class="w-full px-4 py-3 text-[15px] bg-cloud border border-line rounded-2xl font-medium mono" />
-          </div>
-          <div id="msg-login" class="hidden text-[13px] font-medium px-3 py-2 rounded-xl"></div>
-          <button type="submit"
-                  class="btn-primary w-full mt-2 py-3.5 text-[15px] font-semibold text-white rounded-full transition-all">
-            登录
-          </button>
-        </form>
-      </div>
+  <div id="view-login" class="max-w-[440px] mx-auto px-4 py-12">
+    <div class="gw-plate">
+      <svg class="gw-band-slash" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><line x1="0" y1="100" x2="100" y2="0" vector-effect="non-scaling-stroke"/></svg>
+      <h1>管理员后台</h1>
+      <p class="sub">登录凭据存在服务器 <code>.admin-credentials</code> 文件中</p>
+    </div>
+    <div class="card p-6 sm:p-8">
+      <form id="form-login" class="space-y-4">
+        <div>
+          <label class="block text-[13px] font-semibold mb-2">用户名</label>
+          <input name="username" type="text" required autocomplete="username"
+                 class="w-full px-4 py-3 text-[15px] border border-line font-medium" />
+        </div>
+        <div>
+          <label class="block text-[13px] font-semibold mb-2">密码</label>
+          <input name="password" type="password" required autocomplete="current-password"
+                 class="w-full px-4 py-3 text-[15px] border border-line font-medium mono" />
+        </div>
+        <div id="msg-login" class="hidden text-[13px] font-medium px-3 py-2"></div>
+        <button type="submit"
+                class="btn-primary w-full mt-2 py-3.5 text-[15px] font-semibold transition-colors">
+          登录
+        </button>
+      </form>
     </div>
   </div>
 
   <!-- ====== 主视图 ====== -->
   <div id="view-main" class="hidden">
-    <header class="bg-white border-b border-line">
-      <div class="max-w-[1400px] mx-auto px-6 py-4 flex items-center justify-between">
-        <div class="flex items-center gap-3">
-          <img src="/logo-256.webp?v=2" alt="" class="w-8 h-8 rounded-lg" />
-          <span class="text-[15px] font-semibold tracking-tight">溪语AI · 管理员后台</span>
-        </div>
-        <div class="flex items-center gap-3 flex-wrap">
-          <a href="/app/plugins.html" class="text-[13px] px-3 py-2 rounded-xl bg-cloud text-ink font-semibold hover:bg-line">插件与冲浪管理</a>
-          <a href="/app/studio.html" class="text-[13px] px-3 py-2 rounded-xl bg-cloud text-ink font-semibold hover:bg-line">抖音工作台</a>
-          <button id="btn-reload-stickers" class="text-[13px] px-3 py-2 rounded-xl bg-cloud text-ink font-semibold hover:bg-line">重载表情包</button>
-          <button id="btn-regen-admin" class="text-[13px] px-3 py-2 rounded-xl bg-sakura-soft text-sakura-deep font-semibold hover:bg-sakura/30">重置管理员密码</button>
-          <button id="btn-logout" class="text-[13px] px-3 py-2 rounded-xl bg-cloud text-ink font-semibold hover:bg-line">退出</button>
+    <div class="border-b border-[var(--gw-rule-soft)] bg-[var(--gw-paper-2)]">
+      <div class="max-w-[1400px] mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-3 flex-wrap">
+        <span class="text-[12px] font-bold tracking-wider text-mute uppercase">ADMIN TOOLS</span>
+        <div class="flex items-center gap-2 flex-wrap">
+          <a href="/app/plugins.html" class="gw-btn is-quiet text-[13px] px-3 py-1.5 min-h-0">插件与冲浪管理</a>
+          <a href="/app/studio.html" class="gw-btn is-quiet text-[13px] px-3 py-1.5 min-h-0">抖音工作台</a>
+          <button id="btn-reload-stickers" class="gw-btn is-quiet text-[13px] px-3 py-1.5 min-h-0">重载表情包</button>
+          <button id="btn-regen-admin" class="gw-btn is-quiet text-[13px] px-3 py-1.5 min-h-0" style="border-color:var(--gw-blue);color:var(--gw-blue)">重置管理员密码</button>
+          <button id="btn-logout" class="gw-btn is-quiet text-[13px] px-3 py-1.5 min-h-0">退出</button>
         </div>
       </div>
-    </header>
+    </div>
 
-    <main class="max-w-[1400px] mx-auto px-6 py-8 space-y-8">
+    <main class="max-w-[1400px] mx-auto px-4 sm:px-6 py-8 space-y-8">
 
       <!-- 今日总览 -->
       <section>
@@ -91,14 +103,14 @@
       <section>
         <div class="flex items-center justify-between mb-4">
           <h2 class="text-[20px] font-bold tracking-tightest">成本概览 <span id="cost-range" class="text-[13px] text-mute font-medium"></span></h2>
-          <select id="cost-days" class="text-[13px] border border-line rounded-lg px-2 py-1 bg-white">
+          <select id="cost-days" class="text-[13px] border border-line px-2 py-1">
             <option value="1">今日</option><option value="7" selected>近 7 天</option><option value="30">近 30 天</option>
           </select>
         </div>
         <div id="cost-grid" class="grid grid-cols-2 md:grid-cols-5 gap-4 mb-4"></div>
         <div class="grid md:grid-cols-2 gap-4">
-          <div class="bg-white rounded-2xl p-5 shadow-card"><div class="text-[13px] font-bold mb-2">按能力（哪类最烧钱）</div><div id="cost-by-cap" class="text-[13px]"></div></div>
-          <div class="bg-white rounded-2xl p-5 shadow-card"><div class="text-[13px] font-bold mb-2">按模型</div><div id="cost-by-model" class="text-[13px]"></div></div>
+          <div class="card p-5"><div class="text-[13px] font-bold mb-2">按能力（哪类最烧钱）</div><div id="cost-by-cap" class="text-[13px]"></div></div>
+          <div class="card p-5"><div class="text-[13px] font-bold mb-2">按模型</div><div id="cost-by-model" class="text-[13px]"></div></div>
         </div>
         <div id="cost-note" class="text-[12px] text-mute mt-2"></div>
       </section>
@@ -109,14 +121,14 @@
           <h2 class="text-[20px] font-bold tracking-tightest">账号列表</h2>
           <div class="flex gap-2">
             <input id="search-input" type="text" placeholder="按用户名 / 邮箱搜索"
-                   class="flex-1 sm:w-72 px-4 py-2 text-[14px] bg-white border border-line rounded-2xl" />
-            <button id="btn-search" class="px-4 py-2 text-[13px] font-semibold bg-white border border-line rounded-2xl hover:bg-cloud">搜索</button>
+                   class="flex-1 sm:w-72 px-4 py-2 text-[14px] border border-line" />
+            <button id="btn-search" class="px-4 py-2 text-[13px] font-semibold border border-[var(--gw-rule)] bg-[var(--gw-paper-2)] hover:border-[var(--gw-blue)] hover:text-[var(--gw-blue)]">搜索</button>
           </div>
         </div>
-        <div class="bg-white rounded-3xl shadow-card overflow-hidden">
+        <div class="card overflow-hidden">
           <div class="overflow-x-auto">
             <table class="w-full text-[13px]">
-              <thead class="bg-cloud border-b border-line">
+              <thead class="border-b border-[var(--gw-rule)] bg-[var(--gw-paper)]">
                 <tr>
                   <th class="text-left px-4 py-3">ID</th>
                   <th class="text-left px-4 py-3">用户名</th>
@@ -133,11 +145,11 @@
               <tbody id="accounts-tbody"></tbody>
             </table>
           </div>
-          <div class="px-4 py-3 border-t border-line flex items-center justify-between text-[12px] text-mute">
+          <div class="px-4 py-3 border-t border-[var(--gw-rule-soft)] flex items-center justify-between text-[12px] text-mute">
             <span id="pager-info">—</span>
             <div class="flex gap-2">
-              <button id="btn-prev" class="px-3 py-1 rounded-lg bg-cloud hover:bg-line disabled:opacity-40" disabled>上一页</button>
-              <button id="btn-next" class="px-3 py-1 rounded-lg bg-cloud hover:bg-line disabled:opacity-40" disabled>下一页</button>
+              <button id="btn-prev" class="px-3 py-1 border border-[var(--gw-rule-soft)] bg-[var(--gw-paper)] disabled:opacity-40" disabled>上一页</button>
+              <button id="btn-next" class="px-3 py-1 border border-[var(--gw-rule-soft)] bg-[var(--gw-paper)] disabled:opacity-40" disabled>下一页</button>
             </div>
           </div>
         </div>
@@ -146,11 +158,11 @@
   </div>
 
   <!-- ====== 详情弹窗 ====== -->
-  <div id="modal" class="hidden fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
-    <div class="bg-white rounded-3xl max-w-[600px] w-full max-h-[90vh] overflow-y-auto p-6 shadow-card">
+  <div id="modal" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+    <div class="card max-w-[600px] w-full max-h-[90vh] overflow-y-auto p-6">
       <div class="flex items-start justify-between mb-4">
         <h3 id="modal-title" class="text-[18px] font-bold tracking-tightest">账号详情</h3>
-        <button id="modal-close" class="text-mute hover:text-ink">✕</button>
+        <button id="modal-close" class="text-mute hover:text-ink text-lg leading-none px-1" aria-label="关闭">×</button>
       </div>
       <div id="modal-body"></div>
     </div>
@@ -226,7 +238,7 @@
         { label: '总人设数', val: s.total_companions.toLocaleString() },
       ];
       document.getElementById('stats-grid').innerHTML = cells.map(c => `
-        <div class="bg-white rounded-2xl p-5 shadow-card">
+        <div class="card p-5">
           <div class="text-[12px] text-mute font-medium">${c.label}</div>
           <div class="text-[22px] font-bold tracking-tight mt-1">${c.val}</div>
         </div>
@@ -251,7 +263,7 @@
         { label: 'p95 延迟', val: s.p95_latency_ms == null ? '—' : s.p95_latency_ms + 'ms' },
       ];
       document.getElementById('cost-grid').innerHTML = cells.map(c => `
-        <div class="bg-white rounded-2xl p-5 shadow-card">
+        <div class="card p-5">
           <div class="text-[12px] text-mute font-medium">${c.label}</div>
           <div class="text-[22px] font-bold tracking-tight mt-1">${c.val}</div>
         </div>`).join('');
@@ -264,7 +276,7 @@
       document.getElementById('cost-by-model').innerHTML = rows(s.by_model);
       document.getElementById('cost-note').textContent = s.pricing_configured
         ? '成本为估算值（按 config/provider_pricing.json）。'
-        : '⚠️ 未配置 config/provider_pricing.json，成本显示为空——填入真实价格后才会计算。';
+        : '未配置 config/provider_pricing.json，成本显示为空——填入真实价格后才会计算。';
     }
     document.getElementById('cost-days').addEventListener('change', loadCost);
 
@@ -415,7 +427,7 @@
         });
         const d = await r.json();
         if (el) el.textContent = d.ok && d.data?.ok
-          ? `✓ 已追加虚构片段 ${d.data.turnCount} 条 / 虚构事件 ${d.data.memoryCount} 条`
+          ? `已追加虚构片段 ${d.data.turnCount} 条 / 虚构事件 ${d.data.memoryCount} 条`
           : (d.data?.skipped ? '未追加：状态已变化或已有同类设定' : '失败：' + (d.error || d.data?.error || '未保存'));
       } catch (e) { if (el) el.textContent = '失败：' + e.message; }
     };
@@ -433,7 +445,7 @@
       document.getElementById('modal').classList.remove('hidden');
       document.getElementById('btn-copy-pw').addEventListener('click', () => {
         navigator.clipboard.writeText(d.new_password).then(() => {
-          document.getElementById('btn-copy-pw').textContent = '已复制 ✓';
+          document.getElementById('btn-copy-pw').textContent = '已复制';
         });
       });
     }

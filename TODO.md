@@ -106,5 +106,5 @@
 - [ ] **4-F · 收尾与清理**
   - [ ] 全部页面迁移后删除 `glass.css`，`tailwind.config.cjs` 的 `sakura` 色板替换为 Grid World tokens 并重新 `npm run build:css`
   - [ ] 清除 `grid.css` §5 换皮层中的 `!important` 覆盖；`theme.js` / `i18n.js` 浮动按钮统一为页面内控件
-  - [ ] 管理与调试页（`admin*.html`、`annotate.html`、`debug-prompt.html`、`emotion-debug.html`）低优先级换皮
+  - [x] 管理与调试页（`admin.html`、`admin-user-profile.html`、`annotate.html`、`debug-prompt.html`、`emotion-debug.html`）迁移至 Grid World：共享线框顶栏、线框卡片/表格/标签/徽章、蓝色热力图与双主题 token，移除全部粉底玻璃与装饰 emoji
   - [ ] 新增 UI 截图回归脚本（Playwright：桌面 / 手机 / 深色 / 英文）并接入 CI；安装 impeccable detector 的 HTML 解析依赖后做一次完整检测与 finish review
