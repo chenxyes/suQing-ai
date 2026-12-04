@@ -3,19 +3,19 @@
   'use strict';
 
   const GEN_EMOTIONS = [
-    ['happy', '😊 开心'],
-    ['shy', '😳 害羞'],
-    ['love', '💕 比心'],
-    ['cute', '🥺 撒娇'],
-    ['angry', '😤 生气'],
-    ['sad', '😢 委屈'],
-    ['sleepy', '😴 困困'],
-    ['night', '🌙 晚安'],
-    ['morning', '☀️ 早安'],
-    ['hug', '🫂 抱抱'],
-    ['mock', '😏 吐槽'],
-    ['speechless', '😑 无语'],
-    ['cheer', '🎉 加油'],
+    ['happy', '开心'],
+    ['shy', '害羞'],
+    ['love', '比心'],
+    ['cute', '撒娇'],
+    ['angry', '生气'],
+    ['sad', '委屈'],
+    ['sleepy', '困困'],
+    ['night', '晚安'],
+    ['morning', '早安'],
+    ['hug', '抱抱'],
+    ['mock', '吐槽'],
+    ['speechless', '无语'],
+    ['cheer', '加油'],
   ];
 
   const TEMPLATE = `
@@ -25,7 +25,7 @@
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
         <div>
           <div class="flex items-center gap-2.5 flex-wrap">
-            <h3 class="text-[16px] font-bold">😊 表情包工坊</h3>
+            <h3 class="text-[16px] font-bold">表情包工坊</h3>
             <span id="stk-summary-pill" class="glass-chip text-[11px]">加载中…</span>
           </div>
           <p class="text-[12px] text-mute mt-1">支持手动批量导入、精选图库人设推荐拉取、AI 定制 Q 版专属贴纸与心愿收藏箱。</p>
@@ -35,16 +35,16 @@
 
       <div class="stk-tabs mb-5" role="tablist" aria-label="表情包管理分区">
         <button type="button" role="tab" class="stk-tab active" data-tab="library" aria-selected="true">
-          <span aria-hidden="true">🎨</span> 我的表情库 <span id="tab-count-lib" class="stk-badge">0</span>
+          我的表情库 <span id="tab-count-lib" class="stk-badge">0</span>
         </button>
         <button type="button" role="tab" class="stk-tab" data-tab="curated" aria-selected="false">
-          <span aria-hidden="true">📦</span> 精选图库
+          精选图库
         </button>
         <button type="button" role="tab" class="stk-tab" data-tab="generate" aria-selected="false">
-          <span aria-hidden="true">✨</span> AI 定制 Q 版
+          AI 定制 Q 版
         </button>
         <button type="button" role="tab" class="stk-tab" data-tab="wishlist" aria-selected="false">
-          <span aria-hidden="true">💌</span> 心愿收藏箱 <span id="tab-count-wish" class="stk-badge">0</span>
+          心愿收藏箱 <span id="tab-count-wish" class="stk-badge">0</span>
         </button>
       </div>
 
@@ -53,7 +53,7 @@
         <div class="glass rounded-3xl p-5 mb-5">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mb-3.5">
             <div>
-              <h4 class="text-[14px] font-bold">📤 手动导入表情包</h4>
+              <h4 class="text-[14px] font-bold">手动导入表情包</h4>
               <p class="text-[12px] text-mute mt-0.5">支持 PNG / JPG / WebP / GIF（单张 ≤ 1.5MB），可一次拖入多张并立即生效。</p>
             </div>
             <label class="inline-flex items-center gap-2 text-[12px] font-medium text-mute cursor-pointer select-none">
@@ -112,12 +112,11 @@
         <div id="lib-tag-bar" class="flex flex-wrap gap-1.5 mb-4"></div>
         <div id="lib-grid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3.5"></div>
         <div id="lib-empty" class="hidden glass rounded-3xl p-8 text-center">
-          <div class="text-3xl mb-2.5" aria-hidden="true">🫧</div>
           <p class="text-[14px] font-bold">还没有表情包</p>
           <p class="text-[12px] text-mute mt-1 mb-4">可以拖几张喜欢的图进来，或者去「精选图库」一键挑几套可爱的！</p>
           <div class="flex justify-center gap-2.5 flex-wrap">
-            <button type="button" id="btn-empty-go-curated" class="stk-btn-primary">📦 去精选图库挑一套</button>
-            <button type="button" id="btn-empty-go-gen" class="stk-btn-outline">✨ AI 画一张 Q 版专属</button>
+            <button type="button" id="btn-empty-go-curated" class="stk-btn-primary">去精选图库挑一套</button>
+            <button type="button" id="btn-empty-go-gen" class="stk-btn-outline">AI 画一张 Q 版专属</button>
           </div>
         </div>
       </section>
@@ -127,12 +126,12 @@
         <div class="glass rounded-3xl p-5 mb-4">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h4 class="text-[15px] font-bold">📦 精选开源表情包库</h4>
+              <h4 class="text-[15px] font-bold">精选开源表情包库</h4>
               <p class="text-[12px] text-mute mt-1 leading-relaxed">
                 来自开源社区 ChineseBQB 白名单精选包（已排除敏感与影视截图包），单张 ≤ 500KB，拉回后自动打标，随时可单张开关。
               </p>
             </div>
-            <button type="button" id="btn-recommend-packs" class="stk-btn-outline shrink-0">✨ 让 xiyu 按人设帮我挑</button>
+            <button type="button" id="btn-recommend-packs" class="stk-btn-outline shrink-0">让 xiyu 按人设帮我挑</button>
           </div>
           <div id="recommend-banner" class="hidden mt-3.5 p-3 rounded-2xl bg-sakura-soft/60 border border-sakura/50 text-[12px] leading-relaxed"></div>
           <div class="mt-4 pt-3.5 border-t border-line flex flex-wrap items-center justify-between gap-3">
@@ -158,7 +157,7 @@
       <section id="panel-generate" class="stk-panel hidden">
         <div class="grid md:grid-cols-[1.15fr_0.85fr] gap-4 items-start">
           <div class="glass rounded-3xl p-5">
-            <h4 class="text-[15px] font-bold">✨ AI 为她定制专属 Q 版表情包</h4>
+            <h4 class="text-[15px] font-bold">AI 为她定制专属 Q 版表情包</h4>
             <p class="text-[12px] text-mute mt-1 mb-4 leading-relaxed">
               复用生图模型与她的外貌设定，生成 100% 契合人设的专属贴纸并直接入库。
             </p>
@@ -184,7 +183,7 @@
               <label for="gen-hint" class="block text-[12px] font-semibold mb-1">画面补充描述（选填）</label>
               <input id="gen-hint" type="text" class="stk-input" placeholder="如：抱着一杯奶茶偷偷笑、戴着猫耳发箍" />
             </div>
-            <button type="button" id="btn-gen-sticker" class="stk-btn-primary w-full sm:w-auto">✨ 生成并加入表情库</button>
+            <button type="button" id="btn-gen-sticker" class="stk-btn-primary w-full sm:w-auto">生成并加入表情库</button>
             <p id="gen-status" class="mt-2.5 text-[12px] text-mute" role="status" aria-live="polite"></p>
           </div>
           <div class="glass rounded-3xl p-5 text-center">
@@ -201,7 +200,7 @@
         <div class="glass rounded-3xl p-5 mb-4">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h4 class="text-[15px] font-bold">💌 她的心愿收藏箱</h4>
+              <h4 class="text-[15px] font-bold">她的心愿收藏箱</h4>
               <p class="text-[12px] text-mute mt-1 leading-relaxed">
                 聊天时她想发某个情绪表情但本地库里没有，会悄悄记在这里并异步寻找候选图，不卡当次回复。
               </p>
@@ -222,7 +221,6 @@
         </div>
         <div id="wish-list" class="space-y-3"></div>
         <div id="wish-empty" class="hidden glass rounded-3xl p-8 text-center">
-          <div class="text-3xl mb-2" aria-hidden="true">✨</div>
           <p class="text-[14px] font-bold">心愿收藏箱目前是空的</p>
           <p class="text-[12px] text-mute mt-1">聊天中缺表情会自动记入这里，也可以在上方手动输入一个标签让她去找。</p>
         </div>
@@ -526,7 +524,7 @@
       }
       uploadStatus.textContent = errs.length
         ? `导入完成：成功 ${okCount} 张，失败 ${errs.length} 张（${errs[0]}）`
-        : `✅ 成功导入 ${okCount} 张表情包并已生效！`;
+        : `成功导入 ${okCount} 张表情包并已生效！`;
       if (okCount > 0) { toast(`已导入 ${okCount} 张表情包`); await loadAll(); }
     }
 
@@ -579,7 +577,7 @@
       const btn = $('#stk-pv-toggle');
       if (!btn || !previewState.packId) return;
       const sel = S.selectedPacks.has(previewState.packId);
-      btn.textContent = sel ? '✓ 已勾选此套（点击取消）' : '勾选此套';
+      btn.textContent = sel ? '已勾选此套（点击取消）' : '勾选此套';
     }
 
     async function loadPackPreviewPage(packId, { append = false } = {}) {
@@ -600,7 +598,7 @@
       moreBtn.disabled = false;
       moreBtn.textContent = '加载更多示例';
       if (!r?.ok) {
-        statusEl.textContent = '❌ 预览加载失败：' + (r?.error || r?.message || '请稍后重试');
+        statusEl.textContent = '预览加载失败：' + (r?.error || r?.message || '请稍后重试');
         return;
       }
       const d = r.data || {};
@@ -613,7 +611,7 @@
         items: append ? [...previewState.items, ...items] : items,
       };
       if (d.pack) {
-        $('#stk-pv-title').textContent = `${d.pack.emoji || '📦'} ${d.pack.name || packId}`;
+        $('#stk-pv-title').textContent = `${d.pack.name || packId}`;
         $('#stk-pv-desc').textContent = d.pack.desc || '';
       }
       statusEl.textContent = items.length
@@ -703,7 +701,7 @@
                 <span class="flex flex-wrap gap-1">
                   ${(p.base_tags || []).slice(0, 5).map(t => `<span class="text-[10px] px-1.5 py-0.5 rounded bg-cloud text-mute">#${esc(t)}</span>`).join('')}
                 </span>
-                <button type="button" class="js-preview-pack text-[11px] font-semibold px-2.5 py-1 rounded-full bg-white border border-sakura/60 text-sakura-deep hover:bg-sakura-soft/50 transition-colors shrink-0" data-pack="${esc(p.id)}">👀 预览图集</button>
+                <button type="button" class="js-preview-pack text-[11px] font-semibold px-2.5 py-1 rounded-full bg-white border border-sakura/60 text-sakura-deep hover:bg-sakura-soft/50 transition-colors shrink-0" data-pack="${esc(p.id)}">预览图集</button>
               </span>
             </span>
           </div>
@@ -743,7 +741,7 @@
       S.recommendedPacks = new Set(r.data.pack_ids || []);
       S.selectedPacks = new Set(r.data.pack_ids || []);
       const banner = $('#recommend-banner');
-      banner.innerHTML = `<b>✨ ${esc(r.data.companion_name || '她')}的挑选建议：</b>${esc(r.data.reason)}`;
+      banner.innerHTML = `<b>${esc(r.data.companion_name || '她')}的挑选建议：</b>${esc(r.data.reason)}`;
       banner.classList.remove('hidden');
       renderCurated();
       toast('已按人设勾选推荐表情包');
@@ -763,11 +761,11 @@
       btn.disabled = false;
       if (r?.ok) {
         const d = r.data;
-        status.textContent = `✅ 拉取完成：新增 ${d.added} 张，跳过已有 ${d.skipped} 张，当前总库 ${d.total} 张。` + (d.errors?.length ? `（部分失败：${d.errors[0]}）` : '');
+        status.textContent = `拉取完成：新增 ${d.added} 张，跳过已有 ${d.skipped} 张，当前总库 ${d.total} 张。` + (d.errors?.length ? `（部分失败：${d.errors[0]}）` : '');
         toast(`新增 ${d.added} 张表情包`);
         await loadAll();
       } else {
-        status.textContent = '❌ 拉取失败：' + (r?.error || r?.message || '请检查网络');
+        status.textContent = '拉取失败：' + (r?.error || r?.message || '请检查网络');
         toast('拉取失败', 'err');
       }
     });
@@ -793,7 +791,7 @@
       const status = $('#gen-status');
       const preview = $('#gen-preview-box');
       btn.disabled = true;
-      status.textContent = '🎨 正在按她的形象绘制专属 Q 版贴纸（大约 10–30 秒）…';
+      status.textContent = '正在按她的形象绘制专属 Q 版贴纸（大约 10–30 秒）…';
       preview.innerHTML = '<div class="w-8 h-8 rounded-full border-2 border-sakura-soft border-t-sakura-deep animate-spin mb-2"></div><span class="text-[12px] text-mute">绘制中…</span>';
       const r = await api('/api/stickers/generate', {
         method: 'POST', body: JSON.stringify({ companion_id: companionIdParam(), emotion, style, prompt_hint: promptHint }),
@@ -801,12 +799,12 @@
       btn.disabled = false;
       if (r?.ok) {
         const item = r.data;
-        status.textContent = `✅ 生成成功并已自动加入表情库（标签：#${item.emotion}）！`;
+        status.textContent = `生成成功并已自动加入表情库（标签：#${item.emotion}）！`;
         preview.innerHTML = `<img src="${esc(item.url)}" alt="${esc(item.description || item.emotion)}" class="w-44 h-44 object-contain rounded-2xl mb-3" /><span class="pill">#${esc(item.emotion)}</span><p class="text-[12px] text-mute mt-1.5">${esc(item.description || '')}</p>`;
         toast('已生成专属表情包并入库');
         await loadAll();
       } else {
-        status.textContent = '❌ ' + (r?.error || r?.message || '生成失败');
+        status.textContent = '' + (r?.error || r?.message || '生成失败');
         preview.innerHTML = '<span class="text-[12px] text-rose-500">生成未完成，请确认已配置生图模型</span>';
       }
     });
@@ -824,7 +822,7 @@
         <div class="glass rounded-2xl p-4 flex flex-col sm:flex-row gap-3.5 items-start sm:items-center justify-between">
           <div class="flex items-center gap-3 min-w-0">
             <div class="w-14 h-14 rounded-2xl bg-cloud border border-line flex items-center justify-center shrink-0 overflow-hidden">
-              ${w.candidate?.url ? `<img src="${esc(w.candidate.url)}" alt="${esc(w.tag)}" class="w-full h-full object-contain p-1" />` : '<span class="text-2xl opacity-60" aria-hidden="true">💭</span>'}
+              ${w.candidate?.url ? `<img src="${esc(w.candidate.url)}" alt="${esc(w.tag)}" class="w-full h-full object-contain p-1" />` : '<span class="text-2xl opacity-60" aria-hidden="true"></span>'}
             </div>
             <div class="min-w-0">
               <div class="flex items-center gap-2 flex-wrap">
@@ -836,9 +834,9 @@
             </div>
           </div>
           <div class="flex items-center gap-2 flex-wrap shrink-0">
-            ${w.candidate ? `<button type="button" class="js-wish-approve stk-btn-primary !py-1.5 !px-3.5 text-[12px]" data-id="${esc(w.id)}">✅ 收下入库</button>` : ''}
-            <button type="button" class="js-wish-collect stk-btn-outline !py-1.5 !px-3 text-[12px]" data-id="${esc(w.id)}" data-strategy="curated">🔍 ${w.candidate ? '换一张' : '精选库找'}</button>
-            <button type="button" class="js-wish-collect stk-btn-outline !py-1.5 !px-3 text-[12px]" data-id="${esc(w.id)}" data-strategy="ai">✨ AI 画</button>
+            ${w.candidate ? `<button type="button" class="js-wish-approve stk-btn-primary !py-1.5 !px-3.5 text-[12px]" data-id="${esc(w.id)}">收下入库</button>` : ''}
+            <button type="button" class="js-wish-collect stk-btn-outline !py-1.5 !px-3 text-[12px]" data-id="${esc(w.id)}" data-strategy="curated">${w.candidate ? '换一张' : '精选库找'}</button>
+            <button type="button" class="js-wish-collect stk-btn-outline !py-1.5 !px-3 text-[12px]" data-id="${esc(w.id)}" data-strategy="ai">AI 画</button>
             <button type="button" class="js-wish-dismiss stk-btn-ghost text-[12px]" data-id="${esc(w.id)}">忽略</button>
           </div>
         </div>
@@ -848,16 +846,16 @@
         btn.addEventListener('click', async () => {
           const status = $('#wish-status');
           btn.disabled = true;
-          status.textContent = btn.dataset.strategy === 'ai' ? '✨ 正在为这个心愿画一张候选表情…' : '🔍 正在精选图库寻找候选表情…';
+          status.textContent = btn.dataset.strategy === 'ai' ? '正在为这个心愿画一张候选表情…' : '正在精选图库寻找候选表情…';
           const r = await api(`/api/stickers/wishlist/${encodeURIComponent(btn.dataset.id)}/collect`, {
             method: 'POST', body: JSON.stringify({ strategy: btn.dataset.strategy, companion_id: companionIdParam() }),
           });
           btn.disabled = false;
           if (r?.ok) {
-            status.textContent = r.data?.auto_approved ? '✅ 已自动收下并加入表情库！' : '✅ 已找到候选图，可预览后点「收下入库」。';
+            status.textContent = r.data?.auto_approved ? '已自动收下并加入表情库！' : '已找到候选图，可预览后点「收下入库」。';
             toast(r.data?.auto_approved ? '已自动入库' : '已找到候选表情');
             await loadAll();
-          } else status.textContent = '❌ ' + (r?.error || r?.message || '收集失败');
+          } else status.textContent = '' + (r?.error || r?.message || '收集失败');
         });
       });
       listEl.querySelectorAll('.js-wish-approve').forEach(btn => {
@@ -898,10 +896,10 @@
           method: 'POST', body: JSON.stringify({ strategy: 'curated', companion_id: companionIdParam() }),
         });
         status.textContent = c?.ok
-          ? (c.data?.auto_approved ? `✅ #${tag} 已找到并自动入库！` : `✅ #${tag} 已找到候选图！`)
-          : `已加入心愿箱（#${tag}），可点「✨ AI 画」为她定制一张。`;
+          ? (c.data?.auto_approved ? `#${tag} 已找到并自动入库！` : `#${tag} 已找到候选图！`)
+          : `已加入心愿箱（#${tag}），可点「AI 画」为她定制一张。`;
         await loadAll();
-      } else status.textContent = '❌ ' + (r?.error || '添加失败');
+      } else status.textContent = '' + (r?.error || '添加失败');
     });
 
     loadAll();

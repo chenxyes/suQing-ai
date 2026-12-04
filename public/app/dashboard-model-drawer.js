@@ -2,11 +2,11 @@
 (function () {
   const CAP_META = {
     chat: {
-      title: '💬 对话模型 Chat',
+      title: '对话模型 Chat',
       desc: '核心对话大模型（必配）。支持主流云厂商及 OpenAI 兼容中转网关。',
     },
     vision: {
-      title: '🖼️ 图片理解 Vision',
+      title: '图片理解 Vision',
       desc: '让 AI 看懂你发来的照片与截图。不配也能正常聊天，只是发图时无法识别。',
       options: [
         ['', '不启用'],
@@ -22,7 +22,7 @@
       ],
     },
     asr: {
-      title: '🎙️ 语音识别 ASR',
+      title: '语音识别 ASR',
       desc: '让 AI 听懂你发来的语音消息，自动转为文字并理解情绪。',
       options: [
         ['', '不启用'],
@@ -46,7 +46,7 @@
       },
     },
     tts: {
-      title: '🔊 语音合成 TTS',
+      title: '语音合成 TTS',
       desc: '开启后她在网页 / Playground / 日记里的回复都可以朗读播放。',
       options: [
         ['', '不启用'],
@@ -79,7 +79,7 @@
       },
     },
     image: {
-      title: '🎨 图片生成 Image',
+      title: '图片生成 Image',
       desc: '用于头像精选、场景照与日常自拍生成。支持 OpenAI 兼容中转或 .env 默认配置。',
       options: [
         ['', '使用现有环境配置'],
@@ -87,7 +87,7 @@
       ],
     },
     embedding: {
-      title: '🧭 语义向量 Embedding',
+      title: '语义向量 Embedding',
       desc: '用于长期记忆的语义召回与去重。支持 OpenAI 兼容中转或 .env 默认配置。',
       options: [
         ['', '使用现有环境配置'],
@@ -95,7 +95,7 @@
       ],
     },
     search: {
-      title: '🌐 联网搜索 Search',
+      title: '联网搜索 Search',
       desc: '开启后，遇到「最近 / 今天的 xxx」类问题时会自动联网查询后再回复。',
       options: [
         ['', '不启用'],
@@ -398,12 +398,12 @@
         if (d.data?.key_saved) parts.push('含 Key');
         if (d.data?.base_url_saved) parts.push('Base URL');
         if (d.data?.model_saved) parts.push('Model');
-        setMsg('ms-chat-msg', `✅ 已保存 ${parts.join(' · ')}`, 'ok');
+        setMsg('ms-chat-msg', `已保存 ${parts.join(' · ')}`, 'ok');
         await refreshAll();
       } else {
-        setMsg('ms-chat-msg', '❌ ' + (d.error || d.message || '保存失败'), 'err');
+        setMsg('ms-chat-msg', '' + (d.error || d.message || '保存失败'), 'err');
       }
-    } catch (e) { setMsg('ms-chat-msg', '❌ ' + e.message, 'err'); }
+    } catch (e) { setMsg('ms-chat-msg', '' + e.message, 'err'); }
   });
 
   document.getElementById('ms-chat-test').addEventListener('click', async () => {
@@ -417,11 +417,11 @@
       });
       const d = await r.json();
       if (d.ok && d.data?.ok) {
-        setMsg('ms-chat-msg', `✅ 连通成功！${d.data.label || provider} ${d.data.latency_ms ?? '--'}ms`, 'ok');
+        setMsg('ms-chat-msg', `连通成功！${d.data.label || provider} ${d.data.latency_ms ?? '--'}ms`, 'ok');
       } else {
-        setMsg('ms-chat-msg', '❌ ' + (d.data?.error || d.error || d.message || '连通失败').slice(0, 120), 'err');
+        setMsg('ms-chat-msg', '' + (d.data?.error || d.error || d.message || '连通失败').slice(0, 120), 'err');
       }
-    } catch (e) { setMsg('ms-chat-msg', '❌ ' + e.message, 'err'); }
+    } catch (e) { setMsg('ms-chat-msg', '' + e.message, 'err'); }
   });
 
   // ─── Optional Capabilities Detail (vision/asr/tts/image/embedding/search) ─
@@ -561,12 +561,12 @@
         const parts = [d.data?.label || provider];
         if (d.data?.model_saved) parts.push('含 Model');
         if (d.data?.key_saved) parts.push('含 API Key');
-        setMsg('ms-opt-msg', `✅ 已保存 ${parts.join(' · ')}`, 'ok');
+        setMsg('ms-opt-msg', `已保存 ${parts.join(' · ')}`, 'ok');
         await refreshAll();
       } else {
-        setMsg('ms-opt-msg', '❌ ' + (d.error || d.message || '保存失败'), 'err');
+        setMsg('ms-opt-msg', '' + (d.error || d.message || '保存失败'), 'err');
       }
-    } catch (e) { setMsg('ms-opt-msg', '❌ ' + e.message, 'err'); }
+    } catch (e) { setMsg('ms-opt-msg', '' + e.message, 'err'); }
   });
 
   document.getElementById('ms-opt-test').addEventListener('click', async () => {
@@ -584,12 +584,12 @@
       });
       const d = await r.json();
       if (d.ok && d.data?.ok) {
-        setMsg('ms-opt-msg', `✅ 连通成功！${d.data.label || provider} ${d.data.latency_ms ?? '--'}ms`, 'ok');
+        setMsg('ms-opt-msg', `连通成功！${d.data.label || provider} ${d.data.latency_ms ?? '--'}ms`, 'ok');
       } else {
-        setMsg('ms-opt-msg', '❌ ' + (d.data?.error || d.error || d.message || '连通失败').slice(0, 120), 'err');
+        setMsg('ms-opt-msg', '' + (d.data?.error || d.error || d.message || '连通失败').slice(0, 120), 'err');
       }
     } catch (e) {
-      setMsg('ms-opt-msg', '❌ 测试失败：' + e.message, 'err');
+      setMsg('ms-opt-msg', '测试失败：' + e.message, 'err');
     } finally {
       btn.disabled = false;
     }
@@ -606,12 +606,12 @@
       });
       const d = await r.json();
       if (d.ok) {
-        setMsg('ms-opt-msg', '✅ 已恢复默认 / 清除', 'ok');
+        setMsg('ms-opt-msg', '已恢复默认 / 清除', 'ok');
         await refreshAll();
       } else {
-        setMsg('ms-opt-msg', '❌ ' + (d.error || d.message || '清除失败'), 'err');
+        setMsg('ms-opt-msg', '' + (d.error || d.message || '清除失败'), 'err');
       }
-    } catch (e) { setMsg('ms-opt-msg', '❌ ' + e.message, 'err'); }
+    } catch (e) { setMsg('ms-opt-msg', '' + e.message, 'err'); }
   });
 
   // dashboard 加载完后异步刷新一次，让 header 显示当前 provider

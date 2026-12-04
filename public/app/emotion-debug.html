@@ -13,39 +13,40 @@
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
   <link rel="icon" type="image/png" sizes="64x64" href="/favicon-64.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-  <link rel="stylesheet" href="/app/tailwind.css" />
-  <link rel="stylesheet" href="/app/glass.css" />
+  <link rel="stylesheet" href="/app/tailwind.css?v=44" />
   <style>
-    body { background:
-      radial-gradient(ellipse 60% 50% at 50% 0%, rgba(255,182,217,.25), transparent 60%),
-      radial-gradient(ellipse 50% 40% at 100% 100%, rgba(255,182,217,.15), transparent 60%),
-      #FAFAFA; }
-    .card { background: rgba(255,255,255,.7); backdrop-filter: blur(20px); border: 1px solid #F0F0F2; border-radius: 24px; }
-    .state-pill { display:inline-block; padding:4px 14px; border-radius:999px; font-weight:700; font-size:14px; }
-    .st-normal { background:#E8F8EE; color:#1F9D55; }
-    .st-normal_with_scar { background:#FFF7E6; color:#B7791F; }
-    .st-hurt { background:#FFF1F0; color:#E0596B; }
-    .st-cold { background:#EBF3FF; color:#3B6FD4; }
-    .st-withdrawing { background:#EFEAFB; color:#7C5CD6; }
-    .st-repairing { background:#FFE8F2; color:#FF6FA3; }
-    table { width:100%; border-collapse:collapse; font-size:12.5px; }
-    th { text-align:left; color:#86868B; font-weight:600; padding:6px 8px; border-bottom:1px solid #F0F0F2; white-space:nowrap; }
-    td { padding:6px 8px; border-bottom:1px solid #F7F7F9; vertical-align:top; }
-    .mono { font-family: ui-monospace, monospace; font-size:11.5px; }
+    .card { background: var(--gw-paper-2); border: 1px solid var(--gw-rule); border-radius: 0; box-shadow: none; }
+    .state-pill { display: inline-block; padding: 4px 14px; border-radius: 0; font-weight: 700; font-size: 14px; border: 1px solid currentColor; background: var(--gw-paper-2); }
+    .st-normal { color: var(--gw-ok); }
+    .st-normal_with_scar { color: #B7791F; }
+    .st-hurt { color: var(--gw-danger); }
+    .st-cold { color: var(--gw-blue); }
+    .st-withdrawing { color: var(--gw-ink); }
+    .st-repairing { background: var(--gw-blue-wash); color: var(--gw-blue); border-color: var(--gw-blue); }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th { text-align: left; color: var(--gw-mute); font-weight: 600; padding: 6px 8px; border-bottom: 1px solid var(--gw-rule); white-space: nowrap; }
+    td { padding: 6px 8px; border-bottom: 1px solid var(--gw-rule-soft); vertical-align: top; }
+    .mono { font-family: ui-monospace, monospace; font-size: 11.5px; }
+    body.gw .btn-primary { background: var(--gw-blue); color: var(--gw-on-blue); border: 1px solid var(--gw-blue); border-radius: 0; font-weight: 700; }
+    body.gw .btn-primary:hover { background: var(--gw-blue-ink); }
   </style>
   <script src="/app/theme.js" defer></script>
+  <link rel="stylesheet" href="/app/fonts/fonts.css?v=2" />
+  <link rel="stylesheet" href="/app/grid.css?v=15" />
+  <script src="/app/grid-world.js?v=3" defer></script>
 </head>
 
-<body class="min-h-screen font-sans text-ink antialiased">
+<body class="gw min-h-screen font-sans text-ink antialiased">
 
-  <header class="border-b border-line bg-white/80 backdrop-blur-xl sticky top-0 z-20">
-    <div class="mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2" style="max-width:1280px;">
-      <a href="/app/admin.html" class="flex items-center gap-2 flex-shrink-0">
-        <img src="/logo-256.webp?v=2" alt="" class="w-7 h-7 rounded-lg" />
-        <span class="text-[15px] font-semibold whitespace-nowrap">溪语AI · 情绪因果</span>
-      </a>
-      <div class="flex items-center gap-2 sm:gap-4">
-        <a href="/app/admin.html" class="text-[13px] font-medium text-mute hover:text-ink">← 返回 Admin</a>
+  <header class="gw-topbar">
+    <div class="gw-topbar-inner mx-auto px-3 sm:px-6" style="max-width:1280px;">
+      <div class="flex items-center gap-4 min-w-0">
+        <a href="/app/dashboard.html" class="gw-wordmark"><b>溪语AI</b><span class="gw-slash" aria-hidden="true"></span></a>
+        <span class="gw-page-title truncate">情绪因果</span>
+      </div>
+      <div class="gw-topbar-actions">
+        <a href="/app/admin.html">Admin</a>
+        <button type="button" id="btn-gw-theme" title="切换浅色 / 深色">深色</button>
       </div>
     </div>
   </header>
@@ -57,10 +58,10 @@
         <div>
           <label class="block text-[12px] font-semibold text-mute mb-1.5">Companion ID</label>
           <input id="input-id" type="number" placeholder="1"
-                 class="px-3 py-2 text-[14px] bg-cloud border border-line rounded-xl font-medium w-32" />
+                 class="px-3 py-2 text-[14px] border border-line font-medium w-32" />
         </div>
-        <button id="btn-load" class="px-5 py-2 text-[14px] font-semibold bg-sakura-deep text-white rounded-xl hover:opacity-90">加载</button>
-        <button id="btn-refresh" class="px-4 py-2 text-[14px] font-medium text-mute border border-line rounded-xl hover:text-ink hidden">刷新</button>
+        <button id="btn-load" class="btn-primary px-5 py-2 text-[14px]">加载</button>
+        <button id="btn-refresh" class="gw-btn is-quiet px-4 py-2 text-[14px] font-medium hidden">刷新</button>
         <span id="hint" class="text-[12px] text-mute"></span>
       </div>
     </div>

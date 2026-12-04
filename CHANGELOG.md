@@ -4,6 +4,44 @@
 
 ---
 
+## [Unreleased] - 2026-12-01
+
+### Changed
+- **控制台视觉重构：Grid World「网格构成样张」设计系统（`public/app/grid.css`、`public/app/grid-world.js`、`public/app/dashboard.html`、`public/app/fonts/`、`DESIGN.md`、`PRODUCT.md`）**：
+  - 以 Wim Crouwel 网格字体样张为视觉世界替换原粉色樱花 + 毛玻璃风格：纸面可见 24px 构成网格、墨色 + 唯一强调色 Crouwel 蓝 `#0555FC`、1px 线框直角矩形、零阴影零毛玻璃，一条蓝色斜线为唯一方向元素；浅色 / 深色双主题均已适配。
+  - 控制台外壳重写为「顶部样张横带 + 左侧竖向导航 + 右侧独立滚动工作区」：横带展示她的名字与身份、由网格单元逐格搭建的好感数字（`grid-world.js`，数值变化时逐格重建，尊重 `prefers-reduced-motion`）、5 格关系阶段、头像 / 今日穿搭与「她在做」；移除顶栏品牌与「开源版」徽章、浮动樱花与全部外壳 emoji 图标。
+  - 新增 `grid.css` 设计系统（tokens / 原子组件 / 外壳布局）与旧组件换皮层（`.card`、`.toggle`、`.dash-*`、`.ms-*`、`.stk-*` 与 sakura 工具类），其余 4 个 Tab 内容随之统一换皮；`dashboard.js` 依赖的全部元素 ID 保留，仅改动主题按钮与关系阶段 2 行文案。
+  - 自托管字体：Noto Sans SC 900（按 unicode-range 分片，仅加载页面用到的字）与 Chakra Petch 500/600（数字与拉丁字母），国内网络无需访问 Google Fonts。
+  - 语言切换与主题切换并入左栏账号行；`dashboard.i18n.js` 补齐新外壳文案的英文词条，CSS 生成的「进入 / 开 / 关」随 `<html lang>` 切换英文。
+  - 首次体验链路第一步：`auth.html` / `forgot.html` 迁移至 Grid World（左侧样张图版：品牌、主张与插画；右侧线框表单：分段 tab、方形输入框、实心蓝主按钮、线框错误 / 成功提示）；本地模式仅剩登录 tab 时自动隐藏分段控件；`grid-world.js` 新增通用主题开关 `#btn-gw-theme`。
+  - 设计过程产物：`PRODUCT.md`（产品事实）、`DESIGN.md`（视觉规范与迁移说明）、`.impeccable/mocks/`（已批准效果图及生成提示词）、`.impeccable/review/`（桌面 / 手机 / 深色验收截图）。
+  - `forgot.html` 接入 `i18n.js` 并补齐页面级中英字典（含 JS 提示文案与本地模式说明），提示条文案走 `XiyuI18n.t()`。
+  - 配置向导 `setup.html` / `setup.css` / `setup.js` 迁移至 Grid World：`setup.css` 以 `--gw-*` tokens 重写（类名不变），页头改为网格样张图版，步骤条改为 5 格方框（完成 / 当前 / 锁定三态），能力清单改为规格行 + 蓝框详情面板；移除全部 emoji 图标与 ✅ ❌ ⏳ 状态前缀，状态改由颜色 + 方块标记表达；`grid.css` 中和 `glass.css` 对 `.btn-primary` / `.bg-sakura` / 深色行内 `code` 的粉色 `!important` 样式。
+  - 「定义她」`create.html` 迁移至 Grid World：线框顶栏（用户 / 语言 / 主题 / 登出）、网格样张图版、4 格编号步骤条（完成 = 墨 / 当前 = 蓝）、方形标签选择（选中 = 蓝底，覆盖 `glass.css` 深色 `.chip` 规则）、线框表单与按钮；`grid.css` 让 `.gw-btn` 等组件继续尊重 tailwind `.hidden`（修复 JS 隐藏的「上一步」被强制显示）。
+  - 绑定微信 `bind.html` 迁移至 Grid World，并把顶栏 / 样张图版沉淀为 `grid.css` 通用骨架 `.gw-topbar` / `.gw-plate` / `.gw-note` / `.gw-steps-list`（`create.html` 同步改用）；二维码改为方框 + 蓝色定位角与扫描线，成功态改为蓝色方块勾选。
+  - 首次体验链路英文补齐：`auth.html` / `create.html` / `bind.html` 补充新增文案词条，`bind.html` 修复副标题改版后字典失配并让提示条文案走 `XiyuI18n.t()`。
+  - 沉浸对话 `playground.html` 迁移至 Grid World：内联样式以 `--gw-*` tokens 重写（类名不变），消息气泡改为方形（她 = 线框、你 = 实心蓝），工具坞 / 约会剧场面板 / 姿势卡 / 暗房显影卡 / 灯箱统一线框语法；移除标记与脚本字符串中全部 emoji（约 60 处），语音、朗读与主题按钮改为文字标签；`grid.css` 中和 `glass.css` 的 header / footer 毛玻璃与 `.pill` 粉色样式。
+  - 日记 / 记忆管理 / 验证离线留言（`diary.html`、`memories.html`、`verify-letter.html`）迁移至 Grid World：共享线框顶栏、线框卡片与方形筛选标签；记忆权重 ★☆ 改为 5 格方块，📌🔒🚫 改为文字标签，验签 ✅❌⚠️ 改为方块判定标记；修复日记页标题选择器随顶栏改版失效。`grid.css` 在 `body.gw` 上重定义 `--glass-*` 自定义属性，彻底中和 `glass.css` 中特异度 0,5,0 + `!important` 的玻璃卡片规则。
+  - 表情包工坊（`stickers.html` / `stickers.css` / `stickers.js`，同时作用于控制台「表情包」Tab）迁移至 Grid World：`stickers.css` 全量换算为 `--gw-*` tokens（粉色强调 → 蓝、淡粉底 → 蓝色淡底、零圆角零阴影），共享线框顶栏，移除 `stickers.js` 中情绪标签、Tab、状态文案的全部 emoji。
+  - 个人抖音工作台（`studio.html` / `studio.js`）与插件冲浪（`plugins.html`）迁移至 Grid World：共享线框顶栏与样张图版、方框 Tab、线框卡片，移除全部 emoji；`grid.css` 新增语义色映射——tailwind `*-50` 状态底改为白底 + 状态色内描边，`emerald` / `amber` / `rose` / `blue` 文字色统一到 Grid World 的成功 / 警示 / 错误 / 蓝，实心绿「已开启」按钮改为实心蓝。
+  - 控制台内部原生化：删除 `dashboard.css`「清透极光 / 暗夜液态玻璃」双主题皮肤段，其余 1.8k 行样式按 `--gw-*` tokens 换算（多行 `box-shadow` / `background` 同步清理，深色规则中的浅色文字改回墨色）；`dashboard.js` / `dashboard.html` / `dashboard-model-drawer.js` 去除装饰性 emoji 前缀，单品部位图标改为文字、姿势勾选与移出展柜改为内联 SVG，`dashboard.i18n.js` 键名同步去 emoji 保持匹配；紫色渐变「让苏晴自己搭」改为实心蓝。
+  - 前端 XSS 面收敛（代码质量报告 P1）：`dashboard.js` 的 5 套 HTML 转义函数合并为唯一 `escapeHtml`（委托 `shared.js`，移除不转义引号的变体），审计全部 42 处 `innerHTML` 后补齐头像候选与成就日期两处未转义的接口数据；`shared.js` 新增自动转义标签模板 `XiyuUI.html` / `html.raw`。
+  - 模型配置抽屉（`dashboard-model-drawer.js` 渲染的能力清单与详情面板）验收为 Grid World 样式：线框面板、方形输入与状态点、实心蓝保存按钮；能力标题与测试结果去 emoji。
+  - 默认头像 `public/default-avatar.webp` 换为方形无黑框版本（原素材自带黑底圆框，现取圆内接正方形裁出并放大至 512×512），移除控制台与沉浸对话中的放大裁切补丁。
+  - 控制台英文补齐：扫描 `dashboard.html` 全部文本节点与 placeholder / title / aria-label，补齐 171 条缺失英文词条（`dashboard.i18n.js` 252 → 423 条）。
+  - 落地页 `index.html` 迁移至 Grid World：首屏改为全宽网格样张（超大「遇见溪语」、实心蓝主 CTA + 线框次 CTA、线框插画面板与 3 格数据、蓝色斜线贯穿），顶栏改为墨色字标 + 蓝色细线，其余章节统一显示字体标题、线框卡片与细线分隔，关系阶段条改为蓝 / 墨两段；去除樱花、光斑、浮动与全部 emoji，首次启动配置提示条改为墨底蓝按钮；保留全部 `data-i18n` 键。
+  - 隐私政策 / 用户协议（中英 4 页）与 `upgrade.html` 迁移至 Grid World：共享线框顶栏（首页、中英互链、主题），`grid.css` 新增 Read 模式 `.gw-read`（68ch 行宽、显示字体标题、章节细线分隔），硬编码粉色 / 灰色文字类映射到蓝 / mute。
+- 合并 `origin/main`（#37 / #38 3D 衣橱展示）：保留 Grid World 控制台横带与灯箱框架，接入 `#dash-hero-video` / `#dash-hero-360-pill`、`wardrobe-lb-*` 360° 环拍与 `.splat` / `.glb` 查看器，并将新增控件、状态文案与徽章样式换算为 `--gw-*` tokens、移除装饰 emoji 与圆角/毛玻璃。
+- 管理与调试页（`admin.html`、`admin-user-profile.html`、`annotate.html`、`debug-prompt.html`、`emotion-debug.html`）迁移至 Grid World：统一接入共享线框顶栏 `.gw-topbar` 与浅/深色切换，卡片、表格、状态徽章、情绪标签与用户画像热力图换算为 `--gw-*` tokens，移除粉色渐变/毛玻璃底与装饰性 emoji。
+- 浮动控件内联化与 `grid.css` `!important` 清理：`theme.js` / `i18n.js` 优先绑定页面内主题/语言按钮或挂载到 `[data-gw-controls]` / `.gw-topbar-actions` / `.gw-account`（仅无挂载点页面保留浮动兜底），并为 `index.html`、`playground.html`、`verify-letter.html` 补齐页面内控件；`grid.css` §5 删除不再需要的 `!important`（全文件 190 → 139），仅在覆盖 Tailwind 工具类、`glass.css` 暗色规则或 §4 `.dash-tab` 时保留并注明原因，移除 `grid.css` 对已不存在浮动开关的隐藏规则并升级 `?v=14` / `grid-world.js?v=3`。
+- 删除 `public/app/glass.css` 与全部页面的 `glass.css` 引用，移除 `grid.css` 中的 `glass` 中和段与 §11 覆盖层并把通用基础规则、`.glass` / `.pill` 卡片结构与 Tailwind 深色/中性类映射并入 `grid.css?v=15`；将 `tailwind.config.cjs` 的 `sakura` 色板替换为 Grid World tokens（保留 `sakura` / `sakura-soft` / `sakura-deep` 过渡别名映射至 `#0555FC` / `#EAF0FF`，去除柔和投影）并重新构建 `tailwind.css?v=44`。
+
+### Docs
+- **新增代码质量报告 `docs/CODE_QUALITY_REPORT.md`**：基于 GitNexus 知识图谱（8,490 节点 / 20,177 边 / 300 执行流）与静态检查的全仓评估，含分维度评分、架构与循环依赖、热点复杂度、死代码候选、安全 / 可靠性 / 性能 / 测试 / 前端问题及 P0–P2 改进清单（均附 `file:line` 证据）。
+- **`TODO.md` 新增「任务 4：前端 Grid World 重构」**：剩余任务按 4-B 首次体验链路 → 4-C 日常使用页 → 4-D 控制台内部原生化 → 4-E 落地页 → 4-F 收尾清理拆分。
+
+---
+
 ## [Unreleased] - 2026-12-04
 
 ### Fixed

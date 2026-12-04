@@ -14,44 +14,45 @@
   <link rel="icon" type="image/png" sizes="64x64" href="/favicon-64.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
 
-  <link rel="stylesheet" href="/app/tailwind.css" />
-  <link rel="stylesheet" href="/app/glass.css" />
+  <link rel="stylesheet" href="/app/tailwind.css?v=44" />
+  <link rel="stylesheet" href="/app/fonts/fonts.css?v=2" />
+  <link rel="stylesheet" href="/app/grid.css?v=15" />
+  <script src="/app/grid-world.js?v=3" defer></script>
 
   <style>
-    html { -webkit-font-smoothing: antialiased; }
-    input:focus, textarea:focus, select:focus { outline:none; box-shadow: 0 0 0 3px rgba(255,182,217,.25); border-color: #FFB6D9 !important; }
+    /* Grid World · 定义她（依赖 body.gw 上的 --gw-* tokens，见 grid.css） */
     .chip {
-      display:inline-flex; align-items:center; gap:6px;
-      padding: 9px 16px; border-radius:9999px; font-size:14px; font-weight:500;
-      background:#FAFAFA; border:1px solid #F0F0F2; color: var(--ink, #1D1D1F);
-      cursor:pointer; transition: all .2s ease;
+      display:inline-flex; align-items:center; gap:6px; min-height:40px;
+      padding: 0 14px; font-size:15px; font-weight:700;
+      background: var(--gw-paper-2); border:1px solid var(--gw-rule); color: var(--gw-ink);
+      cursor:pointer; transition: background-color .15s var(--gw-ease), color .15s var(--gw-ease), border-color .15s var(--gw-ease);
     }
-    .chip:hover { border-color:#FFB6D9; }
-    .chip.selected { background: linear-gradient(135deg, #FFB6D9, #FF8FB8); color:white; border-color: transparent; box-shadow: 0 4px 16px rgba(255,143,184,.3); }
+    html body.gw .chip { background: var(--gw-paper-2); border-color: var(--gw-rule); color: var(--gw-ink); }
+    html body.gw .chip:hover { border-color: var(--gw-blue); color: var(--gw-blue); }
+    html body.gw .chip.selected { background: var(--gw-blue); color: var(--gw-on-blue); border-color: var(--gw-blue); }
     .chip.selected .check { display:inline-block; }
     .chip .check { display:none; }
-    .step-dot { width:8px; height:8px; border-radius:50%; background:#F0F0F2; transition: all .3s ease; }
-    .step-dot.active { background: linear-gradient(135deg, #FFB6D9, #FF8FB8); width: 28px; border-radius: 9999px; }
-    .step-dot.done { background: #FFB6D9; }
-    .btn-primary { background: linear-gradient(135deg, #FFB6D9 0%, #FF8FB8 100%); }
-    .btn-primary:hover:not(:disabled) { box-shadow: 0 16px 48px rgba(255,143,184,.32); transform: translateY(-1px); }
-    .slider {
-      -webkit-appearance:none; appearance:none; width:100%; height:6px; border-radius:9999px;
-      background: linear-gradient(to right, #FFB6D9 var(--val,50%), #F0F0F2 var(--val,50%));
-    }
-    .slider::-webkit-slider-thumb {
-      -webkit-appearance:none; appearance:none;
-      width:22px; height:22px; border-radius:50%; background:white; cursor:pointer;
-      box-shadow: 0 2px 8px rgba(255,143,184,.5); border: 2px solid #FFB6D9;
-    }
-    .slider::-moz-range-thumb {
-      width:22px; height:22px; border-radius:50%; background:white; cursor:pointer;
-      box-shadow: 0 2px 8px rgba(255,143,184,.5); border: 2px solid #FFB6D9;
-    }
-    @keyframes fadeUp { from { opacity:0; transform: translateY(16px); } to { opacity:1; transform: translateY(0); } }
-    .step-content { animation: fadeUp .5s cubic-bezier(.16,1,.3,1); }
-    .spinner { animation: spin .8s linear infinite; }
-    @keyframes spin { to { transform: rotate(360deg); } }
+    /* 步骤：4 个编号方格；完成 = 墨，当前 = 蓝 */
+    #step-dots { display:grid; grid-template-columns: repeat(4, minmax(0,1fr)); border:1px solid var(--gw-rule); counter-reset: gwstep; }
+    .step-dot { display:flex; align-items:center; justify-content:center; height:40px; border-left:1px solid var(--gw-rule); background: var(--gw-paper-2); color: var(--gw-mute); font-family: var(--gw-font-num); font-weight:600; font-size:18px; counter-increment: gwstep; transition: background-color .25s var(--gw-ease), color .25s var(--gw-ease); }
+    .step-dot:first-child { border-left:0; }
+    .step-dot::before { content: counter(gwstep); }
+    .step-dot.done { background: var(--gw-ink); color: var(--gw-paper); }
+    .step-dot.done + .step-dot.done { border-left-color: var(--gw-paper-2); }
+    .step-dot.active { background: var(--gw-blue); color: var(--gw-on-blue); }
+    body.gw .btn-primary { display:inline-flex; align-items:center; gap:10px; background: var(--gw-blue) !important; color: var(--gw-on-blue) !important; border:1px solid var(--gw-blue); min-height:48px; font-size:16px !important; letter-spacing:.04em; }
+    body.gw .btn-primary:hover:not(:disabled) { background: var(--gw-blue-ink) !important; }
+    body.gw .btn-primary:disabled { background: var(--gw-rule-soft) !important; border-color: var(--gw-rule-soft); color: var(--gw-mute) !important; }
+    .slider { -webkit-appearance:none; appearance:none; width:100%; height:24px; background: linear-gradient(to right, var(--gw-blue) var(--val,50%), var(--gw-rule-soft) var(--val,50%)) center / 100% 4px no-repeat; }
+    .slider::-webkit-slider-thumb { -webkit-appearance:none; appearance:none; width:14px; height:24px; background: var(--gw-ink); border:0; cursor:pointer; }
+    .slider::-moz-range-thumb { width:14px; height:24px; background: var(--gw-ink); border:0; cursor:pointer; }
+    .step-content { animation: gwStepIn .32s var(--gw-ease); }
+    @keyframes gwStepIn { from { opacity:0; transform: translateX(12px); } to { opacity:1; transform: none; } }
+    @media (prefers-reduced-motion: reduce) { .step-content { animation: none; } }
+    .spinner { animation: gw-spin .8s linear infinite; }
+    body.gw section.step-content h2 { font-family: var(--gw-font-display); font-weight:900; font-size: 26px !important; color: var(--gw-ink); }
+    body.gw section.step-content label > span:first-child, body.gw section.step-content label.block, body.gw section.step-content > div label { color: var(--gw-ink); }
+    body.gw label.flex.items-center.justify-between.p-4 { border: 1px solid var(--gw-rule-soft); }
   </style>
   <script src="/app/theme.js" defer></script>
   <!-- v1.13 双语：整页中文→英文字典（chip 的 data-val 保持中文不动，仅可见文字翻译） -->
@@ -164,41 +165,36 @@
       "加载失败，请稍后再试": "Load failed, please try again",
       "缺少 companion_id，无法保存修改": "Missing companion_id, cannot save changes",
       "缺少 companion_id，无法加载人设": "Missing companion_id, cannot load persona",
-      "账号": "Account"
-};
+      "账号": "Account",
+      "深色": "Dark",
+      "浅色": "Light"
+    };
   </script>
   <script src="/app/i18n.js" defer></script>
 </head>
 
-<body class="min-h-screen bg-cloud font-sans text-ink antialiased">
+<body class="gw min-h-screen font-sans text-ink antialiased">
 
-  <header class="border-b border-line bg-white/80 backdrop-blur-xl sticky top-0 z-20">
-    <div class="max-w-3xl mx-auto px-6 lg:px-8 h-16 flex items-center justify-between">
-      <a href="/" class="flex items-center gap-2.5">
-        <img src="/logo-256.webp?v=2" alt="溪语AI" class="w-8 h-8 rounded-lg" />
-        <span class="text-[15px] font-semibold tracking-tight">溪语AI</span>
-      </a>
-      <div class="flex items-center gap-4">
-        <span id="user-badge" class="hidden text-[13px] font-medium text-mute"></span>
-        <button id="btn-logout" class="hidden text-[13px] font-medium text-mute hover:text-ink transition-colors">登出</button>
+  <header class="gw-topbar">
+    <div class="gw-topbar-inner max-w-3xl mx-auto px-4 sm:px-6">
+      <a href="/" class="gw-wordmark"><b>溪语AI</b><span class="gw-slash" aria-hidden="true"></span></a>
+      <div class="gw-topbar-actions">
+        <span id="user-badge" class="hidden flex items-center px-3 text-[14px] font-semibold text-ink"></span>
+        <button type="button" id="btn-gw-lang" class="gw-account-btn" title="切换界面语言 / Switch language">EN</button>
+        <button type="button" id="btn-gw-theme" class="gw-account-btn" title="切换浅色 / 深色">深色</button>
+        <button id="btn-logout" class="hidden gw-account-btn">登出</button>
       </div>
     </div>
   </header>
 
-  <main class="max-w-3xl mx-auto px-6 py-10 lg:py-16 relative">
+  <main class="max-w-3xl mx-auto px-3 sm:px-6 py-4 sm:py-8 relative">
 
-    <!-- 顶部装饰光斑 + 浮动插图 -->
-    <div class="hero-blob is-pink"   style="width:320px;height:320px;top:-60px;left:-40px;"></div>
-    <div class="hero-blob is-violet" style="width:260px;height:260px;top:80px;right:-60px;"></div>
-
-    <div class="text-center mb-10 relative">
-      <img src="/assets/landing/feature-persona.webp?v=8" alt=""
-           class="hidden sm:block w-24 h-24 mx-auto mb-5 rounded-2xl shadow-sakura object-cover" loading="lazy" />
-      <p class="text-[14px] font-semibold text-sakura-deep tracking-wider mb-3">第 <span id="step-num">1</span> 步，共 4 步</p>
-      <h1 id="page-title" class="text-[32px] sm:text-[42px] font-bold tracking-tightest leading-tight">定义你的她</h1>
-      <p class="mt-3 text-[15px] text-mute font-medium">每一个细节，都让她更像你想象中的样子。</p>
-
-      <div class="flex justify-center gap-2 mt-8" id="step-dots">
+    <div class="gw-plate">
+      <svg class="gw-band-slash" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><line x1="0" y1="100" x2="100" y2="0" vector-effect="non-scaling-stroke"/></svg>
+      <p class="gw-label">第 <span id="step-num">1</span> 步，共 4 步</p>
+      <h1 id="page-title">定义你的她</h1>
+      <p class="sub">每一个细节，都让她更像你想象中的样子。</p>
+      <div id="step-dots" aria-hidden="true">
         <span class="step-dot active"></span>
         <span class="step-dot"></span>
         <span class="step-dot"></span>
@@ -206,7 +202,7 @@
       </div>
     </div>
 
-    <div class="glass rounded-3xl p-7 sm:p-10">
+    <div class="glass p-6 sm:p-9">
 
       <!-- STEP 1: 基础身份 -->
       <section data-step="1" class="step-content">
@@ -341,7 +337,7 @@
               <div class="text-[14px] font-semibold">使用颜文字</div>
               <div class="text-[12px] text-mute font-medium mt-0.5">(｡♥‿♥｡) (≧▽≦) 这种风格</div>
             </div>
-            <input type="checkbox" name="use_kaomoji" class="w-5 h-5 accent-sakura-deep" />
+            <input type="checkbox" name="use_kaomoji" class="w-5 h-5" />
           </label>
         </div>
       </section>
@@ -413,15 +409,15 @@
 
       <!-- Buttons -->
       <div class="mt-10 pt-7 border-t border-line flex items-center justify-between gap-3 flex-wrap">
-        <button id="btn-back" class="px-6 py-3 text-[14px] font-semibold text-ink rounded-full border border-line hover:border-mute transition-all hidden">
+        <button id="btn-back" class="gw-btn hidden">
           <i data-lucide="chevron-left" class="inline w-4 h-4 align-[-3px]"></i>
           上一步
         </button>
         <div class="flex-1"></div>
-        <button id="btn-bind-wechat" type="button" class="px-5 py-3 text-[14px] font-semibold text-sakura-deep rounded-full border border-sakura hover:bg-sakura-soft/50 transition-all hidden">
+        <button id="btn-bind-wechat" type="button" class="gw-btn hidden">
           保存并绑定微信（可选）
         </button>
-        <button id="btn-next" class="btn-primary px-7 py-3 text-[14px] font-semibold text-white rounded-full shadow-sakura transition-all">
+        <button id="btn-next" class="btn-primary px-6">
           下一步
           <i data-lucide="chevron-right" class="inline w-4 h-4 align-[-3px]"></i>
         </button>

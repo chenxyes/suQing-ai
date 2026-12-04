@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- ⚠️ 本政策仅适用于官方托管服务 xiyuai.cc。
+<!-- 本政策仅适用于官方托管服务 xiyuai.cc。
      自托管部署者必须替换为自己的隐私政策并自行承担合规责任。 -->
 <html lang="zh-CN">
 <head>
@@ -14,16 +14,25 @@
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
   <link rel="icon" type="image/png" sizes="64x64" href="/favicon-64.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-  <link rel="stylesheet" href="/app/tailwind.css" />
-  <link rel="stylesheet" href="/app/glass.css" />
+  <link rel="stylesheet" href="/app/tailwind.css?v=44" />
   <script src="/app/theme.js" defer></script>
+  <link rel="stylesheet" href="/app/fonts/fonts.css?v=2" />
+  <link rel="stylesheet" href="/app/grid.css?v=15" />
+  <script src="/app/grid-world.js?v=3" defer></script>
 </head>
-<body class="bg-cloud text-ink font-sans antialiased">
-  <main class="max-w-3xl mx-auto px-6 py-12">
-    <div class="flex items-center justify-between">
-      <a href="/" class="text-[#FF8FB8] text-sm hover:underline">← 返回首页</a>
-      <a href="/app/privacy.en.html" class="text-[#FF8FB8] text-sm hover:underline">English</a>
+<body class="gw text-ink font-sans antialiased">
+  <header class="gw-topbar">
+    <div class="gw-topbar-inner max-w-3xl mx-auto px-4">
+      <a href="/" class="gw-wordmark"><b>溪语AI</b><span class="gw-slash" aria-hidden="true"></span></a>
+      <div class="gw-topbar-actions">
+        <a href="/">返回首页</a>
+        <a href="/app/privacy.en.html">English</a>
+        <button type="button" id="btn-gw-theme" title="切换浅色 / 深色">深色</button>
+      </div>
     </div>
+  </header>
+
+  <main class="gw-read">
 
     <h1 class="mt-6 text-3xl font-bold tracking-tight">隐私政策</h1>
     <p class="mt-2 text-sm text-[#86868B]">生效日期：2026 年 6 月 12 日（本政策适用于官方托管服务 xiyuai.cc）</p>

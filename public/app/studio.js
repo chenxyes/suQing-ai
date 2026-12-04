@@ -168,7 +168,7 @@
       empty.className = 'lg:col-span-2 card p-8 text-center text-xs text-mute';
       empty.textContent = activeFilter === 'published'
         ? '还没有已发布的作品归档。完成发布后点「标记已发布并回流日常」，就会归档到这里并写入她的记忆。'
-        : '还没有抖音草稿，点上方「✨ 让她想一条」生成第一条吧。';
+        : '还没有抖音草稿，点上方「让她想一条」生成第一条吧。';
       box.appendChild(empty);
       return;
     }
@@ -275,7 +275,7 @@
         const dlBtn = document.createElement('button');
         dlBtn.type = 'button';
         dlBtn.className = 'px-2.5 py-1 text-[11px] rounded-full border border-line bg-white hover:border-sakura';
-        dlBtn.textContent = `🔊 ${d.audio_path}`;
+        dlBtn.textContent = `${d.audio_path}`;
         dlBtn.addEventListener('click', () => downloadAuthedMedia(d.id, d.audio_path, audioPubUrl));
         audioRow.append(audioEl, dlBtn);
         previewWrap.appendChild(audioRow);
@@ -304,7 +304,7 @@
         const dlBtn = document.createElement('button');
         dlBtn.type = 'button';
         dlBtn.className = 'px-3 py-1 text-[11px] rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold';
-        dlBtn.textContent = `🎬 下载 9:16 视频 (${d.video_path})`;
+        dlBtn.textContent = `下载 9:16 视频 (${d.video_path})`;
         dlBtn.addEventListener('click', () => downloadAuthedMedia(d.id, d.video_path, videoPubUrl));
         videoBox.append(videoEl, dlBtn);
         previewWrap.appendChild(videoBox);
@@ -324,7 +324,7 @@
       if (d.publish_error && d.status !== 'published') {
         const errBar = document.createElement('div');
         errBar.className = 'text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-2.5 py-1.5';
-        errBar.textContent = `⚠️ 上次 Sidecar 推送未完成：${d.publish_error}`;
+        errBar.textContent = `上次 Sidecar 推送未完成：${d.publish_error}`;
         previewWrap.appendChild(errBar);
       }
 
@@ -334,12 +334,12 @@
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
       copyBtn.className = 'px-2.5 py-1 text-[11px] rounded-full border border-line bg-white hover:border-sakura';
-      copyBtn.textContent = '📋 复制文案';
+      copyBtn.textContent = '复制文案';
       copyBtn.addEventListener('click', async () => {
         try {
           await navigator.clipboard.writeText(`${d.title}\n\n${caption.textContent}`);
-          copyBtn.textContent = '已复制 ✓';
-          setTimeout(() => { copyBtn.textContent = '📋 复制文案'; }, 1500);
+          copyBtn.textContent = '已复制 ';
+          setTimeout(() => { copyBtn.textContent = '复制文案'; }, 1500);
         } catch {}
       });
       actions.appendChild(copyBtn);
@@ -348,7 +348,7 @@
         const renderBtn = document.createElement('button');
         renderBtn.type = 'button';
         renderBtn.className = 'px-2.5 py-1 text-[11px] rounded-full border border-sakura text-sakura-deep bg-white hover:bg-sakura-soft/40';
-        renderBtn.textContent = (d.media_paths?.length || d.video_path) ? '🔄 重新合成' : '🎨 合成素材';
+        renderBtn.textContent = (d.media_paths?.length || d.video_path) ? '重新合成' : '合成素材';
         renderBtn.addEventListener('click', async () => {
           renderBtn.disabled = true;
           renderBtn.textContent = '合成中…';
@@ -377,12 +377,12 @@
           scPubBtn.type = 'button';
           if (isSidecarPushed) {
             scPubBtn.className = 'px-2.5 py-1 text-[11px] rounded-full bg-gray-100 text-mute border border-line font-semibold cursor-not-allowed';
-            scPubBtn.textContent = '✓ 已私密推送';
+            scPubBtn.textContent = '已私密推送';
             scPubBtn.disabled = true;
             scPubBtn.title = '已推送至抖音（仅自己可见），如需重推请先点击「重新合成」或直接前往创作者中心查看';
           } else {
             scPubBtn.className = 'px-2.5 py-1 text-[11px] rounded-full bg-indigo-50 text-indigo-600 border border-indigo-200 font-semibold hover:bg-indigo-100';
-            scPubBtn.textContent = '🚀 Sidecar 推送';
+            scPubBtn.textContent = 'Sidecar 推送';
             scPubBtn.addEventListener('click', async () => {
               scPubBtn.disabled = true;
               scPubBtn.textContent = '推送中…';
@@ -399,7 +399,7 @@
               } catch (e) {
                 showMsg(e.message || 'Sidecar 推送失败', 'err');
                 scPubBtn.disabled = false;
-                scPubBtn.textContent = '🚀 Sidecar 推送';
+                scPubBtn.textContent = 'Sidecar 推送';
                 await loadAutonomy();
               }
             });
@@ -410,7 +410,7 @@
         const pubBtn = document.createElement('button');
         pubBtn.type = 'button';
         pubBtn.className = 'px-2.5 py-1 text-[11px] rounded-full bg-emerald-500 text-white hover:bg-emerald-600';
-        pubBtn.textContent = '✅ 标记已发布';
+        pubBtn.textContent = '标记已发布';
         pubBtn.addEventListener('click', async () => {
           pubBtn.disabled = true;
           try {
@@ -447,7 +447,7 @@
         const pubInfo = document.createElement('span');
         pubInfo.className = 'text-[11px] text-emerald-700';
         const at = d.published_at ? String(d.published_at).replace('T', ' ').slice(0, 16) : '';
-        pubInfo.innerHTML = `✅ 已发布${at ? ` (${at})` : ''}${d.backflow_done ? ' · <a href="/app/memories.html" class="underline font-semibold">查看记忆 →</a>' : ''}`;
+        pubInfo.innerHTML = `已发布${at ? ` (${at})` : ''}${d.backflow_done ? ' · <a href="/app/memories.html" class="underline font-semibold">查看记忆 →</a>' : ''}`;
         actions.appendChild(pubInfo);
       }
 
@@ -455,13 +455,13 @@
       if (d.voice_script) {
         const sc = document.createElement('p');
         sc.className = 'text-[11px] text-mute';
-        sc.textContent = `🎙️ 口播：${d.voice_script}`;
+        sc.textContent = `口播：${d.voice_script}`;
         card.appendChild(sc);
       }
       if (d.publish_error) {
         const er = document.createElement('p');
         er.className = 'text-[11px] text-amber-700 bg-amber-50 px-2.5 py-1 rounded-lg';
-        er.textContent = `⚠️ ${d.publish_error}`;
+        er.textContent = `${d.publish_error}`;
         card.appendChild(er);
       }
       if (previewWrap.children.length) card.appendChild(previewWrap);
@@ -522,7 +522,7 @@
         const sendBtn = document.createElement('button');
         sendBtn.type = 'button';
         sendBtn.className = 'px-2.5 py-1 rounded-full bg-emerald-500 text-white hover:bg-emerald-600 text-[11px]';
-        sendBtn.textContent = '✅ 批准发送';
+        sendBtn.textContent = '批准发送';
         sendBtn.addEventListener('click', async () => {
           sendBtn.disabled = true;
           try {
@@ -546,7 +546,7 @@
         const bf = document.createElement('button');
         bf.type = 'button';
         bf.className = 'px-2.5 py-1 rounded-full border border-line bg-white hover:border-sakura text-[11px] text-ink';
-        bf.textContent = '📌 回流趣事';
+        bf.textContent = '回流趣事';
         bf.addEventListener('click', async () => {
           bf.disabled = true;
           const r = await fetch(`/api/companions/${encodeURIComponent(companionId)}/social/replies/${row.id}/backflow`, {
@@ -628,7 +628,7 @@
       const st = d.state || {};
       const alertBox = $('sidecarAlertBox');
       if (st.sidecar_alert) {
-        alertBox.textContent = `⚠️ ${st.sidecar_alert}`;
+        alertBox.textContent = `${st.sidecar_alert}`;
         alertBox.classList.remove('hidden');
       } else {
         alertBox.classList.add('hidden');
@@ -724,7 +724,7 @@
       const info = refs[s.role] || { configured: false };
       if (s.pill) {
         s.pill.className = 'pill ' + (info.configured ? 'bg-emerald-50 text-emerald-700' : 'bg-gray-100 text-mute');
-        s.pill.textContent = info.configured ? `✓ ${s.label}已配置` : `${s.label} · 未配置`;
+        s.pill.textContent = info.configured ? `${s.label}已配置` : `${s.label} · 未配置`;
       }
       if (s.meta) {
         s.meta.textContent = info.configured
@@ -759,7 +759,7 @@
           const j = await r.json().catch(() => ({}));
           if (!r.ok || !j.ok) throw new Error(j.error || '上传失败');
           renderChibiRefs(j.data?.chibi_refs || {});
-          showMsg(`✓ 「${label}」已保存，后续抖音人物配图将自动锁定该 Q 版形象！`, 'ok');
+          showMsg(`「${label}」已保存，后续抖音人物配图将自动锁定该 Q 版形象！`, 'ok');
         } catch (e) {
           showMsg(e.message || '上传失败', 'err');
         } finally {
@@ -805,10 +805,10 @@
       const ffBadge = $('ffmpegBadge');
       if (data.ffmpeg?.available) {
         ffBadge.className = 'hidden md:inline-flex pill bg-emerald-50 text-emerald-700';
-        ffBadge.textContent = '✅ ffmpeg 就绪';
+        ffBadge.textContent = 'ffmpeg 就绪';
       } else {
         ffBadge.className = 'hidden md:inline-flex pill bg-amber-50 text-amber-700';
-        ffBadge.textContent = '⚠️ 无 ffmpeg（图文+MP3）';
+        ffBadge.textContent = '无 ffmpeg（图文+MP3）';
       }
       const lockEl = $('lockBanner');
       if (!studioAllowed) {
@@ -846,14 +846,14 @@
       });
       const j = await r.json();
       if (!r.ok || !j.ok) throw new Error(j.error || '生成失败');
-      showMsg('✨ 新草稿已生成（已完成公域隐私清洗）', 'ok');
+      showMsg('新草稿已生成（已完成公域隐私清洗）', 'ok');
       $('draftTopic').value = '';
       await loadStudio();
     } catch (e) {
       showMsg(e.message || '生成失败', 'err');
     } finally {
       btn.disabled = !studioAllowed;
-      btn.textContent = '✨ 让她想一条';
+      btn.textContent = '让她想一条';
     }
   });
 
@@ -869,10 +869,10 @@
       if (!r.ok || !j.ok) throw new Error(j.error || '自主发稿试跑失败');
       const a = j.data?.action;
       showMsg(
-        a === 'published' ? '🚀 她已自主构思、合成并发布到抖音！'
-          : a === 'uploaded_draft' ? '📤 她已自主构思、合成并上传至抖音草稿箱！'
-          : a === 'draft_ready' ? '✨ 她已自主构思并备好素材草稿，等待你审核。'
-          : a === 'paused_needs_human' ? `⚠️ 草稿已备好，但 Sidecar 暂停：${j.data?.error || '需人工处理'}`
+        a === 'published' ? '她已自主构思、合成并发布到抖音！'
+          : a === 'uploaded_draft' ? '她已自主构思、合成并上传至抖音草稿箱！'
+          : a === 'draft_ready' ? '她已自主构思并备好素材草稿，等待你审核。'
+          : a === 'paused_needs_human' ? `草稿已备好，但 Sidecar 暂停：${j.data?.error || '需人工处理'}`
           : `这次她决定暂不发动态：${j.data?.reason || ''}`,
         a === 'paused_needs_human' ? 'err' : 'ok',
       );
@@ -884,7 +884,7 @@
       btn.textContent = idleLabel;
     }
   }
-  $('btnQuickAutoPost').addEventListener('click', () => triggerAutonomousPost($('btnQuickAutoPost'), '🚀 自主试跑'));
+  $('btnQuickAutoPost').addEventListener('click', () => triggerAutonomousPost($('btnQuickAutoPost'), '自主试跑'));
   $('btnRunAutoPost').addEventListener('click', () => triggerAutonomousPost($('btnRunAutoPost'), '试跑一次'));
 
   $('replyScreenshot').addEventListener('change', (ev) => {
@@ -930,14 +930,14 @@
       if (d.extracted_text) {
         const ext = document.createElement('div');
         ext.className = 'text-[11px] text-mute bg-cloud p-2 rounded-lg border border-line';
-        ext.textContent = `📷 截图识读：${d.extracted_text}`;
+        ext.textContent = `截图识读：${d.extracted_text}`;
         box.appendChild(ext);
       }
 
       if (d.advisory === 'ignore_or_block') {
         const warn = document.createElement('div');
         warn.className = 'p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium';
-        warn.textContent = `🛡️ ${d.warning || '检测到可疑内容，建议忽略或拉黑。'}`;
+        warn.textContent = `${d.warning || '检测到可疑内容，建议忽略或拉黑。'}`;
         box.appendChild(warn);
         return;
       }
@@ -961,7 +961,7 @@
         copy.addEventListener('click', async () => {
           try {
             await navigator.clipboard.writeText(s.text);
-            copy.textContent = '已复制 ✓';
+            copy.textContent = '已复制 ';
             setTimeout(() => { copy.textContent = '复制'; }, 1500);
           } catch {}
         });
@@ -973,7 +973,7 @@
         const bfBtn = document.createElement('button');
         bfBtn.type = 'button';
         bfBtn.className = 'mt-1 px-3 py-1 text-[11px] rounded-full border border-sakura text-sakura-deep hover:bg-sakura-soft/40';
-        bfBtn.textContent = '📌 把这条有趣互动单向记入她的今日生活';
+        bfBtn.textContent = '把这条有趣互动单向记入她的今日生活';
         bfBtn.addEventListener('click', async () => {
           bfBtn.disabled = true;
           const br = await fetch(`/api/companions/${encodeURIComponent(companionId)}/social/replies/${d.log_id}/backflow`, {
@@ -982,7 +982,7 @@
             body: JSON.stringify({}),
           });
           const bj = await br.json().catch(() => ({}));
-          if (br.ok && bj.ok) bfBtn.textContent = '✅ 已回流到她的今日生活记忆';
+          if (br.ok && bj.ok) bfBtn.textContent = '已回流到她的今日生活记忆';
           else { bfBtn.disabled = false; showMsg(bj.error || '回流失败', 'err'); }
         });
         box.appendChild(bfBtn);
@@ -1027,7 +1027,7 @@
       const j = await r.json();
       if (!r.ok || !j.ok) throw new Error(j.error || '保存失败');
       $('scToken').value = '';
-      showMsg('✅ Sidecar 与自主运行配置已保存', 'ok');
+      showMsg('Sidecar 与自主运行配置已保存', 'ok');
       await loadAutonomy();
       renderDrafts(allDrafts);
     } catch (e) {
@@ -1048,10 +1048,10 @@
       const j = await r.json();
       const h = j.data || {};
       msg.className = 'text-xs ' + (h.ok && h.logged_in ? 'text-emerald-700 font-semibold' : 'text-amber-700');
-      msg.textContent = `${h.ok && h.logged_in ? '✅' : '⚠️'} ${h.detail || j.error || '检测失败'}${h.account_name ? `（账号：${h.account_name}）` : ''}`;
+      msg.textContent = `${h.ok && h.logged_in ? '' : ''} ${h.detail || j.error || '检测失败'}${h.account_name ? `（账号：${h.account_name}）` : ''}`;
     } catch (e) {
       msg.className = 'text-xs text-red-600';
-      msg.textContent = `❌ ${e.message || '请求失败'}`;
+      msg.textContent = `${e.message || '请求失败'}`;
     }
   });
 
@@ -1070,8 +1070,8 @@
       const d = j.data || {};
       showMsg(
         d.action === 'unsupported'
-          ? `⚠️ ${d.reason}`
-          : `🔍 巡检完成：自动回复 ${d.sent || 0} 条，待批 ${d.pending || 0} 条，拦截 ${d.ignored || 0} 条`,
+          ? `${d.reason}`
+          : `巡检完成：自动回复 ${d.sent || 0} 条，待批 ${d.pending || 0} 条，拦截 ${d.ignored || 0} 条`,
         d.action === 'unsupported' ? 'err' : 'ok',
       );
       await loadAutonomy();
@@ -1079,7 +1079,7 @@
       showMsg(e.message || '巡检失败', 'err');
     } finally {
       btn.disabled = !studioAllowed;
-      btn.textContent = '🔍 立即巡检';
+      btn.textContent = '立即巡检';
     }
   });
 

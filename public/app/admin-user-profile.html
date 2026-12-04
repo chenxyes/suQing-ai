@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <!-- v1.9.11: 管理员用户画像页面
-     ⚠️ 仅供单实例自查诊断。详见 SECURITY.md "数据敏感性"段。
+     注意：仅供单实例自查诊断。详见 SECURITY.md "数据敏感性"段。
      LLM 推断（年龄/依赖/消费/付出索取）每次实时算，不持久化，不导出。
 -->
 <html lang="zh-CN">
@@ -13,56 +13,57 @@
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
   <link rel="icon" type="image/png" sizes="64x64" href="/favicon-64.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-  <link rel="stylesheet" href="/app/tailwind.css" />
-  <link rel="stylesheet" href="/app/glass.css" />
+  <link rel="stylesheet" href="/app/tailwind.css?v=44" />
   <style>
-    body { background:
-      radial-gradient(ellipse 60% 50% at 50% 0%, rgba(255,182,217,.25), transparent 60%),
-      radial-gradient(ellipse 50% 40% at 100% 100%, rgba(255,182,217,.15), transparent 60%),
-      #FAFAFA; }
-    .card { background: rgba(255,255,255,.7); backdrop-filter: blur(20px); border: 1px solid #F0F0F2; border-radius: 24px; }
+    .card { background: var(--gw-paper-2); border: 1px solid var(--gw-rule); border-radius: 0; box-shadow: none; }
     .heatmap-cell { transition: transform .1s; }
     .heatmap-cell:hover { transform: scale(1.15); z-index: 1; }
-    .badge-llm { background: linear-gradient(90deg, #FFE8F2, #FFD1E5); color: #FF6FA3; }
+    .badge-llm { background: var(--gw-blue-wash); color: var(--gw-blue); border: 1px solid var(--gw-blue); border-radius: 0; }
+    body.gw .btn-primary { background: var(--gw-blue); color: var(--gw-on-blue); border: 1px solid var(--gw-blue); border-radius: 0; font-weight: 700; }
+    body.gw .btn-primary:hover { background: var(--gw-blue-ink); }
   </style>
   <script src="/app/theme.js" defer></script>
+  <link rel="stylesheet" href="/app/fonts/fonts.css?v=2" />
+  <link rel="stylesheet" href="/app/grid.css?v=15" />
+  <script src="/app/grid-world.js?v=3" defer></script>
 </head>
 
-<body class="min-h-screen font-sans text-ink antialiased">
+<body class="gw min-h-screen font-sans text-ink antialiased">
 
-  <header class="border-b border-line bg-white/80 backdrop-blur-xl sticky top-0 z-20">
-    <div class="max-w-content mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2" style="max-width:1280px;">
-      <a href="/app/admin.html" class="flex items-center gap-2 flex-shrink-0">
-        <img src="/logo-256.webp?v=2" alt="" class="w-7 h-7 rounded-lg" />
-        <span class="text-[15px] font-semibold whitespace-nowrap">溪语AI · 用户画像</span>
-      </a>
-      <div class="flex items-center gap-2 sm:gap-4">
-        <a href="/app/admin.html" class="text-[13px] font-medium text-mute hover:text-ink">← 返回 Admin</a>
-        <button id="btn-logout" class="text-[13px] font-medium text-mute hover:text-ink">登出</button>
+  <header class="gw-topbar">
+    <div class="gw-topbar-inner mx-auto px-3 sm:px-6 lg:px-8" style="max-width:1280px;">
+      <div class="flex items-center gap-4 min-w-0">
+        <a href="/app/dashboard.html" class="gw-wordmark"><b>溪语AI</b><span class="gw-slash" aria-hidden="true"></span></a>
+        <span class="gw-page-title truncate">用户画像</span>
+      </div>
+      <div class="gw-topbar-actions">
+        <a href="/app/admin.html">Admin</a>
+        <button type="button" id="btn-gw-theme" title="切换浅色 / 深色">深色</button>
+        <button id="btn-logout" type="button">登出</button>
       </div>
     </div>
   </header>
 
   <main class="max-w-content mx-auto p-4 sm:p-6 lg:p-8 space-y-6" style="max-width:1280px;">
 
-    <!-- 顶部 search + ⚠️ 提示 -->
+    <!-- 顶部 search + 提示 -->
     <div class="card p-6">
       <div class="flex items-end gap-3 flex-wrap">
         <div class="flex-1 min-w-[180px]">
           <label class="block text-[12px] font-semibold text-mute mb-1.5">账号 ID</label>
           <input id="input-account-id" type="number" placeholder="1"
-                 class="w-full px-3 py-2 text-[14px] bg-cloud border border-line rounded-xl font-medium" />
+                 class="w-full px-3 py-2 text-[14px] border border-line font-medium" />
         </div>
         <label class="flex items-center gap-2 text-[13px] font-medium text-mute">
           <input id="chk-llm" type="checkbox" class="w-4 h-4 accent-sakura-deep" />
           <span>启用 LLM 推断（年龄段 / 依赖程度，约 1-2s）</span>
         </label>
-        <button id="btn-load" class="px-5 py-2 bg-sakura-deep text-white text-[13px] font-semibold rounded-full hover:opacity-90">
+        <button id="btn-load" class="btn-primary px-5 py-2 text-[13px]">
           生成画像
         </button>
       </div>
-      <div class="mt-4 text-[11px] text-mute/80 font-medium leading-relaxed border-l-2 border-sakura/30 pl-3">
-        ⚠️ <strong>使用边界</strong>：本页面仅供单实例运营自查诊断。LLM 推断结果**不持久化、不导出**。
+      <div class="gw-note mt-4 text-[11px] text-mute font-medium leading-relaxed" style="border-left: 2px solid var(--gw-blue);">
+        <strong>使用边界</strong>：本页面仅供单实例运营自查诊断。LLM 推断结果<strong>不持久化、不导出</strong>。
         <strong>禁止</strong>用于商业用户画像 / 操纵 / 二次分析。<code>safety_events</code> 仅显示计数，不回放具体内容。
         详见仓库 SECURITY.md "数据敏感性"段。
       </div>
@@ -245,7 +246,7 @@
       document.getElementById('acc-username').textContent = p.account.username || '—';
       document.getElementById('acc-email').textContent = p.account.email || '—';
       document.getElementById('acc-created').textContent = (p.account.created_at || '').slice(0, 10);
-      document.getElementById('acc-banned').textContent = p.account.is_banned ? '✗ 是' : '✓ 否';
+      document.getElementById('acc-banned').textContent = p.account.is_banned ? '是' : '否';
 
       // ─── 核心卡片 ──
       const s = p.sql;
@@ -297,10 +298,9 @@
         for (let h = 0; h < 24; h++) {
           const n = hm.grid[d]?.[h] || 0;
           const intensity = n / max;
-          const hue = 330; // sakura
-          const lightness = 95 - intensity * 50;
-          const bg = n > 0 ? `hsl(${hue} 80% ${lightness}%)` : '#F5F5F7';
-          html += `<td class="heatmap-cell rounded" title="${dowLabels[d]} ${h}:00 — ${n} 条" style="width:18px;height:18px;background:${bg}"></td>`;
+          const pct = Math.round(18 + intensity * 82);
+          const bg = n > 0 ? `color-mix(in srgb, var(--gw-blue) ${pct}%, var(--gw-paper-2))` : 'var(--gw-paper)';
+          html += `<td class="heatmap-cell" title="${dowLabels[d]} ${h}:00 — ${n} 条" style="width:18px;height:18px;background:${bg};border:1px solid var(--gw-rule-soft)"></td>`;
         }
         html += '</tr>';
       }
@@ -409,7 +409,7 @@
           <div class="text-[20px] font-bold text-sakura-deep mt-1">${llm.dependency_score}/10</div>
         </div>`;
       const reasonEl = document.getElementById('llm-reason');
-      reasonEl.textContent = '💡 推断依据：' + (llm.reason || '（LLM 未给出说明）');
+      reasonEl.textContent = '推断依据：' + (llm.reason || '（LLM 未给出说明）');
     }
 
     // 自动加载（如果有预设 account_id）

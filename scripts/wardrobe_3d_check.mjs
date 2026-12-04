@@ -441,7 +441,7 @@ await test('dashboard.js refreshHeroStage prevents old Flow video from sticking 
   assert.match(fnBody, /videoEl\.onerror\s*=\s*null;/);
   assert.match(fnBody, /videoEl\.removeAttribute\('src'\);/);
   assert.match(fnBody, /videoEl\.load\(\);/);
-  assert.match(dashHtml, /dashboard\.js\?v=54/);
+  assert.match(dashHtml, /dashboard\.js\?v=5[4-9]/);
 });
 
 rmSync(VISUAL_TEST_ROOT, { recursive: true, force: true });

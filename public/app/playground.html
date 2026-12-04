@@ -14,169 +14,78 @@
   <link rel="icon" type="image/png" sizes="64x64" href="/favicon-64.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
 
-  <link rel="stylesheet" href="/app/tailwind.css?v=43" />
-  <link rel="stylesheet" href="/app/glass.css?v=43" />
+  <link rel="stylesheet" href="/app/tailwind.css?v=44" />
   <style>
-    /* 清透极光玻璃（默认浅色） + 暗夜液态玻璃（深色）双主题 */
-    body {
-      min-height: 100vh;
-      background:
-        radial-gradient(ellipse 68% 45% at 12% 0%, rgba(255, 198, 229, 0.42) 0%, transparent 62%),
-        radial-gradient(ellipse 58% 42% at 92% 8%, rgba(196, 224, 255, 0.36) 0%, transparent 60%),
-        radial-gradient(ellipse 60% 45% at 50% 100%, rgba(255, 232, 244, 0.38) 0%, transparent 65%),
-        #FAFBFD;
-      transition: background 0.35s ease, color 0.25s ease;
-    }
-    body.is-dating {
-      background:
-        radial-gradient(ellipse 75% 48% at 18% 0%, rgba(255, 166, 210, 0.48) 0%, transparent 64%),
-        radial-gradient(ellipse 60% 45% at 88% 12%, rgba(255, 214, 178, 0.42) 0%, transparent 60%),
-        radial-gradient(ellipse 62% 48% at 50% 100%, rgba(255, 200, 228, 0.42) 0%, transparent 66%),
-        #FFF9FC;
-    }
-    html[data-theme="dark"] body {
-      background:
-        radial-gradient(ellipse 65% 42% at 15% 0%, rgba(255, 126, 179, 0.16) 0%, transparent 62%),
-        radial-gradient(ellipse 58% 40% at 88% 10%, rgba(124, 148, 255, 0.14) 0%, transparent 60%),
-        #0B0B11;
-      color: #F4F4F6;
-    }
-    html[data-theme="dark"] body.is-dating {
-      background:
-        radial-gradient(ellipse 72% 46% at 20% 0%, rgba(255, 118, 176, 0.22) 0%, transparent 62%),
-        radial-gradient(ellipse 55% 44% at 85% 15%, rgba(251, 166, 128, 0.16) 0%, transparent 60%),
-        #0D0A10;
-    }
-    .pg-glass {
-      background: rgba(255, 255, 255, 0.72);
-      backdrop-filter: blur(22px) saturate(180%);
-      -webkit-backdrop-filter: blur(22px) saturate(180%);
-      border: 1px solid rgba(255, 255, 255, 0.85);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 8px 28px -14px rgba(31, 38, 135, 0.12);
-    }
-    html[data-theme="dark"] .pg-glass {
-      background: rgba(20, 20, 28, 0.74);
-      border-color: rgba(255, 255, 255, 0.10);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 12px 32px -16px rgba(0, 0, 0, 0.65);
-    }
-    .bubble-them {
-      background: rgba(255, 255, 255, 0.86);
-      backdrop-filter: blur(16px);
-      -webkit-backdrop-filter: blur(16px);
-      border: 1px solid rgba(255, 255, 255, 0.9);
-      box-shadow: 0 6px 20px -12px rgba(31, 38, 135, 0.14);
-      border-radius: 6px 18px 18px 18px;
-      padding: 10px 14px;
-      max-width: 82%;
-      word-wrap: break-word;
-    }
-    html[data-theme="dark"] .bubble-them {
-      background: rgba(30, 30, 40, 0.88);
-      border-color: rgba(255, 255, 255, 0.09);
-      color: #F4F4F6;
-    }
-    .bubble-me {
-      background: linear-gradient(135deg, #FF9BC2 0%, #F46AA0 100%);
-      color: #fff;
-      box-shadow: 0 8px 20px -10px rgba(244, 106, 160, 0.55);
-      border-radius: 18px 6px 18px 18px;
-      padding: 10px 14px;
-      max-width: 82%;
-      word-wrap: break-word;
-    }
-    .typing-dots span { display: inline-block; width: 6px; height: 6px; background: #FF8FB8; border-radius: 50%; margin: 0 2px; animation: typing 1.4s infinite; }
+    /* Grid World · 沉浸对话（依赖 body.gw 上的 --gw-* tokens，见 grid.css；类名与脚本保持不变） */
+    .pg-glass { background: var(--gw-paper-2); border: 1px solid var(--gw-rule); border-radius: 0; box-shadow: none; backdrop-filter: none; }
+    header.pg-glass, footer.pg-glass { border-left: 0; border-right: 0; }
+    header.pg-glass { border-top: 0; border-bottom: 1px solid var(--gw-blue); background: var(--gw-paper); }
+    footer.pg-glass { border-bottom: 0; border-top: 1px solid var(--gw-blue); background: var(--gw-paper); }
+    body.gw.is-dating { --gw-grid: color-mix(in srgb, var(--gw-blue) 16%, var(--gw-paper)); }
+    .bubble-them, .bubble-me { border-radius: 0; padding: 10px 14px; max-width: 82%; word-wrap: break-word; font-size: 15px; line-height: 1.6; }
+    .bubble-them { background: var(--gw-paper-2); color: var(--gw-ink); border: 1px solid var(--gw-rule); }
+    .bubble-me { background: var(--gw-blue); color: var(--gw-on-blue); border: 1px solid var(--gw-blue); }
+    .typing-dots span { display: inline-block; width: 7px; height: 7px; background: var(--gw-blue); margin: 0 2px; animation: typing 1.4s infinite; }
     .typing-dots span:nth-child(2) { animation-delay: 0.2s; }
     .typing-dots span:nth-child(3) { animation-delay: 0.4s; }
-    @keyframes typing { 0%, 60%, 100% { opacity: 0.3; } 30% { opacity: 1; } }
-    .pill { background: rgba(255, 232, 242, 0.9); color: #E25B90; padding: 2px 10px; border-radius: 9999px; font-size: 11px; font-weight: 600; }
-    html[data-theme="dark"] .pill { background: rgba(255, 143, 184, 0.18); color: #FFB6D9; }
+    @keyframes typing { 0%, 60%, 100% { opacity: 0.25; } 30% { opacity: 1; } }
+    .pill { display: inline-block; border: 1px solid var(--gw-blue); color: var(--gw-blue); padding: 0 6px; font-size: 12px; font-weight: 700; }
     .dock-pill {
-      display: inline-flex; align-items: center; gap: 4px;
-      padding: 5px 11px; border-radius: 9999px; font-size: 11.5px; font-weight: 600;
-      background: rgba(255, 255, 255, 0.78); border: 1px solid rgba(255, 182, 217, 0.42);
-      color: #4A4449; cursor: pointer; transition: all 0.16s ease; white-space: nowrap;
+      display: inline-flex; align-items: center; gap: 6px; min-height: 34px;
+      padding: 0 12px; font-size: 13px; font-weight: 700; letter-spacing: .02em;
+      background: var(--gw-paper-2); border: 1px solid var(--gw-rule); color: var(--gw-ink);
+      cursor: pointer; white-space: nowrap; transition: border-color .15s var(--gw-ease), color .15s var(--gw-ease), background-color .15s var(--gw-ease);
     }
-    .dock-pill:hover { background: #FFF0F7; border-color: #FF8FB8; color: #E0578A; transform: translateY(-1px); }
-    .dock-pill.is-active { background: linear-gradient(135deg, #FF9BC2 0%, #F46AA0 100%); border-color: transparent; color: #fff; }
-    html[data-theme="dark"] .dock-pill { background: rgba(255, 255, 255, 0.07); border-color: rgba(255, 255, 255, 0.12); color: #E2E2E8; }
-    html[data-theme="dark"] .dock-pill:hover { background: rgba(255, 143, 184, 0.2); border-color: #FF8FB8; color: #FFB6D9; }
-    .photo-developing {
-      position: relative; overflow: hidden; border-radius: 16px; width: 220px; padding: 16px;
-      background: linear-gradient(135deg, rgba(255, 240, 248, 0.92), rgba(236, 244, 255, 0.88));
-      border: 1px solid rgba(255, 182, 217, 0.45);
-    }
-    html[data-theme="dark"] .photo-developing {
-      background: linear-gradient(135deg, rgba(38, 30, 44, 0.92), rgba(24, 30, 44, 0.92));
-      border-color: rgba(255, 143, 184, 0.35);
-    }
+    .dock-pill:hover { border-color: var(--gw-blue); color: var(--gw-blue); }
+    .dock-pill.is-active { background: var(--gw-blue); border-color: var(--gw-blue); color: var(--gw-on-blue); }
+    .photo-developing { position: relative; overflow: hidden; width: 220px; padding: 14px; background: var(--gw-paper-2); border: 1px solid var(--gw-blue); }
     .photo-developing::after {
       content: ''; position: absolute; inset: 0;
-      background: linear-gradient(110deg, transparent 30%, rgba(255,255,255,0.45) 50%, transparent 70%);
-      animation: shimmer 1.6s infinite;
+      background: repeating-linear-gradient(0deg, transparent 0 11px, color-mix(in srgb, var(--gw-blue) 14%, transparent) 11px 12px);
+      animation: develop 1.6s steps(12) infinite;
     }
-    @keyframes shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
-    .pg-sheet {
-      position: fixed; bottom: 118px; left: 50%; transform: translateX(-50%);
-      width: calc(100% - 24px); max-width: 720px; z-index: 30;
-      border-radius: 22px; padding: 14px 16px;
-    }
+    @keyframes develop { from { transform: translateY(-100%); } to { transform: translateY(100%); } }
+    @media (prefers-reduced-motion: reduce) { .photo-developing::after { animation: none; } .typing-dots span { animation: none; opacity: .6; } }
+    .pg-sheet { position: fixed; bottom: 128px; left: 50%; transform: translateX(-50%); width: calc(100% - 24px); max-width: 720px; z-index: 30; padding: 14px 16px; border-color: var(--gw-blue) !important; }
     .pg-sheet.hidden { display: none; }
-    .pg-lightbox {
-      position: fixed; inset: 0; z-index: 80; display: flex; align-items: center; justify-content: center;
-      padding: 18px; background: rgba(10, 10, 16, 0.8); backdrop-filter: blur(12px);
-    }
+    .pg-lightbox { position: fixed; inset: 0; z-index: 80; display: flex; align-items: center; justify-content: center; padding: 18px; background: color-mix(in srgb, var(--gw-ink) 82%, transparent); }
     .pg-lightbox.hidden { display: none; }
-    .pg-lightbox img { max-width: 92vw; max-height: 86vh; border-radius: 16px; box-shadow: 0 24px 64px rgba(0,0,0,0.55); }
-    .pg-pose-card {
-      position: relative; display: flex; flex-direction: column; width: 88px; flex-shrink: 0;
-      border-radius: 12px; overflow: hidden; background: rgba(255,255,255,0.88);
-      border: 1.5px solid rgba(226,224,232,0.9); cursor: pointer; padding: 0; text-align: left;
-      transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
-    }
-    .pg-pose-card:hover { transform: translateY(-2px); border-color: #FF8FB8; }
-    .pg-pose-card.is-active { border-color: #F46AA0; box-shadow: 0 0 0 2px rgba(244,106,160,0.24); }
-    .pg-pose-stage {
-      position: relative; height: 64px; display: flex; align-items: center; justify-content: center;
-      background: linear-gradient(180deg, #FFF9FC 0%, #F4F6FB 100%);
-      border-bottom: 1px solid rgba(226,224,232,0.65);
-    }
-    .pg-pose-card.is-active .pg-pose-stage { background: linear-gradient(180deg, #FFF0F7 0%, #FFE6F1 100%); }
+    .pg-lightbox img { max-width: 92vw; max-height: 86vh; border: 1px solid var(--gw-paper-2); }
+    .pg-pose-card { position: relative; display: flex; flex-direction: column; width: 88px; flex-shrink: 0; overflow: hidden; background: var(--gw-paper-2); border: 1px solid var(--gw-rule); cursor: pointer; padding: 0; text-align: left; transition: border-color .15s var(--gw-ease); }
+    .pg-pose-card:hover { border-color: var(--gw-blue); }
+    .pg-pose-card.is-active { border-color: var(--gw-blue); box-shadow: inset 0 0 0 1px var(--gw-blue); }
+    .pg-pose-stage { position: relative; height: 64px; display: flex; align-items: center; justify-content: center; background: var(--gw-paper); border-bottom: 1px solid var(--gw-rule-soft); }
+    .pg-pose-card.is-active .pg-pose-stage { background: var(--gw-blue-wash); }
     .pg-pose-stage .pose-preview-svg { width: 68px; height: 58px; display: block; }
     .pg-pose-stage img { width: 100%; height: 100%; object-fit: cover; display: block; }
-    .pg-pose-badge {
-      position: absolute; top: 3px; right: 3px; font-size: 8.5px; font-weight: 700; padding: 1px 4px;
-      border-radius: 9999px; background: rgba(255,255,255,0.88); color: #7A7585;
-    }
-    .pg-pose-card.is-active .pg-pose-badge { background: linear-gradient(135deg,#FF9BC2,#F46AA0); color: #fff; }
-    .pg-pose-name { font-size: 10px; font-weight: 700; padding: 4px 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #2A2730; }
-    .pg-pose-card.is-active .pg-pose-name { color: #E0578A; }
-    html[data-theme="dark"] .pg-pose-card {
-      background: rgba(34,34,46,0.92); border-color: rgba(255,255,255,0.1);
-      --pose-her: #FF94BC; --pose-her-fill: rgba(255,148,188,0.22);
-      --pose-him: #89A6FF; --pose-him-fill: rgba(137,166,255,0.22);
-      --pose-prop: rgba(196,196,214,0.52); --pose-prop-soft: rgba(255,255,255,0.06); --pose-accent: #FBBF24;
-    }
-    html[data-theme="dark"] .pg-pose-stage { background: linear-gradient(180deg, #252432 0%, #1C1C27 100%); border-bottom-color: rgba(255,255,255,0.08); }
-    html[data-theme="dark"] .pg-pose-badge { background: rgba(20,20,28,0.82); color: #C4C4D2; }
-    html[data-theme="dark"] .pg-pose-name { color: #F2F2F7; }
-    html[data-theme="dark"] .pg-pose-card.is-active .pg-pose-name { color: #FFB6D9; }
+    .pg-pose-badge { position: absolute; top: 3px; right: 3px; font-size: 9px; font-weight: 700; padding: 1px 4px; background: var(--gw-paper-2); color: var(--gw-mute); border: 1px solid var(--gw-rule-soft); }
+    .pg-pose-card.is-active .pg-pose-badge { background: var(--gw-blue); color: var(--gw-on-blue); border-color: var(--gw-blue); }
+    .pg-pose-name { font-size: 11px; font-weight: 700; padding: 4px 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--gw-ink); }
+    .pg-pose-card.is-active .pg-pose-name { color: var(--gw-blue); }
+    .pg-pose-auto { font-family: var(--gw-font-num); font-weight: 600; font-size: 14px; color: var(--gw-blue); }
+    html[data-theme="dark"] .pg-pose-card { --pose-her: #FF94BC; --pose-her-fill: rgba(255,148,188,0.22); --pose-him: #89A6FF; --pose-him-fill: rgba(137,166,255,0.22); --pose-prop: rgba(196,196,214,0.52); --pose-prop-soft: rgba(255,255,255,0.06); --pose-accent: #FBBF24; }
+    .pg-ava { display: block; width: 40px; height: 40px; overflow: hidden; border: 1px solid var(--gw-rule); flex-shrink: 0; }
+    #chat-input { border-radius: 0 !important; }
+    .pg-name { font-family: var(--gw-font-display); font-weight: 900; font-size: 18px !important; }
   </style>
   <script src="/app/theme.js" defer></script>
   <script src="/app/pose-previews.js?v=41" defer></script>
   <script src="/app/i18n.js" defer></script>
+  <link rel="stylesheet" href="/app/fonts/fonts.css?v=2" />
+  <link rel="stylesheet" href="/app/grid.css?v=15" />
 </head>
-<body class="font-sans text-ink min-h-screen">
+<body class="gw font-sans text-ink min-h-screen">
   <a href="#msgs" class="skip-link">跳到对话内容</a>
 
   <!-- Top bar -->
-  <header class="sticky top-0 z-20 pg-glass border-b border-line/60">
+  <header class="sticky top-0 z-20 pg-glass">
     <div class="max-w-3xl mx-auto px-4 py-2.5 flex items-center gap-3">
-      <a href="/app/dashboard.html" aria-label="返回控制台" class="text-mute hover:text-ink text-[20px] leading-none px-1 py-0.5 rounded-lg">‹</a>
-      <img id="c-avatar" src="/default-avatar.webp" alt="" class="w-10 h-10 rounded-full object-cover ring-2 ring-sakura/50" />
+      <a href="/app/dashboard.html" aria-label="返回控制台" class="dock-pill" style="padding:0 10px">返回</a>
+      <span class="pg-ava"><img id="c-avatar" src="/default-avatar.webp" alt="" class="w-10 h-10 object-cover" /></span>
       <div class="flex-1 min-w-0">
         <div class="flex items-center gap-2">
-          <p id="c-name" class="text-[15px] font-bold truncate">—</p>
-          <span id="pg-date-pill" class="hidden text-[10.5px] font-bold px-2 py-0.5 rounded-full bg-gradient-to-r from-sakura to-sakura-deep text-white">💕 约会中</span>
+          <p id="c-name" class="pg-name truncate">—</p>
+          <span id="pg-date-pill" class="hidden text-[10.5px] font-bold px-2 py-0.5 rounded-full bg-gradient-to-r from-sakura to-sakura-deep text-white">约会中</span>
         </div>
         <p class="text-[11px] text-mute flex items-center gap-2">
           <span id="c-stage" class="pill">陌生</span>
@@ -184,7 +93,8 @@
           <span id="c-mood" class="text-sakura-deep">—</span>
         </p>
       </div>
-      <button type="button" id="btn-pg-theme" title="切换清透极光 / 暗夜液态玻璃" class="dock-pill">🌓 极光</button>
+      <button type="button" id="btn-gw-lang" title="切换界面语言 / Switch language" class="dock-pill">EN</button>
+      <button type="button" id="btn-pg-theme" title="切换浅色 / 深色" class="dock-pill">深色</button>
       <a href="/app/dashboard.html" class="text-[12px] font-medium text-mute hover:text-sakura-deep whitespace-nowrap">控制台</a>
     </div>
   </header>
@@ -193,12 +103,12 @@
   <div id="pg-date-banner" class="hidden max-w-3xl mx-auto px-4 pt-3">
     <div class="pg-glass rounded-2xl p-3 flex items-center justify-between gap-2 flex-wrap border-sakura/50">
       <div class="min-w-0">
-        <div class="text-[12.5px] font-bold text-sakura-deep truncate" id="pg-date-title">💕 约会剧场进行中</div>
+        <div class="text-[12.5px] font-bold text-sakura-deep truncate" id="pg-date-title">约会剧场进行中</div>
         <div class="text-[11px] text-mute truncate" id="pg-date-sub">—</div>
       </div>
       <div class="flex items-center gap-1.5 flex-wrap">
-        <button type="button" id="btn-pg-snap-couple" class="dock-pill is-active">📸 拍约会合影</button>
-        <button type="button" id="btn-pg-end-date" class="dock-pill">✨ 结束并结算记忆</button>
+        <button type="button" id="btn-pg-snap-couple" class="dock-pill is-active">拍约会合影</button>
+        <button type="button" id="btn-pg-end-date" class="dock-pill">结束并结算记忆</button>
       </div>
     </div>
   </div>
@@ -206,7 +116,7 @@
   <!-- Banner -->
   <div class="max-w-3xl mx-auto px-4 pt-3">
     <div class="pg-glass rounded-2xl p-2.5 text-[11.5px] text-mute flex items-center justify-between gap-2 flex-wrap">
-      <span>✨ 网页沉浸对话（与微信共享同一套记忆、衣橱与约会剧场）· 底部可直接 <b>开启约会 / 发图送礼 / 传背景拍双人合影</b></span>
+      <span>网页沉浸对话（与微信共享同一套记忆、衣橱与约会剧场）· 底部可直接 <b>开启约会 / 发图送礼 / 传背景拍双人合影</b></span>
     </div>
   </div>
 
@@ -216,18 +126,18 @@
   <!-- 约会剧场 & 双人合影快捷浮层 -->
   <div id="pg-date-sheet" class="pg-sheet pg-glass hidden">
     <div class="flex items-center justify-between mb-2">
-      <span class="text-[13px] font-bold">💕 约会剧场 & 双人合影</span>
-      <button type="button" id="btn-close-date-sheet" class="text-[12px] text-mute hover:text-ink">收起 ✕</button>
+      <span class="text-[13px] font-bold">约会剧场 & 双人合影</span>
+      <button type="button" id="btn-close-date-sheet" class="text-[12px] text-mute hover:text-ink">收起 </button>
     </div>
 
     <!-- 本人形象照状态（用于双人同框合影） -->
     <div class="rounded-xl border border-sakura-soft/70 bg-white/50 dark:bg-white/5 p-2.5 mb-2 flex items-center justify-between gap-2 flex-wrap">
       <div class="text-[11.5px]">
-        <span class="font-semibold">🧑 我的形象照（双人合影同框用）：</span>
+        <span class="font-semibold">我的形象照（双人合影同框用）：</span>
         <span id="pg-user-ref-status" class="text-mute">检测中…</span>
       </div>
       <label class="dock-pill cursor-pointer">
-        📷 上传我的照片
+        上传我的照片
         <input id="pg-user-ref-input" type="file" accept="image/*" class="sr-only" />
       </label>
     </div>
@@ -235,7 +145,7 @@
     <!-- 双人合影姿势选择条 -->
     <div class="rounded-xl border border-sakura-soft/60 bg-white/45 dark:bg-white/5 px-2.5 py-2 mb-2.5">
       <div class="flex items-center justify-between gap-2 mb-1.5">
-        <span class="text-[11px] font-semibold">💕 合影姿势选择</span>
+        <span class="text-[11px] font-semibold">合影姿势选择</span>
         <span id="pg-couple-pose-hint" class="text-[10.5px] text-mute">当前：自动自然</span>
       </div>
       <div id="pg-couple-pose-bar" class="flex items-center gap-1.5 overflow-x-auto pb-0.5" style="scrollbar-width:none;"></div>
@@ -243,10 +153,10 @@
 
     <div id="pg-sheet-idle" class="space-y-2">
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-        <button type="button" data-dtype="shopping" class="pg-preset dock-pill justify-center py-2">🛍️ 周末逛商场</button>
-        <button type="button" data-dtype="dining" class="pg-preset dock-pill justify-center py-2">🍜 吃漂亮饭</button>
-        <button type="button" data-dtype="walk" class="pg-preset dock-pill justify-center py-2">🌆 傍晚压马路</button>
-        <button type="button" data-dtype="movie" class="pg-preset dock-pill justify-center py-2">🎬 一起看电影</button>
+        <button type="button" data-dtype="shopping" class="pg-preset dock-pill justify-center py-2">周末逛商场</button>
+        <button type="button" data-dtype="dining" class="pg-preset dock-pill justify-center py-2">吃漂亮饭</button>
+        <button type="button" data-dtype="walk" class="pg-preset dock-pill justify-center py-2">傍晚压马路</button>
+        <button type="button" data-dtype="movie" class="pg-preset dock-pill justify-center py-2">一起看电影</button>
       </div>
       <div class="flex items-center gap-2">
         <input id="pg-custom-date-title" type="text" maxlength="50" placeholder="或输入自定义约会场景（如：去海边看日落）"
@@ -259,31 +169,31 @@
     <div id="pg-sheet-active" class="hidden space-y-2">
       <p class="text-[12px] text-mute" id="pg-sheet-active-desc">—</p>
       <div class="flex items-center gap-2 flex-wrap">
-        <button type="button" id="btn-sheet-snap" class="dock-pill is-active">📸 拍约会双人合影</button>
+        <button type="button" id="btn-sheet-snap" class="dock-pill is-active">拍约会双人合影</button>
         <label class="dock-pill cursor-pointer">
-          🌄 传约会背景照合影
+          传约会背景照合影
           <input id="pg-sheet-bg-file" type="file" accept="image/*" class="sr-only" />
         </label>
-        <button type="button" id="btn-sheet-end" class="dock-pill">✨ 结束约会并结算记忆</button>
+        <button type="button" id="btn-sheet-end" class="dock-pill">结束约会并结算记忆</button>
       </div>
     </div>
   </div>
 
   <!-- Bottom Input & Action Dock -->
-  <footer class="fixed bottom-0 left-0 right-0 pg-glass border-t border-line/60 z-20">
+  <footer class="fixed bottom-0 left-0 right-0 pg-glass z-20">
     <div class="max-w-3xl mx-auto px-4 pt-2 pb-3 space-y-2">
       <!-- 快捷工具条 -->
       <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5" style="scrollbar-width:none;">
-        <button type="button" id="btn-dock-date" class="dock-pill">💕 约会剧场</button>
+        <button type="button" id="btn-dock-date" class="dock-pill">约会剧场</button>
         <label class="dock-pill cursor-pointer" title="发送衣服/包包/鞋子商品图，自动收入衣橱并生成试穿照">
-          🎁 发图送礼
+          发图送礼
           <input id="pg-gift-file" type="file" accept="image/*" class="sr-only" />
         </label>
         <label class="dock-pill cursor-pointer" title="上传餐厅/街景/风景照，把你们俩（或她）放进现实背景里拍合影">
-          🌄 传背景合影
+          传背景合影
           <input id="pg-bg-file" type="file" accept="image/*" class="sr-only" />
         </label>
-        <button type="button" id="btn-dock-couple" class="dock-pill" title="立即拍一张当前场景的约会双人合影">📸 拍约会合影</button>
+        <button type="button" id="btn-dock-couple" class="dock-pill" title="立即拍一张当前场景的约会双人合影">拍约会合影</button>
       </div>
 
       <!-- 已选图片预览条 -->
@@ -293,7 +203,7 @@
           <div id="pg-attach-label" class="text-[11.5px] font-semibold truncate">已附图片</div>
           <div class="text-[10.5px] text-mute">写句话一起发，或直接点发送</div>
         </div>
-        <button type="button" id="btn-clear-attach" class="text-[12px] text-mute hover:text-ink px-1.5">✕</button>
+        <button type="button" id="btn-clear-attach" class="dock-pill" aria-label="移除附图">移除</button>
       </div>
 
       <form id="chat-form" class="flex items-end gap-2">
@@ -301,11 +211,9 @@
           class="flex-1 resize-none bg-white/80 dark:bg-white/10 border border-line rounded-2xl px-4 py-2.5 text-[14px] focus:outline-none focus:border-sakura placeholder:text-mute"
           maxlength="2000"></textarea>
         <button type="button" id="mic-btn" title="按住说话（识别为文字发送）" aria-label="按住说话（识别为文字发送）"
-          class="flex-shrink-0 w-10 h-10 grid place-items-center text-sakura-deep border border-sakura-soft rounded-full hover:bg-sakura-soft transition-all">
-          🎙️
-        </button>
+          class="dock-pill flex-shrink-0" style="min-height:44px">语音</button>
         <button type="submit" id="send-btn"
-          class="flex-shrink-0 px-5 py-2.5 bg-gradient-to-r from-sakura to-sakura-deep text-white text-[13px] font-semibold rounded-full disabled:opacity-50 disabled:cursor-not-allowed shadow-sakura">
+          class="gw-btn is-primary flex-shrink-0" style="min-height:44px">
           发送
         </button>
       </form>
@@ -332,7 +240,7 @@
     const themeBtn = document.getElementById('btn-pg-theme');
     function syncThemeBtn() {
       const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-      if (themeBtn) themeBtn.textContent = isDark ? '🌌 暗夜' : '✨ 极光';
+      if (themeBtn) themeBtn.textContent = isDark ? '浅色' : '深色';
     }
     syncThemeBtn();
     themeBtn?.addEventListener('click', () => {
@@ -398,7 +306,7 @@
       }
       bar.innerHTML = '';
       const opts = [
-        { id: '', emoji: '🎲', label: '自动自然', framingLabel: '自动', descZh: '根据约会场景自由构图' },
+        { id: '', emoji: '', label: '自动自然', framingLabel: '自动', descZh: '根据约会场景自由构图' },
         ...pgCouplePoses,
       ];
       for (const p of opts) {
@@ -411,7 +319,7 @@
           ? '<img data-role="pose-img" alt="' + p.label + '" class="' + (p.authRequired ? 'hidden' : '') + '" ' + (p.authRequired ? '' : 'src="' + p.previewUrl + '"') + ' />'
           : (typeof window.renderPosePreviewSvg === 'function'
               ? window.renderPosePreviewSvg(p.id, 'couple')
-              : '<span class="text-[22px]">' + (p.emoji || '💕') + '</span>');
+              : '<span class="pg-pose-auto">' + (p.id ? (p.label || '').slice(0, 2) : '自动') + '</span>');
         const badge = p.framingLabel || p.tag || '';
         btn.innerHTML =
           '<div class="pg-pose-stage">' +
@@ -469,7 +377,7 @@
         const uStatus = document.getElementById('pg-user-ref-status');
         if (uStatus) {
           uStatus.textContent = hasUserPortrait
-            ? '✓ 已锁定本人形象（合影将自动双人同框）'
+            ? '已锁定本人形象（合影将自动双人同框）'
             : '未上传（上传后约会合影就会把你和她画在一起！）';
         }
         renderDateState(d.data.activeSession || null);
@@ -487,8 +395,8 @@
       document.getElementById('pg-sheet-active')?.classList.toggle('hidden', !on);
       if (on) {
         const outfits = (activeDateSession.outfit_snapshot || []).map(it => (it.color || '') + (it.name || '')).filter(Boolean);
-        document.getElementById('pg-date-title').textContent = '💕 正在约会：' + activeDateSession.title;
-        document.getElementById('pg-date-sub').textContent = activeDateSession.scene + (outfits.length ? ' · 👗 ' + outfits.join('、') : '');
+        document.getElementById('pg-date-title').textContent = '正在约会：' + activeDateSession.title;
+        document.getElementById('pg-date-sub').textContent = activeDateSession.scene + (outfits.length ? ' · ' + outfits.join('、') : '');
         document.getElementById('pg-sheet-active-desc').textContent = '当前场景：' + activeDateSession.scene + (outfits.length ? '（穿搭：' + outfits.join('、') + '）' : '');
       }
     }
@@ -539,8 +447,8 @@
         const playBtn = document.createElement('button');
         playBtn.type = 'button';
         playBtn.title = '朗读这条';
-        playBtn.className = 'mb-1 text-[16px] text-sakura-deep/60 hover:text-sakura-deep hover:scale-110 transition-all';
-        playBtn.textContent = '🔊';
+        playBtn.className = 'mb-1 dock-pill';
+        playBtn.textContent = '朗读';
         playBtn.addEventListener('click', () => playTextAsVoice(text, playBtn));
         row.appendChild(playBtn);
       }
@@ -551,7 +459,7 @@
     function appendDevelopingCard(label) {
       const row = document.createElement('div');
       row.className = 'flex justify-start';
-      row.innerHTML = '<div class="photo-developing"><div class="text-[12px] font-bold text-sakura-deep mb-1">📷 ' + label + '</div><div class="text-[11px] text-mute">正在暗房显影（锁脸 + 穿搭合成，约 30-90 秒）…</div></div>';
+      row.innerHTML = '<div class="photo-developing"><div class="text-[12px] font-bold text-sakura-deep mb-1">' + label + '</div><div class="text-[11px] text-mute">正在暗房显影（锁脸 + 穿搭合成，约 30-90 秒）…</div></div>';
       msgs.appendChild(row);
       scrollEnd();
       return row;
@@ -614,7 +522,7 @@
       const row = document.createElement('div');
       row.className = 'flex justify-center';
       const b = document.createElement('div');
-      b.className = 'text-[11px] text-mute py-1 px-3 pg-glass rounded-full';
+      b.className = 'text-[13px] text-mute py-1 px-3 pg-glass';
       b.textContent = text;
       row.appendChild(b);
       msgs.appendChild(row);
@@ -635,7 +543,7 @@
             else appendThem(t.content);
           }
         }
-        if (turns.length === 0) appendSystem('打个招呼，或点下方「💕 约会剧场 / 🎁 发图送礼」开始体验吧');
+        if (turns.length === 0) appendSystem('打个招呼，或点下方「约会剧场 / 发图送礼」开始体验吧');
       } catch {}
     }
 
@@ -658,10 +566,10 @@
         });
         const d = await r.json().catch(() => ({}));
         if (!r.ok || !d.ok) throw new Error(d.error || '上传失败');
-        appendSystem('✓ 你的本人形象照已锁定！之后拍约会合影会自动把你和她画在同一画面里～');
+        appendSystem('你的本人形象照已锁定！之后拍约会合影会自动把你和她画在同一画面里～');
         await loadDateOverview();
       } catch (e) {
-        appendSystem('❌ 上传本人形象照失败：' + e.message);
+        appendSystem('上传本人形象照失败：' + e.message);
       } finally { ev.target.value = ''; }
     });
 
@@ -675,8 +583,8 @@
         if (!r.ok || !d.ok) throw new Error(d.error || '开启失败');
         renderDateState(d.data.session);
         const outfitNames = (d.data.session?.outfit_snapshot || []).map(i => i.name).filter(Boolean);
-        appendSystem('💕 已开启约会剧场「' + d.data.session.title + '」' + (outfitNames.length ? ' · 联动穿搭：' + outfitNames.join('、') : ''));
-      } catch (e) { appendSystem('❌ 开启约会失败：' + e.message); }
+        appendSystem('已开启约会剧场「' + d.data.session.title + '」' + (outfitNames.length ? ' · 联动穿搭：' + outfitNames.join('、') : ''));
+      } catch (e) { appendSystem('开启约会失败：' + e.message); }
     }
 
     document.querySelectorAll('.pg-preset').forEach(btn => {
@@ -699,8 +607,8 @@
         if (!r.ok || !d.ok) throw new Error(d.error || '结算失败');
         renderDateState(null);
         const loops = d.data?.resolvedLoops || [];
-        appendSystem('✨ 约会剧场已圆满结算并写入高权重共同记忆' + (loops.length ? '，同时核销了 ' + loops.length + ' 条约定！' : '！'));
-      } catch (e) { appendSystem('❌ 结算失败：' + e.message); }
+        appendSystem('约会剧场已圆满结算并写入高权重共同记忆' + (loops.length ? '，同时核销了 ' + loops.length + ' 条约定！' : '！'));
+      } catch (e) { appendSystem('结算失败：' + e.message); }
     }
     document.getElementById('btn-pg-end-date')?.addEventListener('click', endDateFromChat);
     document.getElementById('btn-sheet-end')?.addEventListener('click', endDateFromChat);
@@ -721,12 +629,12 @@
         const d = await r.json().catch(() => ({}));
         if (!r.ok || !d.ok) throw new Error(d.error || '拍照失败');
         const cap = d.data?.has_user_ref
-          ? '💕 我们的双人约会合影' + poseTip + '（点击可放大）'
-          : '📷 约会打卡照' + poseTip + '（点「💕 约会剧场 → 上传我的照片」即可拍双人同框合影）';
+          ? '我们的双人约会合影' + poseTip + '（点击可放大）'
+          : '约会打卡照' + poseTip + '（点「约会剧场 → 上传我的照片」即可拍双人同框合影）';
         await resolveDevelopingCard(card, d.data.image_url, cap);
       } catch (e) {
         card.remove();
-        appendSystem('❌ 拍照失败：' + e.message);
+        appendSystem('拍照失败：' + e.message);
       }
     }
 
@@ -734,7 +642,7 @@
     document.getElementById('btn-sheet-snap')?.addEventListener('click', () => triggerDatePhotoInChat());
     document.getElementById('btn-dock-couple')?.addEventListener('click', () => {
       if (!activeDateSession) {
-        appendSystem('💡 请先点「💕 约会剧场」开启约会，或点「🌄 传背景合影」直接传一张现实背景照拍合影！');
+        appendSystem('请先点「约会剧场」开启约会，或点「传背景合影」直接传一张现实背景照拍合影！');
         return;
       }
       triggerDatePhotoInChat();
@@ -763,15 +671,15 @@
         attachLabel.textContent = labelText + '：' + file.name;
         attachPreview?.classList.remove('hidden');
       } catch (e) {
-        appendSystem('❌ 图片读取失败：' + e.message);
+        appendSystem('图片读取失败：' + e.message);
       }
     }
     document.getElementById('pg-gift-file')?.addEventListener('change', (ev) => {
-      handlePickAttach(ev.target.files?.[0], 'gift', '🎁 送礼/试穿商品图');
+      handlePickAttach(ev.target.files?.[0], 'gift', '送礼/试穿商品图');
       ev.target.value = '';
     });
     document.getElementById('pg-bg-file')?.addEventListener('change', (ev) => {
-      handlePickAttach(ev.target.files?.[0], 'couple_photo', '🌄 约会背景照（发送后生成合影）');
+      handlePickAttach(ev.target.files?.[0], 'couple_photo', '约会背景照（发送后生成合影）');
       ev.target.value = '';
     });
     document.getElementById('pg-sheet-bg-file')?.addEventListener('change', async (ev) => {
@@ -828,7 +736,7 @@
         hideTyping();
         if (!r.ok || !d.ok) throw new Error(d.message || d.error || '请求失败');
         if (d.data?.sleeping) {
-          appendSystem('💤 她睡着了，现在是她的睡眠时间。消息已收到，她起床后会回你～');
+          appendSystem('她睡着了，现在是她的睡眠时间。消息已收到，她起床后会回你～');
           return;
         }
         const segs = d.data?.segments || [];
@@ -842,7 +750,7 @@
         if (d.data?.dateSession) renderDateState(d.data.dateSession);
         else if (d.data?.settledDate) {
           renderDateState(null);
-          appendSystem('✨ 本次约会已结算入长期记忆' + (d.data.settledDate.resolvedLoops?.length ? '，并核销关联约定 ' + d.data.settledDate.resolvedLoops.length + ' 条' : ''));
+          appendSystem('本次约会已结算入长期记忆' + (d.data.settledDate.resolvedLoops?.length ? '，并核销关联约定 ' + d.data.settledDate.resolvedLoops.length + ' 条' : ''));
         }
 
         // 若本轮触发了送礼试穿：自动异步在对话流里显影试穿照！
@@ -858,7 +766,7 @@
             }),
           }).then(res => res.json().catch(() => ({}))).then(out => {
             if (out?.ok && out.data?.tryon_image_url) {
-              resolveDevelopingCard(card, out.data.tryon_image_url, '👗 已收入数字衣橱 · 「' + wItem.name + '」试穿照');
+              resolveDevelopingCard(card, out.data.tryon_image_url, '已收入数字衣橱 · 「' + wItem.name + '」试穿照');
             } else {
               card.remove();
             }
@@ -870,7 +778,7 @@
         }
       } catch (err) {
         hideTyping();
-        appendSystem('❌ ' + err.message);
+        appendSystem('' + err.message);
       } finally {
         busy = false;
         sendBtn.disabled = false;
@@ -896,7 +804,7 @@
         await _voiceAudio.play();
       } catch (e) {
         if (btnEl) btnEl.style.opacity = '';
-        appendSystem('❌ 朗读失败：' + e.message);
+        appendSystem('朗读失败：' + e.message);
       }
     }
 
@@ -904,9 +812,9 @@
     let mediaRec = null, micChunks = [], micStream = null;
     micBtn.addEventListener('click', async () => {
       if (mediaRec && mediaRec.state === 'recording') { try { mediaRec.stop(); } catch {} return; }
-      if (!navigator.mediaDevices?.getUserMedia) { appendSystem('❌ 浏览器不支持麦克风'); return; }
+      if (!navigator.mediaDevices?.getUserMedia) { appendSystem('浏览器不支持麦克风'); return; }
       try { micStream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-      catch (e) { appendSystem('❌ 无法访问麦克风：' + (e.message || '已拒绝授权')); return; }
+      catch (e) { appendSystem('无法访问麦克风：' + (e.message || '已拒绝授权')); return; }
       let mime = 'audio/webm;codecs=opus';
       if (!MediaRecorder.isTypeSupported(mime)) mime = 'audio/webm';
       if (!MediaRecorder.isTypeSupported(mime)) mime = '';
@@ -916,8 +824,8 @@
       mediaRec.onstop = async () => {
         for (const t of micStream.getTracks()) t.stop();
         const blob = new Blob(micChunks, { type: mediaRec.mimeType || 'audio/webm' });
-        micBtn.textContent = '🎙️';
-        micBtn.classList.remove('bg-sakura-soft');
+        micBtn.textContent = '语音';
+        micBtn.classList.remove('is-active');
         if (blob.size < 300) { appendSystem('录音太短了～'); return; }
         if (blob.size > 1.5 * 1024 * 1024) { appendSystem('录音太长了，请保持在一分钟内'); return; }
         const b64 = await new Promise((res, rej) => {
@@ -938,12 +846,12 @@
           input.value = txt;
           input.dispatchEvent(new Event('input'));
           form.requestSubmit();
-        } catch (e) { appendSystem('❌ 识别失败：' + e.message); }
+        } catch (e) { appendSystem('识别失败：' + e.message); }
         finally { micBtn.disabled = false; }
       };
       mediaRec.start();
-      micBtn.textContent = '⏹️';
-      micBtn.classList.add('bg-sakura-soft');
+      micBtn.textContent = '停止';
+      micBtn.classList.add('is-active');
     });
 
     window.__CAPS = { tts: false };

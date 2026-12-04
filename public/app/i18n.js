@@ -69,7 +69,7 @@
       acceptNode(n) {
         const p = n.parentNode;
         if (!p || SKIP_TAGS[p.nodeName]) return NodeFilter.FILTER_REJECT;
-        if (p.closest && p.closest('[data-i18n],[data-i18n-html],#xiyu-lang-toggle,#xiyu-theme-toggle,#xiyu-theme-bubble')) return NodeFilter.FILTER_REJECT;
+        if (p.closest && p.closest('[data-i18n],[data-i18n-html],#xiyu-lang-toggle,#xiyu-theme-toggle,#xiyu-theme-bubble,#btn-gw-lang')) return NodeFilter.FILTER_REJECT;
         return (n.nodeValue && n.nodeValue.trim()) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
       },
     });
@@ -142,25 +142,48 @@
     } catch {}
   }
 
-  // ── 浮动开关（位于主题开关上方）────────────────────────────────────────────
+  // ── 语言切换控件（优先页面内 #btn-gw-lang 或挂载点，无挂载点时退回浮动开关）──
   let _btn = null;
+  let _btnMode = 'floating'; // 'inline' shows target lang (EN/中); 'floating' shows current (中/EN)
   function renderBtn() {
     if (!_btn) return;
     const en = getLang() === 'en';
-    _btn.textContent = en ? 'EN' : '中';
+    _btn.textContent = _btnMode === 'inline' ? (en ? '中' : 'EN') : (en ? 'EN' : '中');
     _btn.title = en ? 'Language: English (click for 中文)' : '语言：中文（点击切换 English）';
     _btn.setAttribute('aria-label', en ? 'Switch language to Chinese' : '切换语言为 English');
     _btn.setAttribute('aria-pressed', en ? 'true' : 'false');
   }
+  function bindBtn(b, mode) {
+    _btn = b;
+    _btnMode = mode;
+    renderBtn();
+    if (b.dataset.i18nBound !== '1') {
+      b.dataset.i18nBound = '1';
+      b.addEventListener('click', () => set(getLang() === 'en' ? 'zh' : 'en'));
+    }
+  }
   function injectToggle() {
+    const existing = document.querySelector('#btn-gw-lang, [data-gw-lang-btn]');
+    if (existing) {
+      bindBtn(existing, 'inline');
+      return;
+    }
+    const mount = document.querySelector('[data-gw-controls], .gw-topbar-actions, .gw-account');
+    if (mount) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.id = 'btn-gw-lang';
+      b.className = 'gw-account-btn';
+      bindBtn(b, 'inline');
+      mount.appendChild(b);
+      return;
+    }
     if (document.getElementById('xiyu-lang-toggle')) return;
     const b = document.createElement('button');
     b.type = 'button';
     b.id = 'xiyu-lang-toggle';
     b.className = 'xiyu-lang-toggle';
-    _btn = b;
-    renderBtn();
-    b.addEventListener('click', () => set(getLang() === 'en' ? 'zh' : 'en'));
+    bindBtn(b, 'floating');
     document.body.appendChild(b);
   }
 
@@ -193,7 +216,7 @@
       acceptNode(n) {
         const p = n.parentNode;
         if (!p || SKIP_TAGS[p.nodeName]) return NodeFilter.FILTER_REJECT;
-        if (p.closest && p.closest('#xiyu-lang-toggle,#xiyu-theme-toggle,#xiyu-theme-bubble')) return NodeFilter.FILTER_REJECT;
+        if (p.closest && p.closest('#xiyu-lang-toggle,#xiyu-theme-toggle,#xiyu-theme-bubble,#btn-gw-lang')) return NodeFilter.FILTER_REJECT;
         return (n.nodeValue && _HAN.test(n.nodeValue)) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
       },
     });
