@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
- * 将精选安全（SFW）姿势图、服装图与完整提示词目录同步至用户自己的 Cloudflare R2（suqing-assets），
- * 并幂等导入本地 SQLite 的 custom_pose_library 与 custom_outfit_presets 表。
+ * 将精选安全（SFW）姿势图、服装图、3D 素模表情参考图与完整提示词目录同步至用户自己的 Cloudflare R2（suqing-assets），
+ * 并幂等导入本地 SQLite 的 custom_pose_library、custom_outfit_presets 与 custom_expression_library 表。
  *
  * 用法：
- *   node scripts/sync_posewear_r2.mjs                       # 默认：全部 98 款安全单人姿势 + 60 款四季/礼服穿搭 + 全部提示词 JSON
+ *   node scripts/sync_posewear_r2.mjs                       # 默认：全部 98 款安全单人姿势 + 60 款四季/礼服穿搭 + 全部 95 款表情
+ *   node scripts/sync_posewear_r2.mjs --expressions-only    # 仅同步 PoseWear 95 款表情参考图与目录
  *   node scripts/sync_posewear_r2.mjs --costumes 120        # 同步 120 款穿搭实图（各季均衡采样）
  *   node scripts/sync_posewear_r2.mjs --costumes all        # 同步全部 1014 款安全穿搭实图（保持低并发 <=4）
  *   node scripts/sync_posewear_r2.mjs --skip-db             # 只传 R2，不写入本地 SQLite
@@ -13,7 +14,7 @@ import 'dotenv/config';
 import { createHash } from 'node:crypto';
 import { getDb } from '../src/db.mjs';
 import { r2PutObject, getR2Config, isR2Configured } from '../src/storage.mjs';
-import { SOLO_POSES, COUPLE_POSES, OUTFIT_PRESETS } from '../src/pose_outfit_library.mjs';
+import { SOLO_POSES, COUPLE_POSES, OUTFIT_PRESETS, sanitizeExpressionPrompt } from '../src/pose_outfit_library.mjs';
 
 const PUBLISHED_SITE = 'https://posewear.pages.dev/';
 const SAFE_POSE_LINES = new Set(['全身·标准', '上半身']);
@@ -21,14 +22,28 @@ const SAFE_COSTUME_CATS = ['春季', '夏季', '秋季', '冬季', '派对礼服
 const CONCURRENCY = 4; // 遵守原作者低并发要求
 
 function parseArgs(argv) {
-  const opts = { poses: 'all', costumes: 60, skipDb: false };
+  const opts = { poses: 'all', costumes: '60', expressions: 'all', skipDb: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--skip-db') opts.skipDb = true;
-    else if (a === '--poses' && argv[i + 1]) opts.poses = argv[++i];
-    else if (a === '--costumes' && argv[i + 1]) opts.costumes = argv[++i];
+    else if (a === '--expressions-only') {
+      opts.poses = '0';
+      opts.costumes = '0';
+      opts.expressions = 'all';
+    } else if (a === '--poses' && argv[i + 1] !== undefined) opts.poses = argv[++i];
+    else if (a === '--costumes' && argv[i + 1] !== undefined) opts.costumes = argv[++i];
+    else if (a === '--expressions' && argv[i + 1] !== undefined) opts.expressions = argv[++i];
   }
   return opts;
+}
+
+function selectByLimit(items, limitSpec, fallbackCount = 98) {
+  const spec = String(limitSpec ?? 'all').trim().toLowerCase();
+  if (spec === '0' || spec === 'none' || spec === 'false') return [];
+  if (spec === 'all') return items;
+  const n = Number(spec);
+  if (Number.isFinite(n) && n > 0) return items.slice(0, Math.floor(n));
+  return items.slice(0, fallbackCount);
 }
 
 async function fetchText(url) {
@@ -90,7 +105,8 @@ async function loadPosewearCatalogs() {
 
   const poses = await readJson('poses');
   const costumes = await readJson('costumes');
-  return { site, assetHost, poses, costumes };
+  const expressions = await readJson('expressions');
+  return { site, assetHost, poses, costumes, expressions };
 }
 
 function guessSlotFromCostume(item) {
@@ -121,8 +137,11 @@ function guessSwatchFromCostume(item) {
 }
 
 function sampleBalanced(items, limit) {
-  if (limit === 'all') return items;
-  const maxN = Math.max(1, Number(limit) || 60);
+  const spec = String(limit ?? 'all').trim().toLowerCase();
+  if (spec === '0' || spec === 'none' || spec === 'false') return [];
+  if (spec === 'all') return items;
+  const parsed = Number(limit);
+  const maxN = Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 60;
   if (items.length <= maxN) return items;
   const groups = new Map();
   for (const it of items) {
@@ -184,115 +203,176 @@ async function main() {
 
   // 2. 拉取 posewear 公开目录并严格过滤仅保留 SFW 日常健康内容
   console.log('📥 正在读取 posewear 公开目录元数据…');
-  const { site, assetHost, poses, costumes } = await loadPosewearCatalogs();
+  const { site, assetHost, poses, costumes, expressions } = await loadPosewearCatalogs();
   const sfwPosesAll = poses.filter(p => !p.a && !p.n && !p.nsfw && SAFE_POSE_LINES.has(p.line));
   const sfwCostumesAll = costumes.filter(c => !c.a && !c.n && !c.nsfw && SAFE_COSTUME_CATS.includes(c.cat));
+  const sfwExpressionsAll = expressions.filter(e => !e.a && !e.n && !e.nsfw);
 
-  const posesToSync = opts.poses === 'all' ? sfwPosesAll : sfwPosesAll.slice(0, Number(opts.poses) || 98);
+  const posesToSync = selectByLimit(sfwPosesAll, opts.poses, 98);
   const costumesToSync = sampleBalanced(sfwCostumesAll, opts.costumes);
-  console.log(`📊 筛选后安全素材：单人姿势 ${posesToSync.length}/${sfwPosesAll.length} 款，四季/礼服穿搭 ${costumesToSync.length}/${sfwCostumesAll.length} 款`);
+  const exprSpec = String(opts.expressions ?? 'all').trim().toLowerCase();
+  const expressionsToSync = exprSpec === 'all'
+    ? sfwExpressionsAll
+    : sampleBalanced(sfwExpressionsAll, opts.expressions);
+  console.log(`📊 筛选后安全素材：单人姿势 ${posesToSync.length}/${sfwPosesAll.length} 款，四季/礼服穿搭 ${costumesToSync.length}/${sfwCostumesAll.length} 款，3D 表情 ${expressionsToSync.length}/${sfwExpressionsAll.length} 款`);
 
   // 3. 同步姿势参考图到 R2
   let poseOk = 0;
   let poseFail = 0;
-  const poseRecords = await runPool(posesToSync, CONCURRENCY, async (p, i) => {
-    const front = (p.angles || []).find(a => a.zh === '正面') || (p.angles || [])[0];
-    if (!front) return null;
-    const srcUrl = front.i ? new URL(front.i, site).href : new URL(front.t, assetHost).href;
-    const key = `presets/posewear/poses/${p.id}.webp`;
-    try {
-      const buf = await fetchBuffer(srcUrl);
-      const uploaded = await r2PutObject(key, buf, 'image/webp', r2Cfg);
-      poseOk++;
-      if (poseOk % 20 === 0 || i === posesToSync.length - 1) {
-        process.stdout.write(`\r  姿势图上传进度: ${poseOk}/${posesToSync.length} (失败 ${poseFail})`);
-      }
-      const isUpper = p.line === '上半身';
-      return {
-        id: `pw_pose_${p.id}`,
-        kind: 'solo',
-        label: String(p.zh || p.id).slice(0, 20),
-        tag: String(p.cat || '标准姿势').slice(0, 14),
-        framingLabel: isUpper ? '上半身' : '全身标准',
-        descZh: `${p.line} · ${p.cat}：${p.zh}`,
-        shotMode: isUpper ? 'CLOSE_SELFIE' : 'FULL_BODY_MIRROR',
-        posePrompt: `${p.lineEn || 'full body, solo'}, ${p.en || ''}, ${front.en || 'front view'}`.replace(/,\s*,/g, ',').trim(),
-        expressionPrompt: '',
-        imageRef: uploaded.storageRef,
-        publicUrl: uploaded.publicUrl,
-      };
-    } catch {
-      poseFail++;
-      return null;
-    }
-  });
-  console.log(`\n✓ 姿势参考图同步完成: 成功 ${poseOk}，失败 ${poseFail}`);
+  const poseRecords = posesToSync.length
+    ? await runPool(posesToSync, CONCURRENCY, async (p, i) => {
+        const front = (p.angles || []).find(a => a.zh === '正面') || (p.angles || [])[0];
+        if (!front) return null;
+        const srcUrl = front.i ? new URL(front.i, site).href : new URL(front.t, assetHost).href;
+        const key = `presets/posewear/poses/${p.id}.webp`;
+        try {
+          const buf = await fetchBuffer(srcUrl);
+          const uploaded = await r2PutObject(key, buf, 'image/webp', r2Cfg);
+          poseOk++;
+          if (poseOk % 20 === 0 || i === posesToSync.length - 1) {
+            process.stdout.write(`\r  姿势图上传进度: ${poseOk}/${posesToSync.length} (失败 ${poseFail})`);
+          }
+          const isUpper = p.line === '上半身';
+          return {
+            id: `pw_pose_${p.id}`,
+            kind: 'solo',
+            label: String(p.zh || p.id).slice(0, 20),
+            tag: String(p.cat || '标准姿势').slice(0, 14),
+            framingLabel: isUpper ? '上半身' : '全身标准',
+            descZh: `${p.line} · ${p.cat}：${p.zh}`,
+            shotMode: isUpper ? 'CLOSE_SELFIE' : 'FULL_BODY_MIRROR',
+            posePrompt: `${p.lineEn || 'full body, solo'}, ${p.en || ''}, ${front.en || 'front view'}`.replace(/,\s*,/g, ',').trim(),
+            expressionPrompt: '',
+            imageRef: uploaded.storageRef,
+            publicUrl: uploaded.publicUrl,
+          };
+        } catch {
+          poseFail++;
+          return null;
+        }
+      })
+    : [];
+  if (posesToSync.length) console.log(`\n✓ 姿势参考图同步完成: 成功 ${poseOk}，失败 ${poseFail}`);
 
   // 4. 同步精选四季/礼服穿搭实图到 R2
   let cosOk = 0;
   let cosFail = 0;
-  const costumeRecords = await runPool(costumesToSync, CONCURRENCY, async (c, i) => {
-    const srcUrl = c.m ? new URL(c.m, site).href : new URL(c.t, assetHost).href;
-    const key = `presets/posewear/costumes/${c.id}.webp`;
-    try {
-      const buf = await fetchBuffer(srcUrl);
-      const uploaded = await r2PutObject(key, buf, 'image/webp', r2Cfg);
-      cosOk++;
-      if (cosOk % 20 === 0 || i === costumesToSync.length - 1) {
-        process.stdout.write(`\r  服装图上传进度: ${cosOk}/${costumesToSync.length} (失败 ${cosFail})`);
-      }
-      const { slot, category } = guessSlotFromCostume(c);
-      return {
-        id: `pw_cos_${c.id}`,
-        slot,
-        category,
-        name: String(c.ti || c.id).slice(0, 44),
-        color: String(c.cat || ''),
-        material: '',
-        styleTags: [c.cat, category].filter(Boolean),
-        descZh: String(c.zh || c.ti || '').slice(0, 110),
-        visualPrompt: String(c.en || c.kw || c.ti || 'casual fashion outfit').slice(0, 380),
-        swatch: guessSwatchFromCostume(c),
-        imageRef: uploaded.storageRef,
-        publicUrl: uploaded.publicUrl,
-        extractedMode: 'raw',
-      };
-    } catch {
-      cosFail++;
-      return null;
-    }
-  });
-  console.log(`\n✓ 服装参考图同步完成: 成功 ${cosOk}，失败 ${cosFail}`);
+  const costumeRecords = costumesToSync.length
+    ? await runPool(costumesToSync, CONCURRENCY, async (c, i) => {
+        const srcUrl = c.m ? new URL(c.m, site).href : new URL(c.t, assetHost).href;
+        const key = `presets/posewear/costumes/${c.id}.webp`;
+        try {
+          const buf = await fetchBuffer(srcUrl);
+          const uploaded = await r2PutObject(key, buf, 'image/webp', r2Cfg);
+          cosOk++;
+          if (cosOk % 20 === 0 || i === costumesToSync.length - 1) {
+            process.stdout.write(`\r  服装图上传进度: ${cosOk}/${costumesToSync.length} (失败 ${cosFail})`);
+          }
+          const { slot, category } = guessSlotFromCostume(c);
+          return {
+            id: `pw_cos_${c.id}`,
+            slot,
+            category,
+            name: String(c.ti || c.id).slice(0, 44),
+            color: String(c.cat || ''),
+            material: '',
+            styleTags: [c.cat, category].filter(Boolean),
+            descZh: String(c.zh || c.ti || '').slice(0, 110),
+            visualPrompt: String(c.en || c.kw || c.ti || 'casual fashion outfit').slice(0, 380),
+            swatch: guessSwatchFromCostume(c),
+            imageRef: uploaded.storageRef,
+            publicUrl: uploaded.publicUrl,
+            extractedMode: 'raw',
+          };
+        } catch {
+          cosFail++;
+          return null;
+        }
+      })
+    : [];
+  if (costumesToSync.length) console.log(`\n✓ 服装参考图同步完成: 成功 ${cosOk}，失败 ${cosFail}`);
+
+  // 4.5 同步 PoseWear 3D 素模表情参考图到 R2
+  let exprOk = 0;
+  let exprFail = 0;
+  const expressionRecords = expressionsToSync.length
+    ? await runPool(expressionsToSync, CONCURRENCY, async (e, i) => {
+        const front = (e.angles || []).find(a => a.zh === '正面') || (e.angles || [])[0];
+        if (!front) return null;
+        const srcUrl = front.i ? new URL(front.i, site).href : new URL(front.t, assetHost).href;
+        const key = `presets/posewear/expressions/${e.id}.webp`;
+        try {
+          const buf = await fetchBuffer(srcUrl);
+          const uploaded = await r2PutObject(key, buf, 'image/webp', r2Cfg);
+          exprOk++;
+          if (exprOk % 20 === 0 || i === expressionsToSync.length - 1) {
+            process.stdout.write(`\r  表情图上传进度: ${exprOk}/${expressionsToSync.length} (失败 ${exprFail})`);
+          }
+          const rawEn = String(e.en || e.ti || 'natural expressive face').trim();
+          const cleanedEn = sanitizeExpressionPrompt(rawEn) || rawEn;
+          return {
+            id: `pw_expr_${e.id}`,
+            emotion: String(e.emo || e.cat || '开心').slice(0, 16),
+            emotionEn: String(e.emoEn || '').slice(0, 24),
+            intensity: String(e.int || '').slice(0, 16),
+            intensityEn: String(e.intEn || '').slice(0, 24),
+            label: String(e.ti || e.id).slice(0, 24),
+            descZh: String(e.zh || e.ti || '').slice(0, 140),
+            expressionPrompt: cleanedEn.slice(0, 320),
+            imageRef: uploaded.storageRef,
+            publicUrl: uploaded.publicUrl,
+            blendshapeCode: String(e.code || '').slice(0, 240),
+          };
+        } catch {
+          exprFail++;
+          return null;
+        }
+      })
+    : [];
+  if (expressionsToSync.length) console.log(`\n✓ 3D 表情参考图同步完成: 成功 ${exprOk}，失败 ${exprFail}`);
 
   const validPoses = poseRecords.filter(Boolean);
   const validCostumes = costumeRecords.filter(Boolean);
+  const validExpressions = expressionRecords.filter(Boolean);
 
-  // 5. 将完整的 SFW 提示词目录 JSON（含全部 98 姿势 + 全部 1014 款安全穿搭提示词）上传 R2
-  await r2PutObject(
-    'catalog/posewear_poses.json',
-    Buffer.from(JSON.stringify({ updated_at: new Date().toISOString(), count: validPoses.length, items: validPoses }, null, 2), 'utf8'),
-    'application/json; charset=utf-8',
-    r2Cfg,
-  );
-  await r2PutObject(
-    'catalog/posewear_costumes.json',
-    Buffer.from(JSON.stringify({ updated_at: new Date().toISOString(), count: validCostumes.length, items: validCostumes }, null, 2), 'utf8'),
-    'application/json; charset=utf-8',
-    r2Cfg,
-  );
-  await r2PutObject(
-    'catalog/posewear_costumes_all_prompts.json',
-    Buffer.from(JSON.stringify({
-      updated_at: new Date().toISOString(),
-      count: sfwCostumesAll.length,
-      items: sfwCostumesAll.map(c => ({ id: c.id, cat: c.cat, title: c.ti, zh: c.zh, en: c.en, kw: c.kw })),
-    }, null, 2), 'utf8'),
-    'application/json; charset=utf-8',
-    r2Cfg,
-  );
-  console.log('✓ 已上传完整提示词目录 JSON 至 R2: catalog/posewear_{poses,costumes,costumes_all_prompts}.json');
+  // 5. 将完整的 SFW 提示词目录 JSON 上传 R2
+  if (validPoses.length) {
+    await r2PutObject(
+      'catalog/posewear_poses.json',
+      Buffer.from(JSON.stringify({ updated_at: new Date().toISOString(), count: validPoses.length, items: validPoses }, null, 2), 'utf8'),
+      'application/json; charset=utf-8',
+      r2Cfg,
+    );
+  }
+  if (validCostumes.length) {
+    await r2PutObject(
+      'catalog/posewear_costumes.json',
+      Buffer.from(JSON.stringify({ updated_at: new Date().toISOString(), count: validCostumes.length, items: validCostumes }, null, 2), 'utf8'),
+      'application/json; charset=utf-8',
+      r2Cfg,
+    );
+    await r2PutObject(
+      'catalog/posewear_costumes_all_prompts.json',
+      Buffer.from(JSON.stringify({
+        updated_at: new Date().toISOString(),
+        count: sfwCostumesAll.length,
+        items: sfwCostumesAll.map(c => ({ id: c.id, cat: c.cat, title: c.ti, zh: c.zh, en: c.en, kw: c.kw })),
+      }, null, 2), 'utf8'),
+      'application/json; charset=utf-8',
+      r2Cfg,
+    );
+  }
+  if (validExpressions.length) {
+    await r2PutObject(
+      'catalog/posewear_expressions.json',
+      Buffer.from(JSON.stringify({ updated_at: new Date().toISOString(), count: validExpressions.length, items: validExpressions }, null, 2), 'utf8'),
+      'application/json; charset=utf-8',
+      r2Cfg,
+    );
+  }
+  console.log('✓ 已更新 R2 提示词目录 JSON');
 
-  // 6. 幂等写入本地 SQLite（让 Dashboard 展示柜 & 姿势库立即可见所有实图！）
+  // 6. 幂等写入本地 SQLite（让 Dashboard 展示柜 & 姿势库 & 表情库立即可见所有实图！）
   if (!opts.skipDb) {
     const db = getDb();
     const upsertPose = db.prepare(`
@@ -327,6 +407,22 @@ async function main() {
         public_url = excluded.public_url,
         extracted_mode = excluded.extracted_mode
     `);
+    const upsertExpression = db.prepare(`
+      INSERT INTO custom_expression_library
+        (id, emotion, emotion_en, intensity, intensity_en, label, desc_zh, expression_prompt, image_ref, public_url, blendshape_code)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        emotion = excluded.emotion,
+        emotion_en = excluded.emotion_en,
+        intensity = excluded.intensity,
+        intensity_en = excluded.intensity_en,
+        label = excluded.label,
+        desc_zh = excluded.desc_zh,
+        expression_prompt = excluded.expression_prompt,
+        image_ref = excluded.image_ref,
+        public_url = excluded.public_url,
+        blendshape_code = excluded.blendshape_code
+    `);
 
     db.transaction(() => {
       for (const p of validPoses) {
@@ -335,14 +431,19 @@ async function main() {
       for (const c of validCostumes) {
         upsertCostume.run(c.id, c.slot, c.category, c.name, c.color, c.material, JSON.stringify(c.styleTags), c.descZh, c.visualPrompt, c.swatch, c.imageRef, c.publicUrl, c.extractedMode);
       }
+      for (const e of validExpressions) {
+        upsertExpression.run(e.id, e.emotion, e.emotionEn, e.intensity, e.intensityEn, e.label, e.descZh, e.expressionPrompt, e.imageRef, e.publicUrl, e.blendshapeCode);
+      }
     })();
-    console.log(`✓ 已幂等导入本地 SQLite：${validPoses.length} 款实图姿势 + ${validCostumes.length} 款实图穿搭`);
+    console.log(`✓ 已幂等导入本地 SQLite：${validPoses.length} 款实图姿势 + ${validCostumes.length} 款实图穿搭 + ${validExpressions.length} 款 3D 表情`);
   }
 
   console.log('🎉 全部同步完成！示例 CDN 链接：');
   if (validPoses[0]?.publicUrl) console.log('  姿势示例:', validPoses[0].publicUrl);
   if (validCostumes[0]?.publicUrl) console.log('  服装示例:', validCostumes[0].publicUrl);
-  if (r2Cfg.publicUrl) console.log('  提示词总表:', `${r2Cfg.publicUrl}/catalog/posewear_costumes_all_prompts.json`);
+  if (validExpressions[0]?.publicUrl) console.log('  表情示例:', validExpressions[0].publicUrl);
+  if (r2Cfg.publicUrl && validExpressions.length) console.log('  表情目录:', `${r2Cfg.publicUrl}/catalog/posewear_expressions.json`);
+  if (r2Cfg.publicUrl && validCostumes.length) console.log('  提示词总表:', `${r2Cfg.publicUrl}/catalog/posewear_costumes_all_prompts.json`);
 }
 
 main().catch(err => {

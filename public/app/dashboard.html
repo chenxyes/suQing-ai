@@ -754,6 +754,22 @@
                     <div id="wardrobe-pose-bar" class="pose-pill-bar" role="radiogroup" aria-label="试穿姿势选择"></div>
                   </div>
 
+                  <!-- 试穿表情选择器（PoseWear 95 款 3D 素模表情 + 自定义上传表情图） -->
+                  <div id="wardrobe-expr-wrap" class="pose-strip mb-2.5">
+                    <div class="pose-strip-head">
+                      <div class="flex items-center gap-2 min-w-0 flex-wrap">
+                        <span class="text-[11px] font-bold text-ink">😊 试穿表情库</span>
+                        <span id="wardrobe-expr-hint" class="text-[10.5px] text-mute">当前：随机自然（按心情自动匹配 PoseWear 表情）</span>
+                      </div>
+                      <label class="pose-upload-btn" title="上传自己收藏的表情参考图，生图时按该图五官神态生成">
+                        ＋ 上传表情图
+                        <input id="input-upload-expression" type="file" accept="image/*" class="sr-only" />
+                      </label>
+                    </div>
+                    <div id="wardrobe-expr-cats" class="preset-filter-bar mb-1.5" role="tablist" aria-label="表情情绪分类"></div>
+                    <div id="wardrobe-expr-bar" class="pose-pill-bar" role="radiogroup" aria-label="试穿表情选择"></div>
+                  </div>
+
                   <!-- 分层展示架筛选条 -->
                   <div id="wardrobe-shelf-bar" class="wardrobe-shelf-bar" role="tablist" aria-label="衣橱分类展架"></div>
 

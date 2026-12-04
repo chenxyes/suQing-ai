@@ -29,6 +29,13 @@ import {
   ensureVisualIdentity,
   saveGeneratedPhoto,
 } from './visual_identity.mjs';
+import {
+  getMaxImageRefs,
+  getExpressionById,
+  pickExpressionForMood,
+  sanitizeExpressionPrompt,
+} from './pose_outfit_library.mjs';
+import { readAssetBuffer } from './storage.mjs';
 
 const PHOTO_DIR = path.resolve(process.cwd(), 'public/avatars/scenes');
 const FALLBACK_PHOTO_DIR = path.resolve(
@@ -360,20 +367,24 @@ function buildScenePrompt({ activity, timeSlot, mood }) {
 // **之后**（sanitizePhotoPrompt 的 900 字截断会吃掉尾部，不能拼在它之前）。
 export const ANTI_COLLAGE_PROMPT = 'STRICTLY a single photo in one single frame — NOT a collage, no photo grid, no side-by-side panels, no photo strip, no multi-panel layout, no repeated copies of the same person';
 
-export function buildFinalImagePrompt({ identityPrompt, scenePrompt, providerCapabilities, referenceImagePath, shotMode = '', wardrobeBindings = [] }) {
+export function buildFinalImagePrompt({ identityPrompt, scenePrompt, providerCapabilities, referenceImagePath, shotMode = '', wardrobeBindings = [], expressionBinding = null }) {
   // v1.19.2: SCENERY/ACTIVITY-POV 无人脸 —— 不写人物 identity，也不写"keep the same face"
   // 的 referenceNote（否则 i2i 会硬把脸塞进无脸的桌面/风景 POV，如电脑前的工作 POV 变成人脸 candid）。
   // v1.22.x（接线第六案）：无脸判定走**权威 shotMode**（有就信它），shotMode 缺失才退回文本嗅探。
   const sceneryShot = isNoFaceShot({ shotMode, scenePrompt });
   const hasWardrobeRefs = !sceneryShot && Array.isArray(wardrobeBindings) && wardrobeBindings.length > 0;
+  const hasExprRef = !sceneryShot && Boolean(expressionBinding?.imageIndex);
   const wardrobeBindingText = hasWardrobeRefs
     ? `GARMENT REFERENCES: ${wardrobeBindings.map(b => `Image ${b.imageIndex} = "${b.desc || 'exact garment'}" (transfer ONLY this exact garment onto the woman from Image 1; ignore any background or mannequin)`).join('; ')}`
+    : '';
+  const exprBindingText = hasExprRef
+    ? `EXPRESSION REF ONLY (Image ${expressionBinding.imageIndex}): mirror ONLY mouth/eye/brow muscle expression (${expressionBinding.prompt || 'matching facial expression'}) onto Image 1's face without copying 3D clay style, and do NOT freeze Image 1's neutral stare`
     : '';
   const referenceNote = sceneryShot
     ? 'first-person POV photo of the scene/objects in front of her — do NOT show her face, do NOT make it a selfie; the objects/scenery fill the frame, at most one hand or sleeve at the edge'
     : (referenceImagePath && providerCapabilities?.referenceImage
-      ? (hasWardrobeRefs
-        ? `use Image 1 for FACE IDENTITY AND HAIRSTYLE (strictly preserve her exact face shape, eyes, nose, lips, bangs, hairstyle, hair color and natural bare-faced complexion matching Image 1; ignore multi-view sheet layout if present); ${wardrobeBindingText}; ignore Image 1 background/pose and build scene, lighting, time of day and pose from text while wearing the bound garment reference image(s). Frame as a close waist-up phone shot unless text says scenery/POV`
+      ? (hasWardrobeRefs || hasExprRef
+        ? `use Image 1 for FACE IDENTITY AND HAIRSTYLE (strictly preserve her exact face shape, eyes, nose, lips, bangs, hairstyle, hair color and natural bare-faced complexion matching Image 1; ignore multi-view sheet layout if present); ${[wardrobeBindingText, exprBindingText].filter(Boolean).join('; ')}; ignore Image 1 background/pose and build scene, lighting, time of day and pose from text${hasWardrobeRefs ? ' while wearing the bound garment reference image(s)' : ''}. Frame as a close waist-up phone shot unless text says scenery/POV`
         : 'use the provided reference image (Image 1) for FACE IDENTITY AND HAIRSTYLE (strictly preserve her exact face shape, eyes, nose, lips, bangs, hairstyle, hair color and natural bare-faced complexion matching Image 1; if Image 1 is a multi-view character sheet, ignore the sheet layout and text labels); completely IGNORE and REPLACE the reference image background, location, lighting, time of day and body pose — build the entire scene, background, lighting, time of day and outfit strictly from this text prompt. The photo time of day and setting MUST match the text (e.g. if the text says night, it must look like night), never the reference. Frame as a close waist-up phone shot unless the text says it is a scenery/POV shot')
       : (hasWardrobeRefs
         ? `keep the same adult person identity using the stable description; ${wardrobeBindingText}`
@@ -426,6 +437,7 @@ export async function sendCompanionPhoto({
   shotMode = '',            // 落库/digest 比例分布用
   category = '',            // v1.21.6 PR-A: proactive 加权采样命中的品类 id（user 索图为空），落库观察配比
   extraReferenceImagePaths = [], // 数字衣橱试穿：附带商品原图等额外参考图
+  expressionId = null,           // PoseWear 3D 素模表情参考 ID（可选，默认在有脸机位按当前心情抽选）
   preGeneratedImagePath = null,  // 已由衣橱/约会高保真多图引擎生成好的本地图片路径（直接转码发微信）
 } = {}) {
   aspect = normalizeAspect(aspect);
@@ -474,18 +486,19 @@ export async function sendCompanionPhoto({
   try {
     let rawScene = imagePrompt || buildScenePrompt({ activity: finalActivity, timeSlot: derived.timeSlot, mood: derived.mood });
     const autoWardrobeEntries = [];
+    const maxRefs = getMaxImageRefs();
     // 日常自拍/主动发图（有脸机位且未手动传额外参考图）自动联动数字衣橱今日在穿单品，保证脸+穿搭双一致
     const noFacePreview = isNoFaceShot({ shotMode, scenePrompt: rawScene });
     if (!noFacePreview && (!Array.isArray(extraReferenceImagePaths) || !extraReferenceImagePaths.length)) {
       try {
-        const wearing = listWardrobeItems(companion.id, { status: 'wearing', limit: 3 }) || [];
+        const wearing = listWardrobeItems(companion.id, { status: 'wearing', limit: 6 }) || [];
         if (wearing.length) {
           const outfitDesc = wearing.map(it => it.visual_prompt || `${it.color || ''} ${it.name}`.trim()).filter(Boolean).join(', ');
           if (outfitDesc && !rawScene.toLowerCase().includes(outfitDesc.slice(0, 24).toLowerCase())) {
             rawScene = `${rawScene}, wearing her current outfit: ${outfitDesc}`;
           }
           for (const it of wearing) {
-            if (it.source_image_path && existsSync(it.source_image_path) && autoWardrobeEntries.length < 2) {
+            if (it.source_image_path && existsSync(it.source_image_path) && autoWardrobeEntries.length < Math.max(1, maxRefs - 2)) {
               autoWardrobeEntries.push({
                 path: it.source_image_path,
                 desc: String(it.visual_prompt || `${it.color || ''} ${it.name || ''}`.trim() || 'worn garment').trim(),
@@ -522,12 +535,30 @@ export async function sendCompanionPhoto({
         log('warn', `[Photo] 读取人物参考图失败 companion=${companion.id}: ${e.message}`);
       }
     }
+
+    let chosenExpression = null;
+    let exprAsset = null;
+    if (faceRefLoaded && isCustomProvider && !isNoFaceShot({ shotMode, scenePrompt })) {
+      try {
+        chosenExpression = expressionId
+          ? getExpressionById(expressionId)
+          : pickExpressionForMood(companion?.current_mood, companion?.id || 'anon');
+        if (chosenExpression?.imageRef) {
+          exprAsset = await readAssetBuffer(chosenExpression.imageRef);
+        }
+      } catch (e) {
+        log('warn', `[Photo] 读取表情参考图失败 companion=${companion.id}: ${e.message}`);
+      }
+    }
+
+    const reservedForExpr = exprAsset?.buffer?.length ? 1 : 0;
+    const maxWardrobeRefs = Math.max(0, maxRefs - referenceImages.length - reservedForExpr);
     const mergedExtraEntries = (Array.isArray(extraReferenceImagePaths) && extraReferenceImagePaths.length)
       ? extraReferenceImagePaths.map(p => ({ path: p, desc: 'exact worn garment' }))
       : autoWardrobeEntries;
     const wardrobeBindings = [];
-    if (mergedExtraEntries.length && (visual?.capabilities?.referenceImage || isCustomProvider)) {
-      for (const entry of mergedExtraEntries.slice(0, 3)) {
+    if (mergedExtraEntries.length && (visual?.capabilities?.referenceImage || isCustomProvider) && maxWardrobeRefs > 0) {
+      for (const entry of mergedExtraEntries.slice(0, maxWardrobeRefs)) {
         if (!entry?.path || !existsSync(entry.path)) continue;
         try {
           const extraBuf = await readFile(entry.path);
@@ -541,6 +572,15 @@ export async function sendCompanionPhoto({
       }
     }
 
+    let expressionBinding = null;
+    if (exprAsset?.buffer?.length && referenceImages.length < maxRefs) {
+      referenceImages.push(`data:${exprAsset.contentType || 'image/webp'};base64,${exprAsset.buffer.toString('base64')}`);
+      expressionBinding = {
+        imageIndex: referenceImages.length,
+        prompt: sanitizeExpressionPrompt(chosenExpression?.expressionPrompt || ''),
+      };
+    }
+
     const finalPrompt = buildFinalImagePrompt({
       identityPrompt,
       scenePrompt,
@@ -548,6 +588,7 @@ export async function sendCompanionPhoto({
       referenceImagePath: faceRefLoaded ? visual?.referenceImagePath : null,
       shotMode,   // 接线第六案：把权威机位喂进出图边界，无脸判定不再靠文本嗅探
       wardrobeBindings,
+      expressionBinding,
     });
     if (!finalPrompt) {
       return { ok: false, code: 'invalid_prompt', error: '照片 prompt 不合规', caption: finalCaption, activity: finalActivity };

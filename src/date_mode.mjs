@@ -39,7 +39,15 @@ import { generateImage } from './ai.mjs';
 import { ensureVisualIdentity, buildIdentityPrompt } from './visual_identity.mjs';
 import { ANTI_COLLAGE_PROMPT } from './photo_sender.mjs';
 import { resolveWardrobeImagePath } from './wardrobe.mjs';
-import { getPoseById, isGenericPoseExpression, pickNonRepeatingExpression } from './pose_outfit_library.mjs';
+import {
+  getPoseById,
+  isGenericPoseExpression,
+  pickNonRepeatingExpression,
+  getMaxImageRefs,
+  getExpressionById,
+  pickExpressionForMood,
+  sanitizeExpressionPrompt,
+} from './pose_outfit_library.mjs';
 import { readAssetBuffer, mirrorBufferToR2Quietly, deleteAsset } from './storage.mjs';
 import { log } from './logger.mjs';
 
@@ -600,7 +608,11 @@ export function buildDatePhotoPrompt({
   hasUserRef = false,
   sceneRefIndex = null,
   outfitRefIndex = null,
+  outfitBindings = [],
   poseRefIndex = null,
+  expressionId = null,
+  expressionRefIndex = null,
+  chosenExpression = null,
   fallbackCharPrompt = '',
   outfitPrompt = '',
   presetScenePrompt = '',
@@ -609,9 +621,12 @@ export function buildDatePhotoPrompt({
   companionId = null,
 } = {}) {
   const chosenPose = poseId ? getPoseById(poseId) : null;
-  const expressionCue = !isGenericPoseExpression(chosenPose?.expressionPrompt)
-    ? chosenPose.expressionPrompt
-    : pickNonRepeatingExpression(DATE_EXPRESSION_POOL, companionId ? `date:${companionId}` : 'date:anon');
+  const resolvedExpr = chosenExpression || (expressionId ? getExpressionById(expressionId) : null);
+  const expressionCue = resolvedExpr?.expressionPrompt
+    ? (sanitizeExpressionPrompt(resolvedExpr.expressionPrompt) || pickNonRepeatingExpression(DATE_EXPRESSION_POOL, companionId ? `date:${companionId}` : 'date:anon'))
+    : (!isGenericPoseExpression(chosenPose?.expressionPrompt)
+      ? chosenPose.expressionPrompt
+      : pickNonRepeatingExpression(DATE_EXPRESSION_POOL, companionId ? `date:${companionId}` : 'date:anon'));
   const parts = [];
   if (hasCompanionRef) {
     parts.push(
@@ -621,9 +636,15 @@ export function buildDatePhotoPrompt({
     parts.push(`SUBJECT: ${fallbackCharPrompt}.`);
   }
 
-  parts.push(
-    `FACIAL EXPRESSION (MUST DIFFER FROM IMAGE 1's NEUTRAL FACE): ${expressionCue}; clean natural everyday complexion matching Image 1 real skin tone.`,
-  );
+  if (expressionRefIndex) {
+    parts.push(
+      `FACIAL EXPRESSION REFERENCE ONLY (Image ${expressionRefIndex}, MUST DIFFER FROM IMAGE 1's NEUTRAL FACE): Replicate ONLY the exact facial muscle movement, mouth shape, eye expression, eyebrow angle, and emotion from the 3D clay head in Image ${expressionRefIndex} (${expressionCue}). STRICTLY IGNORE Image ${expressionRefIndex}'s 3D clay/mannequin material, bald head, lighting, and mannequin geometry — apply this expression naturally onto the woman from Image 1; clean natural everyday complexion matching Image 1 real skin tone.`,
+    );
+  } else {
+    parts.push(
+      `FACIAL EXPRESSION (MUST DIFFER FROM IMAGE 1's NEUTRAL FACE): ${expressionCue}; clean natural everyday complexion matching Image 1 real skin tone.`,
+    );
+  }
 
   if (poseRefIndex) {
     parts.push(
@@ -653,7 +674,12 @@ export function buildDatePhotoPrompt({
     );
   }
 
-  if (outfitRefIndex) {
+  if (Array.isArray(outfitBindings) && outfitBindings.length > 0) {
+    const lines = outfitBindings.map(b =>
+      `- Image ${b.imageIndex} = ${b.desc || 'exact worn garment'}: dress the woman from Image 1 in this exact garment (ignore any model or background in Image ${b.imageIndex}).`,
+    );
+    parts.push(`OUTFIT BINDINGS:\n${lines.join('\n')}${outfitPrompt ? `\nOverall outfit summary: ${outfitPrompt}.` : ''}`);
+  } else if (outfitRefIndex) {
     parts.push(
       `OUTFIT BINDING: Image ${outfitRefIndex} is the exact garment/outfit the woman from Image 1 is wearing today${outfitPrompt ? ` (${outfitPrompt})` : ''}. Dress her in the exact outfit from Image ${outfitRefIndex} (ignore any model or background in Image ${outfitRefIndex}).`,
     );
@@ -682,6 +708,8 @@ export async function generateDatePhoto(companion, session = null, {
   includeUser = true,
   userText = '',
   poseId = null,
+  expressionId = null,
+  autoExpression = true,
 } = {}, deps = {}) {
   if (!companion?.id) return { ok: false, error: 'companion_missing' };
 
@@ -731,44 +759,73 @@ export async function generateDatePhoto(companion, session = null, {
     sceneRefIndex = refDataUrls.length;
   }
 
-  // 读取当前穿搭描述与参考图（若总参考图 < 4 张，同步把她今天穿的主打衣橱单品原图带进去！）
+  // 读取当前穿搭描述与参考图（总参考图上限由 IMAGE_MAX_REFS 控制，默认 8 张：人物 + 同框 + 场景 + 多件穿搭 + 姿势 + 表情）
+  const maxRefs = getMaxImageRefs();
   let wearingItems = [];
   try {
-    wearingItems = listWardrobeItems(companion.id, { status: 'wearing', limit: 4 }) || [];
+    wearingItems = listWardrobeItems(companion.id, { status: 'wearing', limit: 6 }) || [];
   } catch { /* fail-open */ }
   const outfitPrompt = wearingItems.length
     ? wearingItems.map(it => it.visual_prompt || `${it.color} ${it.name}`).filter(Boolean).join(', ')
     : (session?.outfit_snapshot || []).map(it => it.visual_prompt || it.name).filter(Boolean).join(', ');
 
+  const chosenPose = poseId ? getPoseById(poseId) : null;
+  let poseAsset = null;
+  if (chosenPose?.imageRef) {
+    try {
+      poseAsset = await readAssetBuffer(chosenPose.imageRef);
+    } catch (e) {
+      log('warn', `[DateMode] read pose ref failed pose=${chosenPose.id}: ${e.message}`);
+    }
+  }
+
+  const chosenExpression = expressionId
+    ? getExpressionById(expressionId)
+    : (autoExpression && isGenericPoseExpression(chosenPose?.expressionPrompt)
+      ? pickExpressionForMood(companion?.current_mood, companion?.id || 'anon')
+      : null);
+  let exprAsset = null;
+  if (chosenExpression?.imageRef) {
+    try {
+      exprAsset = await readAssetBuffer(chosenExpression.imageRef);
+    } catch (e) {
+      log('warn', `[DateMode] read expression ref failed expr=${chosenExpression.id}: ${e.message}`);
+    }
+  }
+
+  const reservedTail = (poseAsset?.buffer?.length ? 1 : 0) + (exprAsset?.buffer?.length ? 1 : 0);
+  const outfitBindings = [];
   let outfitRefIndex = null;
-  if (refDataUrls.length < 4 && wearingItems.length) {
-    // 优先选带商品原图的 outerwear / top / bottom_or_dress
-    const sortedW = [...wearingItems].sort((a, b) => {
-      const rank = s => (s === 'outerwear' ? 0 : s === 'top' ? 1 : s === 'bottom_or_dress' ? 2 : 3);
-      return rank(a.slot) - rank(b.slot);
-    });
-    const itemRef = sortedW.map(it => resolveWardrobeImagePath(companion.id, it.source_image_path)).find(Boolean);
-    if (itemRef && fs.existsSync(itemRef)) {
-      try {
-        const buf = fs.readFileSync(itemRef);
-        refDataUrls.push(`data:${mimeFromFilePath(itemRef)};base64,${buf.toString('base64')}`);
-        outfitRefIndex = refDataUrls.length;
-      } catch { /* ignore */ }
+  if (refDataUrls.length + reservedTail < maxRefs && wearingItems.length) {
+    const rank = s => (s === 'outerwear' ? 0 : s === 'top' ? 1 : s === 'bottom_or_dress' ? 2 : s === 'shoes' ? 3 : 4);
+    const sortedW = [...wearingItems].sort((a, b) => rank(a.slot) - rank(b.slot));
+    for (const it of sortedW) {
+      if (refDataUrls.length >= maxRefs - reservedTail) break;
+      const itemRef = resolveWardrobeImagePath(companion.id, it.source_image_path);
+      if (itemRef && fs.existsSync(itemRef)) {
+        try {
+          const buf = fs.readFileSync(itemRef);
+          refDataUrls.push(`data:${mimeFromFilePath(itemRef)};base64,${buf.toString('base64')}`);
+          outfitBindings.push({
+            imageIndex: refDataUrls.length,
+            desc: String(it.visual_prompt || `${it.color || ''} ${it.name || ''}`.trim() || 'worn garment').trim(),
+          });
+          if (!outfitRefIndex) outfitRefIndex = refDataUrls.length;
+        } catch { /* ignore */ }
+      }
     }
   }
 
   let poseRefIndex = null;
-  const chosenPose = poseId ? getPoseById(poseId) : null;
-  if (chosenPose?.imageRef && refDataUrls.length < 4) {
-    try {
-      const poseAsset = await readAssetBuffer(chosenPose.imageRef);
-      if (poseAsset?.buffer?.length) {
-        refDataUrls.push(`data:${poseAsset.contentType || 'image/jpeg'};base64,${poseAsset.buffer.toString('base64')}`);
-        poseRefIndex = refDataUrls.length;
-      }
-    } catch (e) {
-      log('warn', `[DateMode] read pose ref failed pose=${chosenPose.id}: ${e.message}`);
-    }
+  if (poseAsset?.buffer?.length && refDataUrls.length < maxRefs) {
+    refDataUrls.push(`data:${poseAsset.contentType || 'image/jpeg'};base64,${poseAsset.buffer.toString('base64')}`);
+    poseRefIndex = refDataUrls.length;
+  }
+
+  let expressionRefIndex = null;
+  if (exprAsset?.buffer?.length && refDataUrls.length < maxRefs) {
+    refDataUrls.push(`data:${exprAsset.contentType || 'image/webp'};base64,${exprAsset.buffer.toString('base64')}`);
+    expressionRefIndex = refDataUrls.length;
   }
 
   const preset = DATE_PRESETS[session?.activity_type] || DATE_PRESETS.custom;
@@ -778,7 +835,11 @@ export async function generateDatePhoto(companion, session = null, {
     hasUserRef,
     sceneRefIndex,
     outfitRefIndex,
+    outfitBindings,
     poseRefIndex,
+    expressionId: chosenExpression?.id || expressionId || null,
+    expressionRefIndex,
+    chosenExpression,
     fallbackCharPrompt: hasCompanionRef ? '' : (buildIdentityPrompt(visual?.identity) || `a ${companion.age || 20}-year-old East Asian young woman`),
     outfitPrompt,
     presetScenePrompt: preset.scenePrompt,

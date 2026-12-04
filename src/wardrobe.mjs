@@ -27,7 +27,15 @@ import {
 import { recognizeImage, generateImage } from './ai.mjs';
 import { ensureVisualIdentity, buildIdentityPrompt } from './visual_identity.mjs';
 import { ANTI_COLLAGE_PROMPT } from './photo_sender.mjs';
-import { getPoseById, isGenericPoseExpression, pickNonRepeatingExpression } from './pose_outfit_library.mjs';
+import {
+  getPoseById,
+  isGenericPoseExpression,
+  pickNonRepeatingExpression,
+  getMaxImageRefs,
+  getExpressionById,
+  pickExpressionForMood,
+  sanitizeExpressionPrompt,
+} from './pose_outfit_library.mjs';
 import { readAssetBuffer, mirrorBufferToR2Quietly } from './storage.mjs';
 import { log } from './logger.mjs';
 
@@ -844,8 +852,12 @@ export function buildLayeredTryonPrompt({
   companion = {},
   poseId = null,
   poseRefIndex = null,
+  expressionId = null,
+  expressionRefIndex = null,
+  chosenExpression = null,
 } = {}) {
   const chosenPose = poseId ? getPoseById(poseId) : null;
+  const resolvedExpr = chosenExpression || (expressionId ? getExpressionById(expressionId) : null);
   const fallbackFrame = pickLayeredFraming(items);
   const fullBodyOotdFrame = 'Full-body head-to-toe vertical mirror selfie or candid standing OOTD shot in a cozy sunlit room, showing her ENTIRE outfit from head to feet with generous headroom and foot margin so neither her head nor her skirt/pants/shoes are cropped.';
   const shotMode = preferFullBody
@@ -855,9 +867,11 @@ export function buildLayeredTryonPrompt({
     ? fullBodyOotdFrame
     : (chosenPose?.framingPrompt || fallbackFrame.framing);
   const autoStyling = pickTryonExpressionAndStyling(companion, items);
-  const expression = !isGenericPoseExpression(chosenPose?.expressionPrompt)
-    ? chosenPose.expressionPrompt
-    : autoStyling.expression;
+  const expression = resolvedExpr?.expressionPrompt
+    ? (sanitizeExpressionPrompt(resolvedExpr.expressionPrompt) || autoStyling.expression)
+    : (!isGenericPoseExpression(chosenPose?.expressionPrompt)
+      ? chosenPose.expressionPrompt
+      : autoStyling.expression);
   const makeupCue = chosenPose?.makeupCue || autoStyling.makeupCue;
   const parts = [];
 
@@ -869,9 +883,15 @@ export function buildLayeredTryonPrompt({
     parts.push(`SUBJECT: ${fallbackIdentityPrompt}.`);
   }
 
-  parts.push(
-    `FACIAL EXPRESSION (MUST DIFFER FROM IMAGE 1's NEUTRAL FACE): ${expression}. Natural look: ${makeupCue}.`,
-  );
+  if (expressionRefIndex) {
+    parts.push(
+      `FACIAL EXPRESSION REFERENCE ONLY (Image ${expressionRefIndex}, MUST DIFFER FROM IMAGE 1's NEUTRAL FACE): Replicate ONLY the exact facial muscle movement, mouth shape, eye openness/crinkles, eyebrow angle, and emotion from the 3D clay head in Image ${expressionRefIndex} (${expression}). STRICTLY IGNORE Image ${expressionRefIndex}'s 3D clay/mannequin material, bald head, lighting, and mannequin face geometry — apply this expression naturally onto the real woman from Image 1. Natural look: ${makeupCue}.`,
+    );
+  } else {
+    parts.push(
+      `FACIAL EXPRESSION (MUST DIFFER FROM IMAGE 1's NEUTRAL FACE): ${expression}. Natural look: ${makeupCue}.`,
+    );
+  }
 
   if (poseRefIndex) {
     parts.push(
@@ -937,7 +957,7 @@ export function buildLayeredTryonPrompt({
 /**
  * 网页端多件自由叠穿 / 单部位局部换装试穿生图：
  *  - Image 1 传完整未裁切的人物定妆照（杜绝盲裁切毁脸/毁发型）；
- *  - Image 2..N 依次传单品原图（最多 4 张总参考图，按内搭/裙装/外套/鞋/包/配饰层级排序）；
+ *  - Image 2..N 依次传单品原图、可选姿势参考图、可选 PoseWear 3D 表情参考图（总参考图上限由 IMAGE_MAX_REFS 控制，默认 8 张）；
  *  - 支持单件局部换装与多件整套 OOTD 叠穿合拍。
  */
 export async function generateOutfitTryonImage(companion, targetItems = [], options = {}, deps = {}) {
@@ -971,6 +991,7 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
     log('warn', `[Wardrobe] visual identity unavailable companion=${companion.id}: ${e.message}`);
   }
 
+  const maxRefs = getMaxImageRefs();
   const refs = [];
   let hasFaceRef = false;
   if (visual?.referenceImagePath && existsSync(visual.referenceImagePath)) {
@@ -993,13 +1014,28 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
     }
   }
 
+  const chosenExpression = options.expressionId
+    ? getExpressionById(options.expressionId)
+    : (options.autoExpression !== false && isGenericPoseExpression(chosenPose?.expressionPrompt)
+      ? pickExpressionForMood(companion?.current_mood, companion?.id || 'anon')
+      : null);
+  let exprRefBuffer = null;
+  if (chosenExpression?.imageRef) {
+    try {
+      exprRefBuffer = await readAssetBuffer(chosenExpression.imageRef);
+    } catch (e) {
+      log('warn', `[Wardrobe] 读取表情参考图失败 expr=${chosenExpression.id}: ${e.message}`);
+    }
+  }
+
   const imageBindings = [];
   const reservedForPose = poseRefBuffer?.buffer ? 1 : 0;
-  const maxItemRefs = Math.max(1, (hasFaceRef ? 3 : 4) - reservedForPose);
+  const reservedForExpr = exprRefBuffer?.buffer ? 1 : 0;
+  const maxItemRefs = Math.max(1, maxRefs - (hasFaceRef ? 1 : 0) - reservedForPose - reservedForExpr);
   const primaryId = options.primaryItemId || ordered[0]?.id;
   const refCandidates = [...ordered].sort((a, b) => (a.id === primaryId ? -1 : b.id === primaryId ? 1 : 0));
   for (const it of refCandidates) {
-    if (imageBindings.length >= maxItemRefs) break;
+    if (imageBindings.length >= maxItemRefs || refs.length >= maxRefs) break;
     if (it.source_image_path && existsSync(it.source_image_path)) {
       try {
         const rawItem = readFileSync(it.source_image_path);
@@ -1012,9 +1048,15 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
   }
 
   let poseRefIndex = null;
-  if (poseRefBuffer?.buffer && refs.length < 4) {
+  if (poseRefBuffer?.buffer && refs.length < maxRefs) {
     refs.push(`data:${poseRefBuffer.contentType || 'image/jpeg'};base64,${poseRefBuffer.buffer.toString('base64')}`);
     poseRefIndex = refs.length;
+  }
+
+  let expressionRefIndex = null;
+  if (exprRefBuffer?.buffer && refs.length < maxRefs) {
+    refs.push(`data:${exprRefBuffer.contentType || 'image/webp'};base64,${exprRefBuffer.buffer.toString('base64')}`);
+    expressionRefIndex = refs.length;
   }
 
   const { shotMode, prompt: finalPrompt } = buildLayeredTryonPrompt({
@@ -1027,6 +1069,9 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
     companion,
     poseId: options.poseId || null,
     poseRefIndex,
+    expressionId: chosenExpression?.id || options.expressionId || null,
+    expressionRefIndex,
+    chosenExpression,
   });
 
   const referenceImage = refs.length > 1 ? refs : (refs[0] || null);
@@ -1054,7 +1099,7 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
     ? `把${ordered.map(it => it.name).join(' + ')}叠穿在一起拍了一张，这套搭配怎么样？`
     : buildTryonPhotoPlan(primaryItem, companion).caption;
 
-  log('info', `[Wardrobe] outfit try-on generated companion=${companion.id} items=[${ordered.map(i => i.id).join(',')}] refs=${refs.length} faceRef=${hasFaceRef} shot=${shotMode}`);
+  log('info', `[Wardrobe] outfit try-on generated companion=${companion.id} items=[${ordered.map(i => i.id).join(',')}] refs=${refs.length} faceRef=${hasFaceRef} expr=${chosenExpression?.id || 'auto'} shot=${shotMode}`);
   return {
     item: updatedPrimary,
     items: ordered,
@@ -1065,6 +1110,8 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
     shotMode,
     refCount: refs.length,
     hasFaceRef,
+    expressionId: chosenExpression?.id || null,
+    expressionLabel: chosenExpression?.label || null,
   };
 }
 
@@ -1094,6 +1141,7 @@ export async function generateWardrobeTryonImage(companion, item, deps = {}) {
       primaryItemId: item.id,
       filePrefix: `tryon_${item.id}`,
       poseId: deps.poseId || null,
+      expressionId: deps.expressionId || null,
       preferFullBody: Boolean(deps.preferFullBody),
     },
     deps,

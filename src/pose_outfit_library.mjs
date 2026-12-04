@@ -13,6 +13,8 @@ import {
   getCustomPoseById,
   listCustomOutfitPresets,
   getCustomOutfitPresetById,
+  listCustomExpressions,
+  getCustomExpressionById,
 } from './db.mjs';
 import { getStorageStatus } from './storage.mjs';
 
@@ -437,6 +439,67 @@ export function getPoseById(poseId) {
   }
 }
 
+export function getMaxImageRefs() {
+  const raw = Number(process.env.IMAGE_MAX_REFS);
+  if (Number.isFinite(raw) && raw >= 2) {
+    return Math.min(16, Math.floor(raw));
+  }
+  return 8;
+}
+
+/** 清洗第三方表情提示词中可能诱发腮红/僵硬假笑/油光等瑕疵的词汇 */
+export function sanitizeExpressionPrompt(text = '') {
+  return String(text || '')
+    .replace(/\bblush(?:ed|ing)?\b/gi, 'warm shy expression')
+    .replace(/\brosy\s+cheeks?\b/gi, 'natural warm complexion')
+    .replace(/\bhalf[- ]?smile\b/gi, 'subtle playful asymmetric smile')
+    .replace(/\bsmirk(?:ing|s)?\b/gi, 'confident playful grin')
+    .replace(/\bdewy\b/gi, 'natural')
+    .replace(/\bbaby[- ]?faced?\b/gi, 'youthful')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+export function listExpressions({ emotion = null } = {}) {
+  try {
+    return listCustomExpressions(emotion || null);
+  } catch {
+    return [];
+  }
+}
+
+export function getExpressionById(expressionId) {
+  if (!expressionId || typeof expressionId !== 'string') return null;
+  try {
+    return getCustomExpressionById(expressionId.trim());
+  } catch {
+    return null;
+  }
+}
+
+function mapMoodToPoseWearEmotions(mood = '') {
+  const m = String(mood || '').trim();
+  if (/害羞|腼腆|脸红/.test(m)) return ['害羞', '开心'];
+  if (/撒娇|粘人|俏皮|调皮/.test(m)) return ['搞怪', '撩人', '害羞', '开心'];
+  if (/疲惫|累|困|倦/.test(m)) return ['疲惫', '困惑', '开心'];
+  if (/难过|伤心|委屈|失落|哭/.test(m)) return ['悲伤', '困惑'];
+  if (/生气|傲娇|气鼓鼓|烦/.test(m)) return ['愤怒', '得意', '严肃', '搞怪'];
+  if (/惊讶|惊喜|震惊/.test(m)) return ['惊讶', '开心', '搞怪'];
+  if (/平静|安静|温柔|日常|松弛/.test(m)) return ['开心', '严肃', '困惑', '得意'];
+  return ['开心', '大笑', '得意', '搞怪', '惊讶'];
+}
+
+/** 按当前心情从已同步的 PoseWear 3D 素模表情库中防重复抽选一条表情（库为空时返回 null，交由文本表情池兜底） */
+export function pickExpressionForMood(mood = '', trackerKey = 'default') {
+  const all = listExpressions();
+  if (!all.length) return null;
+  const preferred = new Set(mapMoodToPoseWearEmotions(mood));
+  const filtered = all.filter(e => preferred.has(e.emotion));
+  const pool = filtered.length ? filtered : all;
+  const pickedId = pickNonRepeatingExpression(pool.map(e => e.id), `expr:${trackerKey || 'default'}`);
+  return pool.find(e => e.id === pickedId) || pool[0];
+}
+
 export function listOutfitPresets({ slot = null } = {}) {
   let custom = [];
   try {
@@ -502,20 +565,42 @@ function serializePresetForCatalog(p) {
   };
 }
 
+function serializeExpressionForCatalog(e) {
+  const previewUrl = e.publicUrl || `/api/wardrobe/catalog/asset/expression/${encodeURIComponent(e.id)}`;
+  return {
+    id: e.id,
+    emotion: e.emotion,
+    emotionEn: e.emotionEn || '',
+    intensity: e.intensity || '',
+    intensityEn: e.intensityEn || '',
+    label: e.label,
+    tag: e.tag || e.emotion,
+    framingLabel: e.framingLabel || e.intensity || e.emotion,
+    descZh: e.descZh || '',
+    expressionPrompt: e.expressionPrompt || '',
+    previewUrl,
+    authRequired: !e.publicUrl,
+    isCustom: true,
+  };
+}
+
 export function getPoseAndOutfitCatalog() {
   let customSolo = [];
   let customCouple = [];
   let customPresets = [];
+  let customExpressions = [];
   try {
     customSolo = listCustomPoses('solo');
     customCouple = listCustomPoses('couple');
     customPresets = listCustomOutfitPresets();
+    customExpressions = listCustomExpressions();
   } catch { /* fail-open when db not initialized */ }
 
   return {
     soloPoses: [...customSolo, ...SOLO_POSES].map(serializePoseForCatalog),
     couplePoses: [...customCouple, ...COUPLE_POSES].map(serializePoseForCatalog),
     outfitPresets: [...customPresets, ...OUTFIT_PRESETS].map(serializePresetForCatalog),
+    expressions: customExpressions.map(serializeExpressionForCatalog),
     storage: getStorageStatus(),
   };
 }

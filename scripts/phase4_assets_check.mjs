@@ -544,7 +544,61 @@ try {
   assert.equal(dateMode.clearUserPortraitReference(99), true);
   assert.equal(dateMode.getUserPortraitPublicUrl(99), null);
 
-  console.log('✅ phase4_assets_check passed (R2 SigV4, custom catalog, garment extractor, pose-ref bindings, and full-site R2 media dual-write all green)');
+  // ── 7. PoseWear 表情库 CRUD + mood 抽选防重复 + 提示词清洗 + IMAGE_MAX_REFS=8 ──
+  const prevMaxRefs = process.env.IMAGE_MAX_REFS;
+  delete process.env.IMAGE_MAX_REFS;
+  assert.equal(library.getMaxImageRefs(), 8, '默认参考图上限应放宽至 8 张');
+  process.env.IMAGE_MAX_REFS = '6';
+  assert.equal(library.getMaxImageRefs(), 6, '应尊重环境变量 IMAGE_MAX_REFS');
+  process.env.IMAGE_MAX_REFS = '99';
+  assert.equal(library.getMaxImageRefs(), 16, 'IMAGE_MAX_REFS 应受安全上限 16 约束');
+  if (prevMaxRefs === undefined) delete process.env.IMAGE_MAX_REFS;
+  else process.env.IMAGE_MAX_REFS = prevMaxRefs;
+
+  const dirtyExprPrompt = 'soft half-smile with rosy cheeks, slight blush, bright dewy skin and smirk';
+  const cleanedExprPrompt = library.sanitizeExpressionPrompt(dirtyExprPrompt);
+  assert.equal(/\bblush\b|rosy cheeks|half-smile|\bdewy\b|\bsmirk\b/i.test(cleanedExprPrompt), false, `表情清洗必须剔除腮红/假笑/油光词汇，实际: ${cleanedExprPrompt}`);
+
+  const exprA = database.createCustomExpression({
+    id: 'pw_expr_happy_001',
+    emotion: '开心',
+    emotionEn: 'happy',
+    intensity: '含蓄',
+    intensityEn: 'subtle',
+    label: '浅笑',
+    descZh: '轻轻的闭嘴微笑，脸颊微微抬起，眼睛放松',
+    expressionPrompt: 'a soft closed-mouth smile with slightly lifted cheeks and relaxed eyes',
+    imageRef: 'r2://presets/posewear/expressions/happy-001.webp',
+    publicUrl: 'https://assets.example.com/presets/posewear/expressions/happy-001.webp',
+    blendshapeCode: '02=35,03=35',
+  });
+  const exprB = database.upsertCustomExpression({
+    id: 'pw_expr_happy_002',
+    emotion: '开心',
+    emotionEn: 'happy',
+    intensity: '自然',
+    intensityEn: 'natural',
+    label: '露齿笑',
+    descZh: '自然灿烂露齿笑，眼角微弯',
+    expressionPrompt: 'bright open-mouth smile showing upper teeth with crinkled eyes',
+    imageRef: 'r2://presets/posewear/expressions/happy-002.webp',
+    publicUrl: 'https://assets.example.com/presets/posewear/expressions/happy-002.webp',
+  });
+  assert.equal(database.listCustomExpressions('开心').length, 2);
+  assert.equal(database.getCustomExpressionById(exprA.id)?.label, '浅笑');
+  const catalogWithExpr = library.getPoseAndOutfitCatalog();
+  assert.equal(catalogWithExpr.expressions.length, 2, 'catalog.expressions 应返回已导入表情库');
+  assert.ok(catalogWithExpr.expressions.every(e => e.previewUrl?.startsWith('https://assets.example.com/')), 'expressions 应返回有效 previewUrl');
+  assert.ok(!JSON.stringify(catalogWithExpr).includes('用户'), '包含 expressions 后目录仍严禁出现禁用称谓');
+
+  const picked1 = library.pickExpressionForMood('开心', 'phase4-expr-rot');
+  const picked2 = library.pickExpressionForMood('开心', 'phase4-expr-rot');
+  assert.ok(picked1 && picked2 && picked1.id !== picked2.id, '同角色连续两次按心情抽选表情不得重复');
+
+  assert.equal(database.deleteCustomExpression(exprB.id)?.id, exprB.id);
+  assert.equal(database.listCustomExpressions().length, 1);
+
+  console.log('✅ phase4_assets_check passed (R2 SigV4, custom catalog, garment extractor, pose-ref, expression-ref & 8-ref limit all green)');
 } finally {
   s3Server?.close();
   db?.close();

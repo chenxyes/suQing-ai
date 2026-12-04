@@ -1724,10 +1724,14 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
   const extractAlsoWearEl = document.getElementById('extract-also-wear');
   const extractSaveBtn = document.getElementById('btn-extract-save');
   const soloPoseUploadInput = document.getElementById('input-upload-solo-pose');
+  const exprUploadInput = document.getElementById('input-upload-expression');
   const presetFiltersEl = document.getElementById('wardrobe-preset-filters');
   const presetGridEl = document.getElementById('wardrobe-preset-grid');
   const poseBarEl = document.getElementById('wardrobe-pose-bar');
   const poseHintEl = document.getElementById('wardrobe-pose-hint');
+  const exprCatsEl = document.getElementById('wardrobe-expr-cats');
+  const exprBarEl = document.getElementById('wardrobe-expr-bar');
+  const exprHintEl = document.getElementById('wardrobe-expr-hint');
   const msgEl = document.getElementById('wardrobe-status-msg');
   const ootdEl = document.getElementById('wardrobe-ootd-stage');
   const shelfBarEl = document.getElementById('wardrobe-shelf-bar');
@@ -1747,6 +1751,8 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
   let cachedStylistNote = null;
   let activeShelf = 'all';
   let selectedSoloPoseId = '';
+  let selectedExpressionId = '';
+  let activeExprEmotion = 'all';
   let activePresetSlot = 'all';
   let catalogCache = null;
   const blobUrlCache = new Map();
@@ -2006,8 +2012,10 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       btn.disabled = true;
       btn.textContent = '合拍中…';
       const activePose = (catalogCache?.soloPoses || []).find(p => p.id === selectedSoloPoseId);
+      const activeExpr = (catalogCache?.expressions || []).find(e => e.id === selectedExpressionId);
       const poseTip = activePose ? ' · 姿势「' + activePose.label + '」' : '';
-      msgEl.textContent = '正在锁定人物定妆照并合成「' + wearing.map(i => i.name).join(' + ') + '」叠穿大片' + poseTip + '（约 30-90 秒）…';
+      const exprTip = activeExpr ? ' · 表情「' + activeExpr.label + '」' : '';
+      msgEl.textContent = '正在锁定人物定妆照并合成「' + wearing.map(i => i.name).join(' + ') + '」叠穿大片' + poseTip + exprTip + '（约 30-90 秒）…';
       try {
         const resp = await fetch('/api/companions/' + companionId + '/wardrobe/outfit-tryon', {
           method: 'POST',
@@ -2015,12 +2023,13 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
           body: JSON.stringify({
             item_ids: wearing.map(i => i.id),
             pose_id: selectedSoloPoseId || undefined,
+            expression_id: selectedExpressionId || undefined,
           }),
         });
         const out = await resp.json().catch(() => ({}));
         if (!resp.ok || !out.ok) throw new Error(out.error || out.message || ('HTTP ' + resp.status));
         cellViewMode.set(wearing[0].id, 'tryon');
-        msgEl.textContent = '✓ 整套叠穿大片' + poseTip + '已生成并上架展柜！';
+        msgEl.textContent = '✓ 整套叠穿大片' + poseTip + exprTip + '已生成并上架展柜！';
         await loadWardrobe();
       } catch (e) {
         msgEl.textContent = '叠穿合拍失败：' + e.message;
@@ -2046,7 +2055,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     btn.innerHTML =
       '<div class="pose-card-stage">' +
         '<span class="pose-card-check" aria-hidden="true">✓</span>' +
-        (p.isCustom ? '<span class="custom-asset-del" data-del-pose="' + escHtml(p.id) + '" title="删除此自定义姿势">×</span>' : '') +
+        (p.isCustom ? '<span class="custom-asset-del" data-del-pose="' + escHtml(p.id) + '" title="' + escHtml(p.deleteTitle || '删除此自定义姿势') + '">×</span>' : '') +
         (badge ? '<span class="pose-card-badge">' + escHtml(badge) + '</span>' : '') +
         previewHtml +
       '</div>' +
@@ -2100,6 +2109,79 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
           }
         } catch (e) {
           msgEl.textContent = '删除失败：' + e.message;
+        }
+      }));
+    }
+  }
+
+  function renderExpressionBar() {
+    if (!exprBarEl) return;
+    const expressions = catalogCache?.expressions || [];
+    const selected = expressions.find(e => e.id === selectedExpressionId) || null;
+    if (exprHintEl) {
+      exprHintEl.textContent = selected
+        ? '已选「' + selected.label + '」· ' + (selected.descZh || selected.tag)
+        : (expressions.length
+          ? '当前：随机自然（已接入 ' + expressions.length + ' 款 PoseWear 3D 表情，按心情自动匹配）'
+          : '当前：随机自然（运行 sync_posewear_r2.mjs 或上传表情参考图后可选用 3D 素模表情）');
+    }
+    if (exprCatsEl) {
+      const counts = new Map();
+      for (const e of expressions) {
+        const emo = e.emotion || '开心';
+        counts.set(emo, (counts.get(emo) || 0) + 1);
+      }
+      const tabs = [
+        { key: 'all', label: '全部 (' + expressions.length + ')' },
+        ...[...counts.entries()].map(([emo, cnt]) => ({ key: emo, label: emo + ' (' + cnt + ')' })),
+      ];
+      exprCatsEl.innerHTML = '';
+      for (const tab of tabs) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'preset-filter-btn' + (activeExprEmotion === tab.key ? ' is-active' : '');
+        btn.textContent = tab.label;
+        btn.addEventListener('click', () => {
+          activeExprEmotion = tab.key;
+          renderExpressionBar();
+        });
+        exprCatsEl.appendChild(btn);
+      }
+    }
+    const filtered = activeExprEmotion === 'all'
+      ? expressions
+      : expressions.filter(e => e.emotion === activeExprEmotion);
+    exprBarEl.innerHTML = '';
+    const autoOpt = {
+      id: '',
+      emoji: '🎲',
+      label: '随机自然',
+      tag: '心情匹配',
+      framingLabel: '自动',
+      descZh: '按苏晴当前心情从 PoseWear 表情库自动抽选自然神态',
+    };
+    const renderOpts = [
+      autoOpt,
+      ...filtered.map(e => ({ ...e, emoji: '😊', deleteTitle: '删除此表情参考' })),
+    ];
+    for (const item of renderOpts) {
+      exprBarEl.appendChild(buildPosePreviewCard(item, selectedExpressionId === item.id, 'expression', () => {
+        selectedExpressionId = item.id;
+        renderExpressionBar();
+      }, async (target) => {
+        try {
+          const r = await fetch('/api/wardrobe/catalog/expressions/' + encodeURIComponent(target.id), {
+            method: 'DELETE',
+            headers: { Authorization: 'Bearer ' + token },
+          });
+          if (r.ok) {
+            if (selectedExpressionId === target.id) selectedExpressionId = '';
+            msgEl.textContent = '已删除表情参考「' + target.label + '」';
+            await window.__loadPoseOutfitCatalog(true);
+            renderExpressionBar();
+          }
+        } catch (e) {
+          msgEl.textContent = '删除表情失败：' + e.message;
         }
       }));
     }
@@ -2251,9 +2333,11 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
 
             if (st === 'wearing' && createdItem?.id) {
               const activePose = (catalogCache?.soloPoses || []).find(x => x.id === selectedSoloPoseId);
+              const activeExpr = (catalogCache?.expressions || []).find(x => x.id === selectedExpressionId);
               const poseTip = activePose ? ' · 姿势「' + activePose.label + '」' : '';
+              const exprTip = activeExpr ? ' · 表情「' + activeExpr.label + '」' : '';
               btn.textContent = '拍试穿中…';
-              msgEl.textContent = '✓ 旧穿搭已自动脱下并换上「' + p.name + '」，正在自动拍摄试穿大片' + poseTip + '（约 30-90 秒）…';
+              msgEl.textContent = '✓ 旧穿搭已自动脱下并换上「' + p.name + '」，正在自动拍摄试穿大片' + poseTip + exprTip + '（约 30-90 秒）…';
               try {
                 const tryResp = await fetch('/api/companions/' + companionId + '/wardrobe/' + createdItem.id + '/tryon', {
                   method: 'POST',
@@ -2261,12 +2345,13 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
                   body: JSON.stringify({
                     compose_with_wearing: true,
                     pose_id: selectedSoloPoseId || undefined,
+                    expression_id: selectedExpressionId || undefined,
                   }),
                 });
                 const tryOut = await tryResp.json().catch(() => ({}));
                 if (!tryResp.ok || !tryOut.ok) throw new Error(tryOut.error || tryOut.message || ('HTTP ' + tryResp.status));
                 cellViewMode.set(createdItem.id, 'tryon');
-                msgEl.textContent = '✓ 「' + p.name + '」试穿买家秀' + poseTip + '已生成并同步到左侧人物舞台！';
+                msgEl.textContent = '✓ 「' + p.name + '」试穿买家秀' + poseTip + exprTip + '已生成并同步到左侧人物舞台！';
                 await loadWardrobe();
               } catch (tryErr) {
                 msgEl.textContent = '✓ 已换上「' + p.name + '」，但自动试穿生图失败：' + tryErr.message + '（可在展柜点「📸 试穿」重试）';
@@ -2487,18 +2572,23 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         btn.disabled = true;
         btn.textContent = '拍摄中…';
         const activePose = (catalogCache?.soloPoses || []).find(p => p.id === selectedSoloPoseId);
+        const activeExpr = (catalogCache?.expressions || []).find(e => e.id === selectedExpressionId);
         const poseTip = activePose ? ' · 姿势「' + activePose.label + '」' : '';
-        msgEl.textContent = '正在结合人物定妆照与商品图拍摄「' + it.name + '」试穿照' + poseTip + '（约 30-90 秒）…';
+        const exprTip = activeExpr ? ' · 表情「' + activeExpr.label + '」' : '';
+        msgEl.textContent = '正在结合人物定妆照与商品图拍摄「' + it.name + '」试穿照' + poseTip + exprTip + '（约 30-90 秒）…';
         try {
           const resp = await fetch('/api/companions/' + companionId + '/wardrobe/' + it.id + '/tryon', {
             method: 'POST',
             headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ pose_id: selectedSoloPoseId || undefined }),
+            body: JSON.stringify({
+              pose_id: selectedSoloPoseId || undefined,
+              expression_id: selectedExpressionId || undefined,
+            }),
           });
           const out = await resp.json().catch(() => ({}));
           if (!resp.ok || !out.ok) throw new Error(out.error || out.message || ('HTTP ' + resp.status));
           cellViewMode.set(it.id, 'tryon');
-          msgEl.textContent = '✓ 「' + it.name + '」试穿买家秀' + poseTip + '已上架展柜！';
+          msgEl.textContent = '✓ 「' + it.name + '」试穿买家秀' + poseTip + exprTip + '已上架展柜！';
           await loadWardrobe();
         } catch (e) {
           msgEl.textContent = '试穿生图失败：' + e.message;
@@ -2525,6 +2615,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     window.__loadPoseOutfitCatalog().then(cat => {
       if (cat) {
         renderSoloPoseBar();
+        renderExpressionBar();
         renderPresetDrawer();
         if (cachedItems.length) renderCabinet();
       }
@@ -2634,6 +2725,33 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     }
   });
 
+  // ── 上传自定义表情参考图 ──────────────────────────────────────────────────
+  exprUploadInput?.addEventListener('change', async () => {
+    const file = exprUploadInput.files && exprUploadInput.files[0];
+    if (!file) return;
+    msgEl.textContent = '正在上传表情参考图至存储库…';
+    try {
+      const dataUrl = await fileToCompressedDataUrl(file, 768);
+      const baseName = String(file.name || '自定义表情').replace(/\.[^.]+$/, '').slice(0, 16) || '自定义表情';
+      const r = await fetch('/api/wardrobe/catalog/expressions', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: baseName, image: dataUrl }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.ok) throw new Error(d.error || d.message || ('HTTP ' + r.status));
+      const newExpr = d.data?.expression;
+      if (newExpr?.id) selectedExpressionId = newExpr.id;
+      await window.__loadPoseOutfitCatalog(true);
+      renderExpressionBar();
+      msgEl.textContent = '✓ 已收藏表情参考图「' + (newExpr?.label || '自定义表情') + '」（' + (d.data?.storageDriver === 'r2' ? '已存 R2 云端' : '已存本地') + '），拍试穿照时将直接按该神态生成！';
+    } catch (e) {
+      msgEl.textContent = '上传表情参考图失败：' + e.message;
+    } finally {
+      exprUploadInput.value = '';
+    }
+  });
+
   // ── 截图一键扒同款：Step 1 拆解识别 ─────────────────────────────────────────
   extractFileInput?.addEventListener('change', async () => {
     const file = extractFileInput.files && extractFileInput.files[0];
@@ -2739,6 +2857,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
               body: JSON.stringify({
                 item_ids: addedWardrobeItems.map(x => x.id),
                 pose_id: selectedSoloPoseId || undefined,
+                expression_id: selectedExpressionId || undefined,
               }),
             });
             const tryOut = await tryResp.json().catch(() => ({}));

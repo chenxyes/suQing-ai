@@ -1259,6 +1259,23 @@ function initSchema() {
     );
     CREATE INDEX IF NOT EXISTS idx_custom_pose_kind ON custom_pose_library(kind, created_at DESC);
 
+    -- 自定义/PoseWear 3D 素模表情库（支持表情参考图控神态，图片可存 Cloudflare R2 或本地磁盘）
+    CREATE TABLE IF NOT EXISTS custom_expression_library (
+      id TEXT PRIMARY KEY,
+      emotion TEXT NOT NULL,
+      emotion_en TEXT DEFAULT '',
+      intensity TEXT DEFAULT '',
+      intensity_en TEXT DEFAULT '',
+      label TEXT NOT NULL,
+      desc_zh TEXT DEFAULT '',
+      expression_prompt TEXT NOT NULL,
+      image_ref TEXT NOT NULL,
+      public_url TEXT DEFAULT NULL,
+      blendshape_code TEXT DEFAULT '',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_custom_expr_emotion ON custom_expression_library(emotion, created_at DESC);
+
     -- 自定义服装灵感预设库（支持截图一键扒同款平铺图或快速原图，图片可存 R2 或本地磁盘）
     CREATE TABLE IF NOT EXISTS custom_outfit_presets (
       id TEXT PRIMARY KEY,
@@ -4887,6 +4904,107 @@ export function deleteCustomPose(poseId) {
   const existing = getCustomPoseById(poseId);
   if (!existing) return null;
   getDb().prepare('DELETE FROM custom_pose_library WHERE id = ?').run(existing.id);
+  return existing;
+}
+
+// ─── custom_expression_library（PoseWear 3D 素模表情库 + 自定义表情参考）─────
+function parseCustomExpressionRow(row) {
+  if (!row) return null;
+  const emotion = row.emotion || '开心';
+  const intensity = row.intensity || '';
+  return {
+    id: row.id,
+    emotion,
+    emotionEn: row.emotion_en || '',
+    intensity,
+    intensityEn: row.intensity_en || '',
+    emoji: '😊',
+    label: row.label,
+    tag: intensity ? `${emotion} · ${intensity}` : emotion,
+    framingLabel: intensity || emotion,
+    descZh: row.desc_zh || '',
+    expressionPrompt: row.expression_prompt,
+    imageRef: row.image_ref,
+    publicUrl: row.public_url || null,
+    blendshapeCode: row.blendshape_code || '',
+    isCustom: true,
+    created_at: row.created_at,
+  };
+}
+
+export function createCustomExpression(data = {}) {
+  const id = String(data.id || `cexpr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+  getDb().prepare(`
+    INSERT INTO custom_expression_library
+      (id, emotion, emotion_en, intensity, intensity_en, label, desc_zh, expression_prompt, image_ref, public_url, blendshape_code)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id,
+    String(data.emotion || '自定义').trim().slice(0, 16),
+    String(data.emotionEn || '').trim().slice(0, 24),
+    String(data.intensity || '').trim().slice(0, 16),
+    String(data.intensityEn || '').trim().slice(0, 24),
+    String(data.label || '自定义表情').trim().slice(0, 24),
+    String(data.descZh || '').trim().slice(0, 140),
+    String(data.expressionPrompt || 'expressive facial expression matching the expression reference image').trim().slice(0, 320),
+    String(data.imageRef || '').trim(),
+    data.publicUrl ? String(data.publicUrl).trim() : null,
+    String(data.blendshapeCode || '').trim().slice(0, 240),
+  );
+  return parseCustomExpressionRow(getDb().prepare('SELECT * FROM custom_expression_library WHERE id = ?').get(id));
+}
+
+export function upsertCustomExpression(data = {}) {
+  const id = String(data.id || '').trim();
+  if (!id) return createCustomExpression(data);
+  getDb().prepare(`
+    INSERT INTO custom_expression_library
+      (id, emotion, emotion_en, intensity, intensity_en, label, desc_zh, expression_prompt, image_ref, public_url, blendshape_code)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      emotion = excluded.emotion,
+      emotion_en = excluded.emotion_en,
+      intensity = excluded.intensity,
+      intensity_en = excluded.intensity_en,
+      label = excluded.label,
+      desc_zh = excluded.desc_zh,
+      expression_prompt = excluded.expression_prompt,
+      image_ref = excluded.image_ref,
+      public_url = excluded.public_url,
+      blendshape_code = excluded.blendshape_code
+  `).run(
+    id,
+    String(data.emotion || '开心').trim().slice(0, 16),
+    String(data.emotionEn || '').trim().slice(0, 24),
+    String(data.intensity || '').trim().slice(0, 16),
+    String(data.intensityEn || '').trim().slice(0, 24),
+    String(data.label || '自然表情').trim().slice(0, 24),
+    String(data.descZh || '').trim().slice(0, 140),
+    String(data.expressionPrompt || 'natural expressive facial expression').trim().slice(0, 320),
+    String(data.imageRef || '').trim(),
+    data.publicUrl ? String(data.publicUrl).trim() : null,
+    String(data.blendshapeCode || '').trim().slice(0, 240),
+  );
+  return parseCustomExpressionRow(getDb().prepare('SELECT * FROM custom_expression_library WHERE id = ?').get(id));
+}
+
+export function listCustomExpressions(emotion = null) {
+  const db = getDb();
+  const rows = emotion
+    ? db.prepare('SELECT * FROM custom_expression_library WHERE emotion = ? ORDER BY created_at DESC, rowid DESC').all(String(emotion))
+    : db.prepare('SELECT * FROM custom_expression_library ORDER BY created_at DESC, rowid DESC').all();
+  return rows.map(parseCustomExpressionRow);
+}
+
+export function getCustomExpressionById(expressionId) {
+  if (!expressionId) return null;
+  return parseCustomExpressionRow(getDb().prepare('SELECT * FROM custom_expression_library WHERE id = ?').get(String(expressionId)));
+}
+
+export function deleteCustomExpression(expressionId) {
+  const existing = getCustomExpressionById(expressionId);
+  if (!existing) return null;
+  getDb().prepare('DELETE FROM custom_expression_library WHERE id = ?').run(existing.id);
   return existing;
 }
 

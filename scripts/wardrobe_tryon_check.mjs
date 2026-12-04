@@ -3,7 +3,7 @@
  */
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -458,7 +458,77 @@ try {
   assert.equal(faceArtifactRe.test(p1) || faceArtifactRe.test(p2), false, '动态表情池仍须严禁 blush/half-smile/dewy/smirk');
   database.deleteCustomPose(genericPose.id);
 
-  console.log('wardrobe_tryon_check: all wardrobe, try-on, delivery, face-lock, layering and Phase 4-A pose/preset assertions passed');
+  // ── 13. 回归：最多 8 张参考图（1 人物 + 5 单品 + 1 姿势 + 1 PoseWear 3D 表情）与表情参考绑定 ──
+  const refImgFile = join(tmpDir, 'face_ref.png');
+  const itemImgFile = join(tmpDir, 'garment_ref.png');
+  const poseImgFile = join(tmpDir, 'pose_ref.webp');
+  const exprImgFile = join(tmpDir, 'expr_ref.webp');
+  const sharp = (await import('sharp')).default;
+  const tinyPngBuf = await sharp({ create: { width: 32, height: 32, channels: 3, background: { r: 220, g: 200, b: 210 } } }).png({ compressionLevel: 0 }).toBuffer();
+  writeFileSync(refImgFile, tinyPngBuf);
+  writeFileSync(itemImgFile, tinyPngBuf);
+  writeFileSync(poseImgFile, tinyPngBuf);
+  writeFileSync(exprImgFile, tinyPngBuf);
+
+  const { saveReferenceImage } = await import('../src/visual_identity.mjs');
+  saveReferenceImage(1, refImgFile);
+
+  const customPose8 = database.createCustomPose({
+    id: 'pw_pose_8ref_test',
+    kind: 'solo',
+    label: '街头插兜',
+    tag: '全身',
+    framingLabel: '全身标准',
+    descZh: '全身立姿插兜',
+    shotMode: 'FULL_BODY_MIRROR',
+    posePrompt: 'standing casually with hands in pockets',
+    expressionPrompt: '',
+    imageRef: poseImgFile,
+  });
+  const customExpr8 = database.upsertCustomExpression({
+    id: 'pw_expr_8ref_test',
+    emotion: '开心',
+    intensity: '灿烂',
+    label: '元气露齿笑',
+    descZh: '灿烂露齿微笑',
+    expressionPrompt: 'bright lively open-mouth smile with crinkled eyes and slightly half-smile blush nuance',
+    imageRef: exprImgFile,
+  });
+
+  const fiveItems = [
+    database.createWardrobeItem({ companionId: 1, slot: 'top', category: '上衣', name: '白衬衫', visualPrompt: 'white shirt', sourceImagePath: itemImgFile, status: 'wearing' }),
+    database.createWardrobeItem({ companionId: 1, slot: 'outerwear', category: '外套', name: '驼色大衣', visualPrompt: 'camel coat', sourceImagePath: itemImgFile, status: 'wearing' }),
+    database.createWardrobeItem({ companionId: 1, slot: 'bottom_or_dress', category: '裙子', name: '格纹裙', visualPrompt: 'plaid skirt', sourceImagePath: itemImgFile, status: 'wearing' }),
+    database.createWardrobeItem({ companionId: 1, slot: 'shoes', category: '鞋子', name: '小白鞋', visualPrompt: 'white sneakers', sourceImagePath: itemImgFile, status: 'wearing' }),
+    database.createWardrobeItem({ companionId: 1, slot: 'bag', category: '包包', name: '腋下包', visualPrompt: 'leather shoulder bag', sourceImagePath: itemImgFile, status: 'wearing' }),
+  ];
+
+  let capturedTryonPrompt = '';
+  let capturedTryonRefs = [];
+  const tryon8Result = await wardrobe.generateOutfitTryonImage(
+    database.getCompanionById(1),
+    fiveItems,
+    { poseId: customPose8.id, expressionId: customExpr8.id },
+    {
+      visualRoot: process.env.PHOTO_VISUAL_IDENTITY_DIR,
+      generateImage: async (prompt, opts) => {
+        capturedTryonPrompt = prompt;
+        capturedTryonRefs = Array.isArray(opts.referenceImage) ? opts.referenceImage : [opts.referenceImage].filter(Boolean);
+        return `data:image/png;base64,${tinyPngBuf.toString('base64')}`;
+      },
+    },
+  );
+  assert.equal(tryon8Result.refCount, 8, '放宽到 8 张后：1 人物 + 5 单品 + 1 姿势 + 1 表情应完整传足 8 张参考图');
+  assert.equal(capturedTryonRefs.length, 8, '实际透传给 generateImage 的 referenceImage 数组必须包含 8 张图');
+  assert.ok(capturedTryonPrompt.includes('POSE & FRAMING REFERENCE ONLY (Image 7)'), '姿势参考图应顺位排在 Image 7');
+  assert.ok(capturedTryonPrompt.includes('FACIAL EXPRESSION REFERENCE ONLY (Image 8'), '表情参考图应顺位排在 Image 8 并写入专属表情绑定');
+  assert.ok(capturedTryonPrompt.includes('3D clay/mannequin material'), '表情参考绑定必须明确要求忽略 3D 素模材质仅迁移肌肉神态');
+  assert.equal(faceArtifactRe.test(capturedTryonPrompt), false, '经 sanitizeExpressionPrompt 清洗后最终 Prompt 严禁包含 blush/half-smile 等瑕疵词');
+
+  database.deleteCustomPose(customPose8.id);
+  database.deleteCustomExpression(customExpr8.id);
+
+  console.log('wardrobe_tryon_check: all wardrobe, try-on, delivery, face-lock, layering, 8-ref limit and expression-ref assertions passed');
 } finally {
   server?.close();
   db?.close();

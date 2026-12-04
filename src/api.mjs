@@ -3974,14 +3974,24 @@ router.get('/wardrobe/catalog', requireAuth, async (_req, res) => {
   return ok(res, getPoseAndOutfitCatalog());
 });
 
-// GET /api/wardrobe/catalog/asset/:kind/:assetId — 鉴权代理读取自定义姿势图 / 服装平铺图（支持 R2 与本地）
+// GET /api/wardrobe/catalog/asset/:kind/:assetId — 鉴权代理读取自定义姿势图 / 服装平铺图 / 表情参考图（支持 R2 与本地）
 router.get('/wardrobe/catalog/asset/:kind/:assetId', requireAuth, async (req, res) => {
-  const kind = req.params.kind === 'pose' ? 'pose' : req.params.kind === 'preset' ? 'preset' : null;
+  const kind = req.params.kind === 'pose'
+    ? 'pose'
+    : req.params.kind === 'preset'
+      ? 'preset'
+      : req.params.kind === 'expression'
+        ? 'expression'
+        : null;
   if (!kind) return err(res, '资源类型无效', 400);
   const assetId = String(req.params.assetId || '').trim();
   if (!assetId || !/^[a-zA-Z0-9._-]+$/.test(assetId)) return err(res, '资源 ID 无效', 400);
-  const { getCustomPoseById, getCustomOutfitPresetById } = await import('./db.mjs');
-  const row = kind === 'pose' ? getCustomPoseById(assetId) : getCustomOutfitPresetById(assetId);
+  const { getCustomPoseById, getCustomOutfitPresetById, getCustomExpressionById } = await import('./db.mjs');
+  const row = kind === 'pose'
+    ? getCustomPoseById(assetId)
+    : kind === 'preset'
+      ? getCustomOutfitPresetById(assetId)
+      : getCustomExpressionById(assetId);
   if (!row?.imageRef) return err(res, '资源不存在', 404);
   try {
     const { readAssetBuffer } = await import('./storage.mjs');
@@ -4052,6 +4062,61 @@ router.delete('/wardrobe/catalog/poses/:poseId', requireAuth, async (req, res) =
   const { deleteCustomPose } = await import('./db.mjs');
   const removed = deleteCustomPose(poseId);
   if (!removed) return err(res, '自定义姿势不存在', 404);
+  if (removed.imageRef) {
+    const { deleteAsset } = await import('./storage.mjs');
+    deleteAsset(removed.imageRef).catch(() => {});
+  }
+  return ok(res, { deleted: true, id: removed.id });
+});
+
+// POST /api/wardrobe/catalog/expressions — 上传自定义表情参考图（存 R2/本地）
+router.post('/wardrobe/catalog/expressions', requireAuth, async (req, res) => {
+  const img = decodeCatalogDataUrl(req.body?.image);
+  if (!img) return err(res, '请上传有效的表情参考图片（PNG/JPG/WebP，≤8MB）', 400);
+  const rawLabel = typeof req.body?.label === 'string' ? req.body.label.trim() : '';
+  const rawEmotion = typeof req.body?.emotion === 'string' ? req.body.emotion.trim() : '';
+  const rawIntensity = typeof req.body?.intensity === 'string' ? req.body.intensity.trim() : '';
+  const rawDesc = typeof req.body?.desc_zh === 'string' ? req.body.desc_zh.trim() : '';
+  const rawPrompt = typeof req.body?.expression_prompt === 'string' ? req.body.expression_prompt.trim() : '';
+  try {
+    const { storeAssetBuffer } = await import('./storage.mjs');
+    const { createCustomExpression } = await import('./db.mjs');
+    const { sanitizeExpressionPrompt } = await import('./pose_outfit_library.mjs');
+    const exprId = `cexpr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const stored = await storeAssetBuffer(`presets/expressions/${exprId}.${img.ext}`, img.buffer, {
+      contentType: img.mime,
+    });
+    const created = createCustomExpression({
+      id: exprId,
+      emotion: rawEmotion || '自定义',
+      intensity: rawIntensity || '自然',
+      label: rawLabel || '自定义表情',
+      descZh: rawDesc || '自定义上传的表情神态参考图',
+      expressionPrompt: sanitizeExpressionPrompt(rawPrompt || 'expressive facial expression matching the expression reference image'),
+      imageRef: stored.imageRef,
+      publicUrl: stored.publicUrl,
+    });
+    log('info', `[API] custom expression uploaded id=${created.id} driver=${stored.driver}`);
+    return ok(res, {
+      expression: {
+        ...created,
+        previewUrl: created.publicUrl || `/api/wardrobe/catalog/asset/expression/${encodeURIComponent(created.id)}`,
+        authRequired: !created.publicUrl,
+      },
+      storageDriver: stored.driver,
+    }, 201);
+  } catch (e) {
+    log('error', `[API] custom expression upload failed: ${e.message}`);
+    return err(res, e.message || '上传表情参考图失败', 500);
+  }
+});
+
+// DELETE /api/wardrobe/catalog/expressions/:exprId — 删除表情参考图（同步清理 R2/本地）
+router.delete('/wardrobe/catalog/expressions/:exprId', requireAuth, async (req, res) => {
+  const exprId = String(req.params.exprId || '').trim();
+  const { deleteCustomExpression } = await import('./db.mjs');
+  const removed = deleteCustomExpression(exprId);
+  if (!removed) return err(res, '表情参考不存在', 404);
   if (removed.imageRef) {
     const { deleteAsset } = await import('./storage.mjs');
     deleteAsset(removed.imageRef).catch(() => {});
@@ -4284,11 +4349,13 @@ router.post('/companions/:id/wardrobe/outfit-tryon', requireAuth, async (req, re
       return err(res, '请先穿上或勾选至少一件藏品再拍叠穿照', 400);
     }
     const poseId = typeof req.body?.pose_id === 'string' && req.body.pose_id.trim() ? req.body.pose_id.trim() : null;
+    const expressionId = typeof req.body?.expression_id === 'string' && req.body.expression_id.trim() ? req.body.expression_id.trim() : null;
     const { generateOutfitTryonImage } = await import('./wardrobe.mjs');
     const result = await generateOutfitTryonImage(c, targetItems, {
       primaryItemId: targetItems[0].id,
       filePrefix: 'outfit',
       poseId,
+      expressionId,
     });
     return ok(res, {
       item: result.item,
@@ -4297,6 +4364,8 @@ router.post('/companions/:id/wardrobe/outfit-tryon', requireAuth, async (req, re
       shot_mode: result.shotMode,
       ref_count: result.refCount,
       has_face_ref: result.hasFaceRef,
+      expression_id: result.expressionId || null,
+      expression_label: result.expressionLabel || null,
       image_url: `/api/companions/${id}/wardrobe/outfit-image/${encodeURIComponent(result.fileName)}?t=${Date.now()}`,
     });
   } catch (e) {
@@ -4329,8 +4398,9 @@ router.post('/companions/:id/wardrobe/:itemId/tryon', requireAuth, async (req, r
   try {
     const composeWithWearing = req.body?.compose_with_wearing !== false;
     const poseId = typeof req.body?.pose_id === 'string' && req.body.pose_id.trim() ? req.body.pose_id.trim() : null;
+    const expressionId = typeof req.body?.expression_id === 'string' && req.body.expression_id.trim() ? req.body.expression_id.trim() : null;
     const { generateWardrobeTryonImage } = await import('./wardrobe.mjs');
-    const result = await generateWardrobeTryonImage(c, item, { composeWithWearing, poseId });
+    const result = await generateWardrobeTryonImage(c, item, { composeWithWearing, poseId, expressionId });
     return ok(res, {
       item: result.item,
       items: result.items,
@@ -4435,11 +4505,13 @@ router.post('/companions/:id/date-mode/photo', requireAuth, async (req, res) => 
     const session = getFreshActiveDateSession(id);
     if (!session) return err(res, '请先开启约会剧场再拍约会打卡照', 400);
     const poseId = typeof req.body?.pose_id === 'string' && req.body.pose_id.trim() ? req.body.pose_id.trim() : null;
+    const expressionId = typeof req.body?.expression_id === 'string' && req.body.expression_id.trim() ? req.body.expression_id.trim() : null;
     const out = await generateDatePhoto(c, session, {
       mode: 'date_scene',
       includeUser: req.body?.include_user !== false,
       userText: typeof req.body?.note === 'string' ? req.body.note : '',
       poseId,
+      expressionId,
     });
     if (!out.ok) return err(res, out.error || '约会打卡照生成失败', 500);
     return ok(res, {
@@ -4470,6 +4542,7 @@ router.post('/companions/:id/date-mode/cyber-photo', requireAuth, async (req, re
     const { getFreshActiveDateSession, generateDatePhoto } = await import('./date_mode.mjs');
     const session = getFreshActiveDateSession(id);
     const poseId = typeof req.body?.pose_id === 'string' && req.body.pose_id.trim() ? req.body.pose_id.trim() : null;
+    const expressionId = typeof req.body?.expression_id === 'string' && req.body.expression_id.trim() ? req.body.expression_id.trim() : null;
     const out = await generateDatePhoto(c, session, {
       mode: 'cyber_group',
       sceneImageBuffer: sceneBuf,
@@ -4477,6 +4550,7 @@ router.post('/companions/:id/date-mode/cyber-photo', requireAuth, async (req, re
       includeUser: req.body?.include_user !== false,
       userText: typeof req.body?.note === 'string' ? req.body.note : '',
       poseId,
+      expressionId,
     });
     if (!out.ok) return err(res, out.error || '赛博合影生成失败', 500);
     return ok(res, {
@@ -6091,6 +6165,7 @@ export function startApiServer() {
   app.post('/api/companions/:id/social/chibi-refs/:role', requireAuth, express.json({ limit: '10mb' }));
   app.post('/api/companions/:id/playground-chat', requireAuth, express.json({ limit: '10mb' }));
   app.post('/api/wardrobe/catalog/poses', requireAuth, express.json({ limit: '10mb' }));
+  app.post('/api/wardrobe/catalog/expressions', requireAuth, express.json({ limit: '10mb' }));
   app.post('/api/wardrobe/catalog/extract-preview', requireAuth, express.json({ limit: '10mb' }));
   app.post('/api/wardrobe/catalog/extract-save', requireAuth, express.json({ limit: '10mb' }));
 
