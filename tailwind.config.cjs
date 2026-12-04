@@ -7,6 +7,9 @@ module.exports = {
   ],
   safelist: [
     // Dynamic status / mood / emotion classes constructed in JS templates
+    'bg-gw-blue-wash',
+    'text-gw-blue',
+    'border-gw-blue',
     'bg-sakura-soft',
     'text-sakura-deep',
     'border-sakura',
@@ -50,15 +53,26 @@ module.exports = {
   theme: {
     extend: {
       colors: {
-        sakura: '#FFB6D9',
-        'sakura-soft': '#FFE8F2',
-        'sakura-deep': '#FF8FB8',
-        ink: '#1D1D1F',
-        // WCAG AA (>= 5:1 on white) Apple neutral muted gray
-        mute: '#6E6E73',
-        line: '#F0F0F2',
-        cloud: '#FAFAFA',
-        danger: '#FF4D4F',
+        // Grid World tokens（数值取自 public/app/grid.css §1）
+        'gw-blue': '#0555FC',
+        'gw-blue-ink': '#0346D6',
+        'gw-blue-wash': '#EAF0FF',
+        'gw-ink': '#121212',
+        'gw-paper': '#FBFBFC',
+        'gw-line': '#C9D0DC',
+        'gw-mute': '#5E6270',
+        'gw-danger': '#D92D20',
+        'gw-ok': '#0E7A3E',
+        // 过渡别名：HTML/JS 中仍有 >150 处 sakura 类名，统一映射至 Grid World 蓝 / 淡蓝
+        sakura: '#0555FC',
+        'sakura-soft': '#EAF0FF',
+        'sakura-deep': '#0555FC',
+        ink: '#121212',
+        // WCAG AA (>= 5:1 on white)
+        mute: '#5E6270',
+        line: '#C9D0DC',
+        cloud: '#FBFBFC',
+        danger: '#D92D20',
       },
       fontFamily: {
         sans: [
@@ -80,13 +94,6 @@ module.exports = {
           'Consolas',
           'monospace',
         ],
-      },
-      boxShadow: {
-        sakura: '0 4px 24px rgba(255, 182, 217, 0.15)',
-        'sakura-lg': '0 16px 48px rgba(255, 143, 184, 0.22)',
-        card: '0 12px 48px rgba(0, 0, 0, 0.06)',
-        nav: '0 1px 0 rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.04)',
-        soft: '0 2px 16px rgba(0, 0, 0, 0.04)',
       },
       letterSpacing: {
         tightest: '-0.04em',

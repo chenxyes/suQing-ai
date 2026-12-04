@@ -104,7 +104,7 @@
   - [x] `index.html` 首屏与功能叙事迁移至 Grid World（Persuade：全宽网格样张首屏 = 超大「遇见溪语」+ 实心蓝 CTA + 线框插画面板 + 3 格数据，蓝色斜线贯穿；其余 10 个章节统一显示字体标题、线框卡片与细线分隔，关系阶段条改为蓝 / 墨；保留全部 `data-i18n` 键）。注：Grid World 已是确立的视觉世界，按 impeccable「既定世界内新页面」流程直接落地，未另开方向轮；章节插画为既有粉色栅格素材，暂保留为内容图
   - [x] `privacy*.html`、`terms*.html`、`upgrade.html` 迁移至 Grid World（共享线框顶栏含中英互链与主题开关；`grid.css` 新增 Read 模式 `.gw-read`：68ch 行宽、显示字体标题、章节细线分隔、1.85 行高）
 - [ ] **4-F · 收尾与清理**
-  - [ ] 全部页面迁移后删除 `glass.css`，`tailwind.config.cjs` 的 `sakura` 色板替换为 Grid World tokens 并重新 `npm run build:css`
+  - [x] 删除 `public/app/glass.css` 与全站引用、清理 `grid.css` glass 中和段并升 `?v=15`，将 `tailwind.config.cjs` 色板替换为 Grid World tokens（保留 `sakura*` 过渡别名）并重编 `tailwind.css?v=44`
   - [x] 清理 `grid.css` §5 旧组件换皮层冗余 `!important`（190 → 139，仅保留覆盖 Tailwind 工具类、`glass.css` 暗色规则或 §4 的部分并注明）；`theme.js` / `i18n.js` 优先绑定页面内控件或挂载点（无挂载点时保留浮动兜底），`index.html` / `playground.html` / `verify-letter.html` 补齐页面内控件并升 `grid.css?v=14` / `grid-world.js?v=3`
   - [x] 管理与调试页（`admin.html`、`admin-user-profile.html`、`annotate.html`、`debug-prompt.html`、`emotion-debug.html`）迁移至 Grid World：共享线框顶栏、线框卡片/表格/标签/徽章、蓝色热力图与双主题 token，移除全部粉底玻璃与装饰 emoji
   - [ ] 新增 UI 截图回归脚本（Playwright：桌面 / 手机 / 深色 / 英文）并接入 CI；安装 impeccable detector 的 HTML 解析依赖后做一次完整检测与 finish review

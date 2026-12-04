@@ -14,9 +14,8 @@
      3. 原子组件：.gw-label .gw-btn .gw-box .gw-slash .gw-num .gw-stage .gw-spec
      4. 控制台外壳：header / sidebar / tabs
      5. 旧组件换皮层（legacy re-skin）：.card .toggle .dash-* .ms-* .stk-* 及
-        sakura 工具类。旧样式（glass.css / dashboard.css 末段）大量使用
-        !important，因此这一层同样以 body.gw 作用域 + !important 覆盖。
-        这些覆盖在旧组件被逐步重写后应随之删除。
+        sakura 工具类。旧样式（dashboard.css 历史类与 Tailwind 工具类）覆盖层，
+        只在必须盖过 Tailwind 工具类或高特异度规则时保留 !important。
    色值取自已批准效果图像素采样（.impeccable/mocks/comp-*.png）。
    ════════════════════════════════════════════════════════════════════ */
 
@@ -74,10 +73,28 @@ html body.gw {
   font-feature-settings: "tnum" 1;
   -webkit-font-smoothing: antialiased;
 }
-body.gw::before,
-body.gw::after,
-body.gw > .glass-aurora,
+html, body { overflow-x: clip; }
 body.gw .petal { display: none !important; }
+
+.skip-link {
+  position: fixed;
+  top: -100px;
+  left: 16px;
+  z-index: 10000;
+  padding: 10px 16px;
+  border-radius: 0;
+  background: var(--gw-ink);
+  color: var(--gw-paper);
+  border: 1px solid var(--gw-blue);
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: none;
+}
+.skip-link:focus { top: 14px; outline: 2px solid var(--gw-blue); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  body.gw *, body.gw *::before, body.gw *::after { transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
 
 body.gw ::selection { background: var(--gw-blue); color: var(--gw-on-blue); }
 body.gw { caret-color: var(--gw-blue); accent-color: var(--gw-blue); }
@@ -99,10 +116,7 @@ body.gw img { border-radius: 0 !important; }
 
 /* 关闭旧的进场浮动 / 悬浮抬升（本世界的唯一动作是数字逐格重建） */
 body.gw main > *,
-body.gw section,
-body.gw .glass,
-body.gw .shadow-sakura,
-body.gw .shadow-card { animation: none !important; }
+body.gw section { animation: none; }
 
 /* ── 3. 原子组件 ───────────────────────────────────────────────────── */
 
@@ -186,10 +200,8 @@ body.gw .shadow-card { animation: none !important; }
 
 /* ── 4. 控制台外壳 ─────────────────────────────────────────────────── */
 html body.gw > header.gw-top {
-  background: var(--gw-paper) !important;
-  backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
-  border-bottom: 1px solid var(--gw-blue) !important;
-  box-shadow: none !important;
+  background: var(--gw-paper);
+  border-bottom: 1px solid var(--gw-blue);
 }
 .gw-top .gw-wordmark { display: inline-flex; align-items: center; gap: 10px; color: var(--gw-ink); text-decoration: none; }
 .gw-top .gw-wordmark b { font-family: var(--gw-font-display); font-weight: 900; font-size: 24px; letter-spacing: -.01em; line-height: 1; }
@@ -276,9 +288,13 @@ body.gw .dash-tab > span[aria-hidden="true"] { display: none; }
 
 /* ── 5. 旧组件换皮层 ───────────────────────────────────────────────── */
 
-/* 卡片 / 玻璃 → 线框矩形 */
+/* 卡片 / 玻璃占位 → 线框矩形 */
 html body.gw .card,
-html body.gw .dash-acc-item {
+html body.gw .dash-acc-item,
+html body.gw .glass,
+html body.gw .glass-strong,
+html body.gw .glass-soft,
+html body.gw .glass-card {
   background: var(--gw-paper-2);
   backdrop-filter: none; -webkit-backdrop-filter: none;
   border: 1px solid var(--gw-rule);
@@ -286,21 +302,10 @@ html body.gw .dash-acc-item {
   box-shadow: none;
   transform: none;
 }
-/* 覆盖 glass.css 玻璃类的 !important（待移除 glass.css 后一并清理） */
-html body.gw .glass,
-html body.gw .glass-strong,
-html body.gw .glass-soft {
-  background: var(--gw-paper-2) !important;
-  backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
-  border: 1px solid var(--gw-rule) !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
 html body.gw .card:hover { transform: none; box-shadow: none; }
 body.gw .card > [class*="bg-gradient-to-br"][class*="rounded-full"][aria-hidden="true"] { display: none; }
 
-/* 品牌色工具类 → 蓝（以下覆盖 Tailwind 工具类与 glass.css 暗色 !important） */
+/* 品牌色工具类 → 蓝（以下覆盖 Tailwind 工具类，并在暗色模式下映射到 --gw-*） */
 body.gw .text-sakura-deep, body.gw .text-sakura, body.gw .hover\:text-sakura-deep:hover { color: var(--gw-blue) !important; }
 body.gw .bg-sakura-soft, body.gw [class*="bg-sakura-soft/"], body.gw .hover\:bg-sakura-soft:hover, body.gw [class*="hover:bg-sakura-soft/"]:hover { background-color: var(--gw-blue-wash) !important; }
 body.gw .border-sakura-soft, body.gw [class*="border-sakura-soft/"], body.gw .border-sakura { border-color: var(--gw-rule-soft) !important; }
@@ -368,6 +373,8 @@ body.gw select, body.gw textarea, body.gw .ms-input, body.gw .ms-select, body.gw
 body.gw input:focus, body.gw select:focus, body.gw textarea:focus { border-color: var(--gw-blue) !important; outline: 0; box-shadow: inset 0 0 0 1px var(--gw-blue) !important; }
 body.gw ::placeholder { color: var(--gw-mute); opacity: 1; }
 body.gw input[type="checkbox"]:not(.toggle input) { width: 16px; height: 16px; }
+/* 暗色模式下浏览器原生控件与配色 */
+html[data-theme="dark"] { color-scheme: dark; }
 
 /* 设置首屏：子页直达模块（标题蓝 / 说明 / 底部"进入 +"条） */
 body.gw .dash-quick-link {
@@ -736,13 +743,9 @@ body.gw .text-red-500 { color: var(--gw-danger) !important; }
 .gw-auth-h1-sm { font-size: 24px !important; }
 body.gw .gw-auth code { font-family: var(--gw-font-num); font-size: 13px; padding: 1px 5px; border: 1px solid var(--gw-rule-soft); background: var(--gw-paper); color: var(--gw-ink); }
 
-/* glass.css 对 .btn-primary / .bg-sakura 的粉色渐变底图、阴影与悬浮位移（均为 !important）在 Grid World 中全部中和 */
-html body.gw .btn-primary, html body.gw .bg-sakura, html body.gw .bg-sakura-deep, html body.gw button.bg-sakura {
-  background-image: none !important; box-shadow: none !important; transform: none !important; filter: none !important;
-}
+/* 品牌色别名与暗色下行内代码（覆盖 Tailwind .bg-sakura* 工具类） */
 html body.gw .bg-sakura, html body.gw .bg-sakura-deep { background-color: var(--gw-blue) !important; color: var(--gw-on-blue) !important; }
-/* 行内代码：glass.css 深色模式的粉色底在 Grid World 中改为线框 */
-html body.gw code:not(pre code) { background-color: var(--gw-paper) !important; color: var(--gw-ink) !important; border: 1px solid var(--gw-rule-soft); padding: 0 4px; font-family: var(--gw-font-num), ui-monospace, monospace; font-size: .92em; }
+html body.gw code:not(pre code) { background-color: var(--gw-paper); color: var(--gw-ink); border: 1px solid var(--gw-rule-soft); padding: 0 4px; font-family: var(--gw-font-num), ui-monospace, monospace; font-size: .92em; }
 /* Grid World 组件自带 display，需让 tailwind 的 .hidden 继续生效（JS 依赖它切换显隐） */
 body.gw .gw-btn.hidden, body.gw .gw-account-btn.hidden, body.gw .gw-mini.hidden, body.gw .gw-icon-btn.hidden { display: none !important; }
 
@@ -772,11 +775,8 @@ body.gw .gw-btn.hidden, body.gw .gw-account-btn.hidden, body.gw .gw-mini.hidden,
 .gw-steps-list p { margin: 0; }
 .gw-steps-list p:first-child { font-weight: 700; font-size: 15px; }
 .gw-steps-list p + p { margin-top: 4px; font-size: 14px; color: var(--gw-ink-2); }
-/* glass.css 的 header / footer 毛玻璃、.pill 粉色（含深色 !important）在 Grid World 中统一中和 */
-html body.gw > header, html body.gw > footer { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; box-shadow: none !important; }
-html body.gw > header.pg-glass { border-bottom: 1px solid var(--gw-blue) !important; background: var(--gw-paper) !important; }
-html body.gw > footer.pg-glass { border-top: 1px solid var(--gw-blue) !important; background: var(--gw-paper) !important; }
-html body.gw .pill { background: var(--gw-paper-2) !important; color: var(--gw-blue) !important; border: 1px solid var(--gw-blue); border-radius: 0 !important; }
+html body.gw .pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; font-size: 12px; font-weight: 700; background: var(--gw-paper-2); color: var(--gw-blue); border: 1px solid var(--gw-blue); border-radius: 0; }
+html body.gw .glass-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; font-size: 12px; font-weight: 700; background: var(--gw-paper-2); border: 1px solid var(--gw-rule-soft); color: var(--gw-ink-2); border-radius: 0; box-shadow: none; }
 
 /* ── 10. 日常页通用：卡片线框、筛选标签、权重格、状态标签、判定方块 ─────── */
 body.gw .diary-card, body.gw .memory-card { border: 1px solid var(--gw-rule) !important; box-shadow: none !important; transform: none !important; }
@@ -796,42 +796,38 @@ body.gw .mood-chip, body.gw .layer-badge { border-radius: 0 !important; border: 
 .gw-verdict.is-err { background: var(--gw-danger); }
 .gw-verdict.is-warn { background: #A15C00; }
 .gw-page-title { font-family: var(--gw-font-display); font-weight: 900; font-size: 18px; color: var(--gw-ink); }
-html body.gw .glass-card { background: var(--gw-paper-2) !important; border: 1px solid var(--gw-rule) !important; box-shadow: none !important; backdrop-filter: none !important; border-radius: 0 !important; }
 
-/* ── 11. 中和 glass.css 的玻璃变量：其 .shadow-card / .shadow-sakura 规则带 4 个 :not()（特异度 0,5,0 + !important），
-   直接覆盖属性会输；改为在 body.gw 上重定义它读取的自定义属性，所有玻璃组件随之落到 Grid World 线框。 */
-body.gw {
-  --glass-bg: var(--gw-paper-2);
-  --glass-bg-strong: var(--gw-paper-2);
-  --glass-bg-soft: var(--gw-paper-2);
-  --glass-border: var(--gw-rule);
-  --glass-shadow: none;
-  --glass-shadow-hover: none;
-  --glass-shadow-press: none;
-  --glass-blur: 0px;
-  --glass-blur-strong: 0px;
-  --glass-border-soft: var(--gw-rule-soft);
-}
-html body.gw .shadow-card:not(#gw-x), html body.gw .shadow-sakura:not(#gw-x):not([class*="bg-gradient"]):not([class*="bg-sakura"]):not(.btn-primary) {
-  border-radius: 0 !important; transform: none !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
-}
-html body.gw a.shadow-card:not(#gw-x):hover, html body.gw a.shadow-sakura:not(#gw-x):hover, html body.gw button.shadow-sakura:not(#gw-x):hover { border-color: var(--gw-blue) !important; transform: none !important; }
-html body.gw .glass-chip { background: var(--gw-paper-2) !important; border: 1px solid var(--gw-rule-soft) !important; color: var(--gw-ink-2) !important; border-radius: 0 !important; box-shadow: none !important; }
-
-/* ── 12. 语义色淡底（tailwind *-50 状态框 / 胶囊）→ 白底 + 状态色内描边 + 状态色文字 ───── */
+/* ── 11. 语义色与中性灰淡底（tailwind *-50 / pink / slate / gray 状态框与暗色兜底） ───── */
 html body.gw .bg-emerald-50, html body.gw .bg-green-50 { background: var(--gw-paper-2) !important; box-shadow: inset 0 0 0 1px var(--gw-ok) !important; }
 html body.gw .bg-amber-50, html body.gw .bg-yellow-50, html body.gw .bg-orange-50 { background: var(--gw-paper-2) !important; box-shadow: inset 0 0 0 1px #A15C00 !important; }
 html body.gw .bg-red-50, html body.gw .bg-rose-50 { background: var(--gw-paper-2) !important; box-shadow: inset 0 0 0 1px var(--gw-danger) !important; }
-html body.gw .bg-blue-50, html body.gw .bg-indigo-50, html body.gw .bg-purple-50 { background: var(--gw-paper-2) !important; box-shadow: inset 0 0 0 1px var(--gw-blue) !important; }
-html body.gw .bg-gray-50, html body.gw .bg-gray-100, html body.gw .bg-neutral-50 { background: var(--gw-paper) !important; box-shadow: inset 0 0 0 1px var(--gw-rule-soft) !important; }
+html body.gw .bg-blue-50, html body.gw .bg-indigo-50, html body.gw .bg-purple-50, html body.gw .bg-pink-50, html body.gw .bg-pink-100 { background: var(--gw-blue-wash) !important; box-shadow: inset 0 0 0 1px var(--gw-blue) !important; }
+html body.gw .bg-pink-500 { background-color: var(--gw-blue) !important; color: var(--gw-on-blue) !important; border: 1px solid var(--gw-blue) !important; }
+html body.gw .bg-gray-50, html body.gw .bg-gray-100, html body.gw .bg-neutral-50, html body.gw .bg-slate-100 { background: var(--gw-paper) !important; box-shadow: inset 0 0 0 1px var(--gw-rule-soft) !important; }
 html body.gw [class*="text-emerald-"], html body.gw [class*="text-green-"] { color: var(--gw-ok) !important; }
 html body.gw [class*="text-amber-"], html body.gw [class*="text-yellow-"], html body.gw [class*="text-orange-"] { color: #A15C00 !important; }
 html[data-theme="dark"] body.gw [class*="text-amber-"], html[data-theme="dark"] body.gw [class*="text-yellow-"], html[data-theme="dark"] body.gw [class*="text-orange-"] { color: #F5B544 !important; }
 html[data-theme="dark"] body.gw .bg-amber-50, html[data-theme="dark"] body.gw .bg-yellow-50, html[data-theme="dark"] body.gw .bg-orange-50 { box-shadow: inset 0 0 0 1px #F5B544 !important; }
 html body.gw [class*="text-rose-"], html body.gw .text-red-600, html body.gw .text-red-700 { color: var(--gw-danger) !important; }
-html body.gw [class*="text-blue-"], html body.gw [class*="text-indigo-"], html body.gw [class*="text-purple-"] { color: var(--gw-blue) !important; }
+html body.gw [class*="text-blue-"], html body.gw [class*="text-indigo-"], html body.gw [class*="text-purple-"], html body.gw .text-pink-700 { color: var(--gw-blue) !important; }
+html body.gw [class*="text-gray-"], html body.gw [class*="text-slate-"] { color: var(--gw-mute) !important; }
 /* 实心绿色「已开启」类按钮：Grid World 中开启态统一为实心蓝 */
 html body.gw .bg-emerald-500, html body.gw .bg-emerald-600, html body.gw .bg-green-500 { background-color: var(--gw-blue) !important; color: var(--gw-on-blue) !important; border-color: var(--gw-blue) !important; }
+/* 无挂载点页面使用的浮动主题/语言兜底按钮 */
+.xiyu-theme-toggle, .xiyu-lang-toggle {
+  position: fixed; right: 16px; z-index: 9999; width: 42px; height: 42px;
+  display: flex; align-items: center; justify-content: center; cursor: pointer;
+  background: var(--gw-paper-2, #FFFFFF); color: var(--gw-ink, #121212);
+  border: 1px solid var(--gw-rule, #121212); font-size: 13px; font-weight: 700;
+}
+.xiyu-theme-toggle { bottom: 16px; font-size: 18px; }
+.xiyu-lang-toggle { bottom: 66px; }
+.xiyu-theme-bubble {
+  position: fixed; right: 66px; bottom: 22px; z-index: 9999; padding: 6px 10px;
+  background: var(--gw-blue, #0555FC); color: #fff; font-size: 12px; font-weight: 700;
+  opacity: 0; pointer-events: none; transition: opacity .2s ease;
+}
+.xiyu-theme-bubble.show { opacity: 1; }
 
 /* ── 13. 控制台内部原生化补充：姿势 / 单品占位、勾选标记、删除按钮 ─────────── */
 .pose-card-fallback { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; min-height: 48px; font-family: var(--gw-font-display); font-weight: 900; font-size: 15px; color: var(--gw-blue); }
