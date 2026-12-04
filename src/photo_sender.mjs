@@ -599,6 +599,7 @@ export async function sendCompanionPhoto({
     const reqSize = isCustomProvider
       ? (aspect === '4:3' ? '1536x1024' : aspect === '1:1' ? '1024x1024' : '1024x1536')
       : ASPECT_SIZE[aspect];
+    log('info', `[Photo] 准备生图 companion=${companion.id} source=${source} shot=${shotMode || 'auto'} refs=${referenceImages.length} faceRef=${faceRefLoaded} wardrobeRefs=${wardrobeBindings.length} expr=${chosenExpression?.id || 'none'}`);
     generated = { url: await generateImage(sizedPrompt, { size: reqSize, referenceImage, skipBeautify: true }), prompt: sizedPrompt };
   } catch (e) {
     log('warn', `[Photo] 生成照片失败 companion=${companion.id}: ${e.message}`);

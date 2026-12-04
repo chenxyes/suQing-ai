@@ -525,6 +525,26 @@ try {
   assert.ok(capturedTryonPrompt.includes('3D clay/mannequin material'), '表情参考绑定必须明确要求忽略 3D 素模材质仅迁移肌肉神态');
   assert.equal(faceArtifactRe.test(capturedTryonPrompt), false, '经 sanitizeExpressionPrompt 清洗后最终 Prompt 严禁包含 blush/half-smile 等瑕疵词');
 
+  // 内置姿势未显式传 expressionId 时，只要库里有同步表情也必须自动抽选并挂载表情参考图
+  let autoBuiltInPrompt = '';
+  let autoBuiltInRefs = [];
+  const autoBuiltInRes = await wardrobe.generateOutfitTryonImage(
+    database.getCompanionById(1),
+    [fiveItems[0]],
+    { poseId: 'mirror_peace' },
+    {
+      visualRoot: process.env.PHOTO_VISUAL_IDENTITY_DIR,
+      generateImage: async (prompt, opts) => {
+        autoBuiltInPrompt = prompt;
+        autoBuiltInRefs = Array.isArray(opts.referenceImage) ? opts.referenceImage : [opts.referenceImage].filter(Boolean);
+        return `data:image/png;base64,${tinyPngBuf.toString('base64')}`;
+      },
+    },
+  );
+  assert.equal(autoBuiltInRes.expressionId, customExpr8.id, '内置姿势未手选表情时也应自动抽选库内表情参考');
+  assert.equal(autoBuiltInRefs.length, 3, '应自动挂载 1 人物 + 1 单品 + 1 表情共 3 张参考图');
+  assert.ok(autoBuiltInPrompt.includes('FACIAL EXPRESSION REFERENCE ONLY (Image 3'), '内置姿势自动选中的表情也必须写入表情参考图绑定');
+
   database.deleteCustomPose(customPose8.id);
   database.deleteCustomExpression(customExpr8.id);
 

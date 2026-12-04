@@ -3815,6 +3815,8 @@ router.post('/companions/:id/wardrobe/stylist-pick', requireAuth, async (req, re
           primaryItemId: picked.items[0].id,
           filePrefix: picked.items.length > 1 ? 'outfit' : `tryon_${picked.items[0].id}`,
           poseId: picked.pose?.id || null,
+          expressionId: picked.expression?.id || null,
+          preferFullBody: true,
         });
       } catch (e) {
         tryonError = e.message;
@@ -3825,6 +3827,13 @@ router.post('/companions/:id/wardrobe/stylist-pick', requireAuth, async (req, re
     return ok(res, {
       items: picked.items,
       pose: picked.pose ? { id: picked.pose.id, label: picked.pose.label, tag: picked.pose.tag } : null,
+      expression: picked.expression ? {
+        id: picked.expression.id,
+        label: picked.expression.label,
+        emotion: picked.expression.emotion,
+        intensity: picked.expression.intensity,
+      } : null,
+      ref_count: tryonOut?.refCount || null,
       stylist_note: picked.stylistNote,
       tryon_image_url: tryonOut?.fileName
         ? `/api/companions/${id}/wardrobe/outfit-image/${encodeURIComponent(tryonOut.fileName)}?t=${Date.now()}`
@@ -4399,8 +4408,9 @@ router.post('/companions/:id/wardrobe/:itemId/tryon', requireAuth, async (req, r
     const composeWithWearing = req.body?.compose_with_wearing !== false;
     const poseId = typeof req.body?.pose_id === 'string' && req.body.pose_id.trim() ? req.body.pose_id.trim() : null;
     const expressionId = typeof req.body?.expression_id === 'string' && req.body.expression_id.trim() ? req.body.expression_id.trim() : null;
+    const preferFullBody = Boolean(req.body?.prefer_full_body);
     const { generateWardrobeTryonImage } = await import('./wardrobe.mjs');
-    const result = await generateWardrobeTryonImage(c, item, { composeWithWearing, poseId, expressionId });
+    const result = await generateWardrobeTryonImage(c, item, { composeWithWearing, poseId, expressionId, preferFullBody });
     return ok(res, {
       item: result.item,
       items: result.items,
@@ -4408,6 +4418,8 @@ router.post('/companions/:id/wardrobe/:itemId/tryon', requireAuth, async (req, r
       shot_mode: result.shotMode,
       ref_count: result.refCount,
       has_face_ref: result.hasFaceRef,
+      expression_id: result.expressionId || null,
+      expression_label: result.expressionLabel || null,
       tryon_image_url: `/api/companions/${id}/wardrobe/${itemId}/image?kind=tryon&t=${Date.now()}`,
     });
   } catch (e) {

@@ -477,25 +477,54 @@ export function getExpressionById(expressionId) {
   }
 }
 
+const AUTO_EXCLUDED_EXPR_LABELS = new Set([
+  '无表情', '斗鸡眼', '夸张震惊', '惊掉下巴', '笑哭', '歪嘴笑', '尴尬', '局促',
+  '作呕', '翻白眼', '惊恐尖叫', '吓呆', '暴怒', '龇牙咆哮', '怒吼', '咬牙切齿',
+  '悲恸', '哭泣', '精疲力尽', '打哈欠', '缩瑟', '严厉', '厌恶', '轻蔑',
+  '厌腻·强', '厌腻·弱', '怀疑', '尴尬咧嘴', '受惊·重', '倒吸气', '恐惧', '鱼嘴',
+]);
+
 function mapMoodToPoseWearEmotions(mood = '') {
   const m = String(mood || '').trim();
-  if (/害羞|腼腆|脸红/.test(m)) return ['害羞', '开心'];
-  if (/撒娇|粘人|俏皮|调皮/.test(m)) return ['搞怪', '撩人', '害羞', '开心'];
+  if (/害羞|腼腆|脸红/.test(m)) return ['害羞', '撩人', '开心'];
+  if (/撒娇|粘人|俏皮|调皮/.test(m)) return ['撩人', '搞怪', '开心', '害羞'];
   if (/疲惫|累|困|倦/.test(m)) return ['疲惫', '困惑', '开心'];
   if (/难过|伤心|委屈|失落|哭/.test(m)) return ['悲伤', '困惑'];
   if (/生气|傲娇|气鼓鼓|烦/.test(m)) return ['愤怒', '得意', '严肃', '搞怪'];
-  if (/惊讶|惊喜|震惊/.test(m)) return ['惊讶', '开心', '搞怪'];
-  if (/平静|安静|温柔|日常|松弛/.test(m)) return ['开心', '严肃', '困惑', '得意'];
-  return ['开心', '大笑', '得意', '搞怪', '惊讶'];
+  if (/惊讶|惊喜|震惊/.test(m)) return ['惊讶', '开心', '撩人'];
+  if (/平静|安静|温柔|日常|松弛/.test(m)) return ['开心', '严肃', '撩人', '得意'];
+  return ['开心', '大笑', '撩人', '害羞', '得意', '搞怪'];
+}
+
+/** 筛选适合苏晴自主拍照的 PoseWear 候选项（排除斗鸡眼/嚎哭/作呕等极端搞怪与零表情，保留手选自由） */
+export function listPhotogenicExpressionsForMood(mood = '', limit = 16) {
+  const all = listExpressions();
+  if (!all.length) return [];
+  const clean = all.filter(e => !AUTO_EXCLUDED_EXPR_LABELS.has(e.label));
+  const base = clean.length ? clean : all;
+  const preferred = new Set(mapMoodToPoseWearEmotions(mood));
+  const matched = base.filter(e => preferred.has(e.emotion));
+  const rest = base.filter(e => !preferred.has(e.emotion));
+  const cap = Math.max(1, Number(limit) || 16);
+  return [...matched, ...rest].slice(0, cap);
 }
 
 /** 按当前心情从已同步的 PoseWear 3D 素模表情库中防重复抽选一条表情（库为空时返回 null，交由文本表情池兜底） */
-export function pickExpressionForMood(mood = '', trackerKey = 'default') {
+export function pickExpressionForMood(mood = '', trackerKey = 'default', { poseHint = '' } = {}) {
   const all = listExpressions();
   if (!all.length) return null;
-  const preferred = new Set(mapMoodToPoseWearEmotions(mood));
-  const filtered = all.filter(e => preferred.has(e.emotion));
-  const pool = filtered.length ? filtered : all;
+  const clean = all.filter(e => !AUTO_EXCLUDED_EXPR_LABELS.has(e.label));
+  const base = clean.length ? clean : all;
+
+  let pool = [];
+  if (/\bwink\b|眨眼/i.test(String(poseHint || ''))) {
+    pool = base.filter(e => /眨眼|\bwink\b/i.test(`${e.label} ${e.expressionPrompt}`));
+  }
+  if (!pool.length) {
+    const preferred = new Set(mapMoodToPoseWearEmotions(mood));
+    const filtered = base.filter(e => preferred.has(e.emotion));
+    pool = filtered.length ? filtered : base;
+  }
   const pickedId = pickNonRepeatingExpression(pool.map(e => e.id), `expr:${trackerKey || 'default'}`);
   return pool.find(e => e.id === pickedId) || pool[0];
 }

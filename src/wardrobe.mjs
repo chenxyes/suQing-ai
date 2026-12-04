@@ -454,6 +454,7 @@ export async function handleInboundWardrobeTurn({
             item: picked.items[0],
             items: picked.items,
             poseId: safePoseId,
+            expressionId: picked.expression?.id || null,
             stylistNote: picked.stylistNote,
             shouldSendTryonPhoto: talkIntent.wantPhoto,
             contextNote: `[系统提示：作为衣橱主理人，你刚刚自己挑好了今天的穿搭「${names}」${poseLbl}${noteLine}。${photoLine}]`,
@@ -466,12 +467,17 @@ export async function handleInboundWardrobeTurn({
           const stylistNote = getWardrobeStylistNote(companion.id);
           const savedPose = stylistNote?.poseId ? getPoseById(stylistNote.poseId) : null;
           const safePoseId = savedPose && isFullBodyFriendlyPose(savedPose) ? savedPose.id : null;
+          const savedExpr = stylistNote?.expressionId ? getExpressionById(stylistNote.expressionId) : null;
+          const pickedExpr = savedExpr || pickExpressionForMood(companion?.current_mood, companion?.id || 'anon', {
+            poseHint: savedPose?.expressionPrompt || '',
+          });
           const names = wearing.map(i => i.name).join(' + ');
           return {
             intent: 'today_ootd_photo',
             item: wearing[0],
             items: wearing,
             poseId: safePoseId,
+            expressionId: pickedExpr?.id || null,
             stylistNote,
             shouldSendTryonPhoto: true,
             contextNote: `[系统提示：他想看你今天身上这身穿搭「${names}」，系统马上会自动发一张你的完整全身今日穿搭照给他，自然聊聊这身穿搭和感受即可，不用口头说回头再拍，更严禁说“照片发不出来/只能嘴上描述/你脑补一下”。]`,
@@ -1016,8 +1022,10 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
 
   const chosenExpression = options.expressionId
     ? getExpressionById(options.expressionId)
-    : (options.autoExpression !== false && isGenericPoseExpression(chosenPose?.expressionPrompt)
-      ? pickExpressionForMood(companion?.current_mood, companion?.id || 'anon')
+    : (options.autoExpression !== false
+      ? pickExpressionForMood(companion?.current_mood, companion?.id || 'anon', {
+        poseHint: chosenPose?.expressionPrompt || '',
+      })
       : null);
   let exprRefBuffer = null;
   if (chosenExpression?.imageRef) {

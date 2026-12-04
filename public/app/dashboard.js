@@ -2679,16 +2679,21 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       if (!r.ok || !d.ok) throw new Error(d.error || d.message || ('HTTP ' + r.status));
       const pickedItems = d.data?.items || [];
       const pose = d.data?.pose || null;
+      const expr = d.data?.expression || null;
       const note = d.data?.stylist_note?.note || '';
       if (pose?.id) {
         selectedSoloPoseId = pose.id;
         renderSoloPoseBar();
       }
+      if (expr?.id) {
+        selectedExpressionId = expr.id;
+        renderExpressionBar();
+      }
       if (pickedItems[0]?.id && d.data?.tryon_image_url) {
         cellViewMode.set(pickedItems[0].id, 'tryon');
       }
       const names = pickedItems.map(i => i.name).join(' + ');
-      msgEl.textContent = '👑 苏晴选好了「' + names + '」' + (pose?.label ? ' · 姿势「' + pose.label + '」' : '') + (note ? ' — “' + note + '”' : '') + (d.data?.tryon_error ? '（试穿生图失败：' + d.data.tryon_error + '）' : '');
+      msgEl.textContent = '👑 苏晴选好了「' + names + '」' + (pose?.label ? ' · 姿势「' + pose.label + '」' : '') + (expr?.label ? ' · 表情「' + expr.label + '」' : '') + (note ? ' — “' + note + '”' : '') + (d.data?.tryon_error ? '（试穿生图失败：' + d.data.tryon_error + '）' : '');
       activeShelf = 'all';
       await loadWardrobe();
     } catch (e) {

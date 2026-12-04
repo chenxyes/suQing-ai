@@ -595,10 +595,53 @@ try {
   const picked2 = library.pickExpressionForMood('开心', 'phase4-expr-rot');
   assert.ok(picked1 && picked2 && picked1.id !== picked2.id, '同角色连续两次按心情抽选表情不得重复');
 
+  const exprBad = database.upsertCustomExpression({
+    id: 'pw_expr_bad_auto',
+    emotion: '搞怪',
+    emotionEn: 'funny',
+    intensity: '强烈',
+    intensityEn: 'strong',
+    label: '斗鸡眼',
+    descZh: '夸张斗鸡眼',
+    expressionPrompt: 'crossed eyes exaggerated face',
+    imageRef: 'r2://presets/posewear/expressions/funny-bad.webp',
+    publicUrl: 'https://assets.example.com/presets/posewear/expressions/funny-bad.webp',
+  });
+  for (let i = 0; i < 6; i++) {
+    const pickedClean = library.pickExpressionForMood('开心', `clean-rot-${i}`);
+    assert.ok(pickedClean && pickedClean.id !== exprBad.id, '自动抽选表情不得命中斗鸡眼等夸张排除项');
+  }
+
+  let capturedStylistPrompt = '';
+  const pickedWithExpr = await stylist.decideSuQingOutfitAndPose(comp99, { occasion: '咖啡馆约会' }, {
+    extractJson: async (promptText) => {
+      capturedStylistPrompt = promptText;
+      return JSON.stringify({
+        source: 'wardrobe',
+        wardrobe_ids: [ownedB.id],
+        pose_id: 'mirror_peace',
+        expression_id: exprA.id,
+        stylist_note: '换上奶白开衫去喝拿铁，心情超级好～',
+      });
+    },
+  });
+  assert.ok(capturedStylistPrompt.includes('【表情库】'), '主理人决策 Prompt 必须注入 PoseWear 表情候选池');
+  assert.equal(pickedWithExpr.expression?.id, exprA.id, '主理人自主搭配必须支持选中并透传 expression_id');
+  assert.equal(stylist.getWardrobeStylistNote(99)?.expressionId, exprA.id, '搭配笔记应持久化选中的 expressionId');
+  const ootdWithExpr = await wardrobe.handleInboundWardrobeTurn({
+    companion: comp99,
+    userText: '你今天穿了什么呀，发张照片看看',
+    inboundImages: [],
+    allowLlmIntent: false,
+  });
+  assert.equal(ootdWithExpr?.intent, 'today_ootd_photo');
+  assert.equal(ootdWithExpr?.expressionId, exprA.id, '问答看今日穿搭照必须自动继承主理人搭配选定的 expressionId');
+
   assert.equal(database.deleteCustomExpression(exprB.id)?.id, exprB.id);
+  assert.equal(database.deleteCustomExpression(exprBad.id)?.id, exprBad.id);
   assert.equal(database.listCustomExpressions().length, 1);
 
-  console.log('✅ phase4_assets_check passed (R2 SigV4, custom catalog, garment extractor, pose-ref, expression-ref & 8-ref limit all green)');
+  console.log('✅ phase4_assets_check passed (R2 SigV4, custom catalog, garment extractor, pose-ref, expression-ref, autonomous chain & 8-ref limit all green)');
 } finally {
   s3Server?.close();
   db?.close();

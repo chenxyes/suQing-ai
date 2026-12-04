@@ -20,7 +20,15 @@ import {
   getAllActiveCompanions,
 } from './db.mjs';
 import { extractStructuredInfo } from './ai.mjs';
-import { listPoses, listOutfitPresets, getPoseById, getOutfitPresetById } from './pose_outfit_library.mjs';
+import {
+  listPoses,
+  listOutfitPresets,
+  getPoseById,
+  getOutfitPresetById,
+  listPhotogenicExpressionsForMood,
+  getExpressionById,
+  pickExpressionForMood,
+} from './pose_outfit_library.mjs';
 import { isFullOutfitItem, saveWardrobeProductImage, normalizeWardrobeSlot } from './wardrobe.mjs';
 import { readAssetBuffer } from './storage.mjs';
 import { log } from './logger.mjs';
@@ -45,6 +53,8 @@ export function saveWardrobeStylistNote(companionId, payload) {
     note: String(payload.note || '').trim().slice(0, 140),
     poseId: payload.poseId || null,
     poseLabel: String(payload.poseLabel || '').trim().slice(0, 24),
+    expressionId: payload.expressionId || null,
+    expressionLabel: String(payload.expressionLabel || '').trim().slice(0, 24),
     itemIds: Array.isArray(payload.itemIds) ? payload.itemIds : [],
     itemNames: Array.isArray(payload.itemNames) ? payload.itemNames.slice(0, 6) : [],
     occasion: String(payload.occasion || '').trim().slice(0, 40),
@@ -190,7 +200,7 @@ function currentSeasonZh(now = new Date()) {
   return '冬季';
 }
 
-function pickFallbackOutfitAndPose({ wardrobeItems, presets, poses, season, mood }) {
+function pickFallbackOutfitAndPose({ wardrobeItems, presets, poses, expressions = [], companionId = 'anon', season, mood }) {
   // 优先从衣橱已有且当前没在穿的单品中挑一套新鲜组合；若衣橱单品 < 2 件则从应季灵感库挑一套新衣服
   const ownedPool = wardrobeItems.filter(it => it.status === 'owned');
   let chosenWardrobeIds = [];
@@ -217,12 +227,14 @@ function pickFallbackOutfitAndPose({ wardrobeItems, presets, poses, season, mood
   }
 
   const chosenPose = poses.length ? poses[Math.floor(Math.random() * poses.length)] : null;
+  const pickedExpr = pickExpressionForMood(mood, companionId, { poseHint: chosenPose?.expressionPrompt || '' })
+    || (expressions.length ? expressions[Math.floor(Math.random() * expressions.length)] : null);
   const moodWord = mood || '轻松';
   const note = chosenPresetId
     ? `今天是${season}，心情${moodWord}，我想试试衣橱灵感库里这身新搭配，再摆个「${chosenPose?.label || '自然'}」姿势拍给你看～`
     : `今天想换个新鲜感觉，自己从衣橱里挑了这身搭配，配上「${chosenPose?.label || '自然'}」姿势应该挺出片的！`;
 
-  return { chosenWardrobeIds, chosenPresetId, poseId: chosenPose?.id || null, note };
+  return { chosenWardrobeIds, chosenPresetId, poseId: chosenPose?.id || null, expressionId: pickedExpr?.id || null, note };
 }
 
 function parseStylistJson(raw) {
@@ -256,6 +268,7 @@ export async function decideSuQingOutfitAndPose(companion, {
   const presetPool = [...seasonalPresets.slice(0, 14), ...allPresets.filter(p => !seasonalPresets.includes(p)).slice(0, 10)].slice(0, 20);
   const fullBodyPoses = allPoses.filter(isFullBodyFriendlyPose);
   const posePool = (fullBodyPoses.length >= 4 ? fullBodyPoses : allPoses).slice(0, 28);
+  const exprPool = listPhotogenicExpressionsForMood(mood, 16);
 
   let todayScheduleText = '';
   try {
@@ -279,20 +292,24 @@ export async function decideSuQingOutfitAndPose(companion, {
     const poseSummary = posePool.map(p =>
       `pose:${p.id} [${p.framingLabel || p.tag}] ${p.label}`,
     ).join('\n');
+    const exprSummary = exprPool.map(e =>
+      `expr:${e.id} [${e.emotion}${e.intensity ? `/${e.intensity}` : ''}] ${e.label}`,
+    ).join('\n');
 
     const stylistSystemPrompt = '你是衣橱主理人穿搭决策助手。只输出严格 JSON，不要额外解释或代码块。';
     const prompt = [
-      `你是${companion.name || '苏晴'}，现在是你自己衣橱的主理人。请结合当前季节（${season}）、你现在的心情（${mood}）${todayScheduleText ? `、今日安排（${todayScheduleText}）` : ''}${occasion ? `、对方提到的场景需求（${occasion}）` : ''}，自主决定今天要穿哪一套衣服（可从已有衣橱挑 1-3 件不同槽位叠穿，也可以直接从灵感库挑一套新衣服），并选一个最搭的拍照姿势！`,
+      `你是${companion.name || '苏晴'}，现在是你自己衣橱的主理人。请结合当前季节（${season}）、你现在的心情（${mood}）${todayScheduleText ? `、今日安排（${todayScheduleText}）` : ''}${occasion ? `、对方提到的场景需求（${occasion}）` : ''}，自主决定今天要穿哪一套衣服（可从已有衣橱挑 1-3 件不同槽位叠穿，也可以直接从灵感库挑一套新衣服），并选一个最搭的拍照姿势${exprPool.length ? '与面部表情' : ''}！`,
       '原则：尽量换一身和当前在穿不同的新鲜造型；如果有他送过但好久没穿的宝贝可以优先宠幸。',
       closetSummary ? `【你已有衣橱】\n${closetSummary}` : '【你已有衣橱】暂时空着，请直接从灵感库选一套。',
       presetSummary ? `【服装灵感库】\n${presetSummary}` : '',
       poseSummary ? `【姿势库】\n${poseSummary}` : '',
+      exprSummary ? `【表情库】\n${exprSummary}` : '',
       '只返回严格 JSON：',
-      '{"source":"wardrobe|preset","wardrobe_ids":[数字ID],"preset_id":"预设ID或空字符串","pose_id":"姿势ID","stylist_note":"用第一人称自然口吻写20-55字今日搭配小心思（像发朋友圈或跟对象撒娇分享穿搭）"}',
+      '{"source":"wardrobe|preset","wardrobe_ids":[数字ID],"preset_id":"预设ID或空字符串","pose_id":"姿势ID","expression_id":"表情ID或空字符串","stylist_note":"用第一人称自然口吻写20-55字今日搭配小心思（像发朋友圈或跟对象撒娇分享穿搭）"}',
     ].filter(Boolean).join('\n\n');
 
     try {
-      const raw = await callStructured(stylistSystemPrompt, prompt, { maxTokens: 280, temperature: 0.7 });
+      const raw = await callStructured(stylistSystemPrompt, prompt, { maxTokens: 320, temperature: 0.7 });
       const parsed = parseStylistJson(typeof raw === 'string' ? raw : JSON.stringify(raw || ''));
       if (parsed && typeof parsed === 'object') {
         const validIds = Array.isArray(parsed.wardrobe_ids)
@@ -304,11 +321,15 @@ export async function decideSuQingOutfitAndPose(companion, {
         const validPose = typeof parsed.pose_id === 'string' && getPoseById(parsed.pose_id)
           ? parsed.pose_id
           : null;
+        const validExpr = typeof parsed.expression_id === 'string' && getExpressionById(parsed.expression_id)
+          ? parsed.expression_id
+          : null;
         if (validIds.length > 0 || validPreset) {
           decision = {
             chosenWardrobeIds: parsed.source === 'preset' && validPreset ? [] : validIds,
             chosenPresetId: (parsed.source === 'preset' || !validIds.length) ? validPreset : null,
             poseId: validPose || posePool[0]?.id || null,
+            expressionId: validExpr || null,
             note: String(parsed.stylist_note || '').trim().slice(0, 120),
           };
         }
@@ -323,6 +344,8 @@ export async function decideSuQingOutfitAndPose(companion, {
       wardrobeItems,
       presets: presetPool,
       poses: posePool,
+      expressions: exprPool,
+      companionId: companion.id,
       season,
       mood,
     });
@@ -383,6 +406,8 @@ export async function decideSuQingOutfitAndPose(companion, {
   }
 
   const chosenPose = decision.poseId ? getPoseById(decision.poseId) : (posePool[0] || null);
+  const chosenExpression = (decision.expressionId ? getExpressionById(decision.expressionId) : null)
+    || pickExpressionForMood(mood, companion.id, { poseHint: chosenPose?.expressionPrompt || '' });
   const finalNote = decision.note
     || `今天选了「${appliedItems.map(i => i.name).join(' + ') || '今日穿搭'}」，搭个「${chosenPose?.label || '自然'}」姿势刚刚好～`;
 
@@ -390,16 +415,19 @@ export async function decideSuQingOutfitAndPose(companion, {
     note: finalNote,
     poseId: chosenPose?.id || null,
     poseLabel: chosenPose?.label || '',
+    expressionId: chosenExpression?.id || null,
+    expressionLabel: chosenExpression?.label || '',
     itemIds: appliedItems.map(i => i.id),
     itemNames: appliedItems.map(i => i.name),
     occasion,
     decidedAt: now.toISOString(),
   });
 
-  log('info', `[WardrobeStylist] autonomous pick companion=${companion.id} items=[${appliedItems.map(i => i.id).join(',')}] pose=${chosenPose?.id || 'auto'}`);
+  log('info', `[WardrobeStylist] autonomous pick companion=${companion.id} items=[${appliedItems.map(i => i.id).join(',')}] pose=${chosenPose?.id || 'auto'} expr=${chosenExpression?.id || 'auto'}`);
   return {
     items: appliedItems,
     pose: chosenPose,
+    expression: chosenExpression,
     stylistNote: stylistRecord,
   };
 }

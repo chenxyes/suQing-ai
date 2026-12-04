@@ -781,8 +781,10 @@ export async function generateDatePhoto(companion, session = null, {
 
   const chosenExpression = expressionId
     ? getExpressionById(expressionId)
-    : (autoExpression && isGenericPoseExpression(chosenPose?.expressionPrompt)
-      ? pickExpressionForMood(companion?.current_mood, companion?.id || 'anon')
+    : (autoExpression
+      ? pickExpressionForMood(companion?.current_mood, companion?.id || 'anon', {
+        poseHint: chosenPose?.expressionPrompt || '',
+      })
       : null);
   let exprAsset = null;
   if (chosenExpression?.imageRef) {
@@ -891,7 +893,7 @@ export async function generateDatePhoto(companion, session = null, {
     saveConversationTurn(companion.id, 'assistant', turnNote, companion.chat_mode_active || '日常聊天');
   } catch { /* non-blocking */ }
 
-  log('info', `[DateMode] photo generated companion=${companion.id} mode=${mode} refs=${refDataUrls.length} companionRef=${hasCompanionRef} userRef=${hasUserRef} sceneRef=${!!sceneRefIndex}`);
+  log('info', `[DateMode] photo generated companion=${companion.id} mode=${mode} refs=${refDataUrls.length} companionRef=${hasCompanionRef} userRef=${hasUserRef} sceneRef=${!!sceneRefIndex} expr=${chosenExpression?.id || 'auto'}`);
   return {
     ok: true,
     buffer: decoded.buffer,

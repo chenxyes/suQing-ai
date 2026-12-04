@@ -1293,6 +1293,7 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
             generateWardrobeTryonImage(companion, tryonItem, {
               composeWithWearing: true,
               poseId: wardrobeOutcome.poseId || null,
+              expressionId: wardrobeOutcome.expressionId || null,
               preferFullBody: wardrobeOutcome.intent === 'today_ootd_photo' || wardrobeOutcome.intent === 'autonomous_style',
             }),
             PHOTO_GEN_TIMEOUT_MS,

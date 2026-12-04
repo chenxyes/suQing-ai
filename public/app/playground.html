@@ -855,6 +855,8 @@
             body: JSON.stringify({
               compose_with_wearing: true,
               pose_id: d.data.wardrobeAction.poseId || undefined,
+              expression_id: d.data.wardrobeAction.expressionId || undefined,
+              prefer_full_body: Boolean(d.data.wardrobeAction.preferFullBody),
             }),
           }).then(res => res.json().catch(() => ({}))).then(out => {
             if (out?.ok && out.data?.tryon_image_url) {

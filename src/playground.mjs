@@ -408,6 +408,9 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
     wardrobeAction: wardrobeOutcome?.item ? {
       intent: wardrobeOutcome.intent,
       item: wardrobeOutcome.item,
+      poseId: wardrobeOutcome.poseId || null,
+      expressionId: wardrobeOutcome.expressionId || null,
+      preferFullBody: wardrobeOutcome.intent === 'today_ootd_photo' || wardrobeOutcome.intent === 'autonomous_style',
       shouldSendTryonPhoto: !!wardrobeOutcome.shouldSendTryonPhoto,
     } : null,
     shouldTriggerCyberPhoto: Boolean(dateOutcome?.triggerCyberPhoto || imagePurpose === 'couple_photo' || imagePurpose === 'date_bg'),
