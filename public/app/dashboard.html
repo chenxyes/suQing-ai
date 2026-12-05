@@ -772,7 +772,34 @@
                     <div id="wardrobe-expr-bar" class="pose-pill-bar" role="radiogroup" aria-label="试穿表情选择"></div>
                   </div>
 
-                  <!-- 分层展示架筛选条 -->
+                  <!-- 分层展示架筛选条（季节大类 + 部位与套装子类） -->
+                  <div class="wardrobe-season-row mb-2">
+                    <div id="wardrobe-season-bar" class="wardrobe-season-bar" role="tablist" aria-label="季节大类筛选"></div>
+                    <span id="wardrobe-weather-pill" class="wardrobe-weather-pill hidden"></span>
+                  </div>
+
+                  <!-- 赛博朋克式「保存当前穿搭为套装」抽屉 -->
+                  <div id="wardrobe-set-composer" class="wardrobe-set-composer hidden">
+                    <div class="text-[11.5px] font-bold text-ink">🧩 保存当前在穿组合为「套装」</div>
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <input id="wardrobe-set-name-input" type="text" maxlength="60" placeholder="套装名称，如：杭州春游温柔风" class="flex-1 min-w-[160px] text-[12px] px-2.5 py-1.5 rounded-xl bg-white/85 dark:bg-white/10 border border-sakura/30 text-ink focus:outline-none focus:border-sakura-deep" />
+                      <select id="wardrobe-set-season-select" class="text-[11.5px] px-2 py-1.5 rounded-xl bg-white/85 dark:bg-white/10 border border-sakura/30 text-ink">
+                        <option value="spring">🌸 春</option>
+                        <option value="summer">☀️ 夏</option>
+                        <option value="autumn">🍁 秋</option>
+                        <option value="winter">❄️ 冬</option>
+                        <option value="all_season">✨ 四季</option>
+                      </select>
+                      <select id="wardrobe-set-occasion-select" class="text-[11.5px] px-2 py-1.5 rounded-xl bg-white/85 dark:bg-white/10 border border-sakura/30 text-ink">
+                        <option value="daily">🌤 日常</option>
+                        <option value="home">🛋 居家</option>
+                        <option value="formal">🥂 礼服</option>
+                      </select>
+                      <button id="btn-wardrobe-save-set-confirm" type="button" class="text-[11.5px] font-semibold text-white bg-gradient-to-r from-sakura to-sakura-deep rounded-xl px-3 py-1.5 hover:shadow-sakura transition-all">保存套装</button>
+                      <button id="btn-wardrobe-save-set-cancel" type="button" class="text-[11.5px] font-medium text-mute hover:text-ink px-2 py-1.5">取消</button>
+                    </div>
+                  </div>
+
                   <div id="wardrobe-shelf-bar" class="wardrobe-shelf-bar" role="tablist" aria-label="衣橱分类展架"></div>
 
                   <!-- 2~3 列精品玻璃展示格 -->

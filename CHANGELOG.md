@@ -7,6 +7,11 @@
 ## [Unreleased] - 2026-12-05
 
 ### Added
+- **v2.1 · 季节大类衣橱、居家/日常/礼服三场合闭环与赛博朋克式「保存为套装」系统（`src/db.mjs`、`src/wardrobe.mjs`、`src/garment_extractor.mjs`、`src/wardrobe_stylist.mjs`、`src/api.mjs`、`public/app/dashboard.*`、`scripts/wardrobe_sets_v2_check.mjs`）**：
+  - **结构化季节与场合标签（`season_group` + `occasion` + `is_full_outfit`）**：`companion_wardrobe` 新增结构化季节（`spring` / `summer` / `autumn` / `winter` / `all_season`）、场合（`daily` / `home` / `formal`）与整套标识，迁移自动回填历史藏品，Vision 发图送礼与截图扒同款入库自动打标，并在展柜卡片支持行内调整。
+  - **赛博朋克式「保存为套装」与整套穿脱（`companion_wardrobe_sets`）**：支持将当前在穿多件单品（或自定义单品组合）保存为命名套装卡片、按季度与场合自动归类、在 `🧩 套装` 展架统一展示（兼容原生整套与自由组合套装），支持一键整套穿脱、拍整套大片、独立删套不删单品以及聊天按套装名点名换装。
+  - **主理人三场合穿搭闭环（`wardrobe_stylist.mjs`）**：新增 `resolveTargetOccasion()`，在夜间宅家/睡前自动启用 `home` 居家服/睡衣策略（屏蔽厚羽绒服与晚礼服），外出 `daily` 自动屏蔽睡衣/礼服，正式派对 `formal` 按实时气温挑对应季节礼服，并将已保存套装注入主理人决策列表。
+  - **Dashboard 双层展架升级**：新增顶部 Apple 风格季节分段条 + 实时杭州天气角标 + 「💾 保存为套装」抽屉 + `🧩 套装` 子类展架，新增独立回归测试 `scripts/wardrobe_sets_v2_check.mjs` 接入 CI。
 - **v1 · 杭州实时天气感知与穿衣 / 拍照 / 聊天全链路联动（`src/utils/weather.mjs`、`src/wardrobe_stylist.mjs`、`src/wardrobe.mjs`、`src/photo_planner.mjs`、`src/plan_tasks.mjs`、`src/companion.mjs`、`src/reply_pipeline.mjs`、`src/reply_prompt.mjs`、`src/reply_review.mjs`、`src/api.mjs`、`scripts/weather_awareness_check.mjs`）**：
   - 新增免 Key Open-Meteo 天气底座 `src/utils/weather.mjs`（默认杭州 `30.25, 120.17`，支持 `PHOTO_CITY_NAME` / `PHOTO_CITY_LAT` / `PHOTO_CITY_LON` / `WEATHER_LIVE_ENABLED`），具备 30 分钟内存缓存、3 小时旧缓存降级及无数据 fail-open，综合实际气温与体感气温划分四档穿衣温区（寒冷 / 偏凉 / 舒适 / 偏热）。
   - 接入 `wardrobe_stylist.mjs` 自主选衣与晨间 OOTD：按温区过滤/排序已有衣橱与灵感预设，识别棉衣/毛绒/羊毛长裤/围巾/裸穿丝袜/派对礼服等单品特征，冷天缺冬装时优先切换冬季灵感款式，并将天气摘要持久化至 `stylistNote`。

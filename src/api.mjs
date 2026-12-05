@@ -79,7 +79,7 @@ import {
 import { getEmailMode } from './email.mjs';
 import { buildSystemPrompt } from './companion.mjs';
 import { buildImageReactionText, computeRelationshipStage, extractImageMemories } from './memory.mjs';
-import { refreshLiveWeatherQuietly } from './utils/weather.mjs';
+import { refreshLiveWeatherQuietly, getCachedLiveWeather } from './utils/weather.mjs';
 import { deactivateSafeMode } from './minor_guard.mjs';
 import { generatePersonaFacts, generateAvatarCandidates, embedText } from './ai.mjs';
 import { getActiveChatProvider, getActiveAuxChatProvider, REGISTRY as CHAT_REGISTRY } from './providers/chat.mjs';
@@ -177,7 +177,9 @@ import {
   saveImageReaction,
   getConversationContext, clearConversationContext,
   GIFT_CATALOG, getGiftById, saveCompanionGift, getCompanionGifts,
+  WARDROBE_SEASONS, WARDROBE_OCCASIONS,
   createWardrobeItem, getWardrobeItem, listWardrobeItems, wearWardrobeItem, updateWardrobeItem, deleteWardrobeItem, findWardrobeItemByPreset,
+  createWardrobeOutfitSet, listWardrobeOutfitSets, updateWardrobeOutfitSet, deleteWardrobeOutfitSet, wearWardrobeOutfitSet,
   getReminders, createReminder, updateReminder, deleteReminder, getDueReminders,
   getUserProfile, getUserProfileForRecall, upsertUserProfile, softClearMemories,
   getDb, // BILLING_DISABLED: 保留 db helper 以便 18 岁后恢复
@@ -3771,8 +3773,15 @@ router.get('/companions/:id/wardrobe', requireAuth, async (req, res) => {
   const c = requireOwnedCompanion(req, res, id); if (!c) return;
   const status = typeof req.query.status === 'string' && req.query.status.trim() ? req.query.status.trim() : null;
   const slot = typeof req.query.slot === 'string' && req.query.slot.trim() ? req.query.slot.trim() : null;
+  const seasonGroup = typeof req.query.season_group === 'string' && WARDROBE_SEASONS.includes(req.query.season_group.trim())
+    ? req.query.season_group.trim()
+    : null;
+  const occasion = typeof req.query.occasion === 'string' && WARDROBE_OCCASIONS.includes(req.query.occasion.trim())
+    ? req.query.occasion.trim()
+    : null;
   const lim = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200);
-  const items = listWardrobeItems(id, { status, slot, limit: lim });
+  const items = listWardrobeItems(id, { status, slot, seasonGroup, occasion, limit: lim });
+  const outfitSets = listWardrobeOutfitSets(id, { seasonGroup, occasion });
   const activeOutfit = {};
   for (const it of items) {
     if (it.status === 'wearing') activeOutfit[it.slot] = it;
@@ -3782,12 +3791,24 @@ router.get('/companions/:id/wardrobe', requireAuth, async (req, res) => {
     const { getWardrobeStylistNote } = await import('./wardrobe_stylist.mjs');
     stylistNote = getWardrobeStylistNote(id);
   } catch { /* non-blocking */ }
+  const liveWeather = getCachedLiveWeather();
+  const currentWeather = liveWeather ? {
+    city: liveWeather.city,
+    conditionZh: liveWeather.conditionZh,
+    tempC: liveWeather.tempC,
+    apparentTempC: liveWeather.apparentTempC,
+    thermalTier: liveWeather.thermalTier,
+    thermalLabel: liveWeather.thermalLabel,
+    preferredSeasons: liveWeather.preferredSeasons,
+  } : null;
   const referencePublicUrl = getAppSetting(`visual_ref_public_url:${id}`) || null;
   return ok(res, {
     companion_id: id,
     total: items.length,
     active_outfit: activeOutfit,
     items,
+    outfit_sets: outfitSets,
+    current_weather: currentWeather,
     stylist_note: stylistNote,
     reference_public_url: referencePublicUrl,
   });
@@ -3827,6 +3848,8 @@ router.post('/companions/:id/wardrobe/stylist-pick', requireAuth, async (req, re
 
     return ok(res, {
       items: picked.items,
+      outfit_set: picked.outfitSet || null,
+      target_occasion: picked.targetOccasion || 'daily',
       pose: picked.pose ? { id: picked.pose.id, label: picked.pose.label, tag: picked.pose.tag } : null,
       expression: picked.expression ? {
         id: picked.expression.id,
@@ -3845,6 +3868,87 @@ router.post('/companions/:id/wardrobe/stylist-pick', requireAuth, async (req, re
     log('error', `[API] stylist-pick failed companion=${id}: ${e.message}`);
     return err(res, e.message || '自主搭配失败', 500);
   }
+});
+
+// GET /api/companions/:id/wardrobe/sets — 列出自由组合套装
+router.get('/companions/:id/wardrobe/sets', requireAuth, (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  const seasonGroup = typeof req.query.season_group === 'string' && WARDROBE_SEASONS.includes(req.query.season_group.trim())
+    ? req.query.season_group.trim()
+    : null;
+  const occasion = typeof req.query.occasion === 'string' && WARDROBE_OCCASIONS.includes(req.query.occasion.trim())
+    ? req.query.occasion.trim()
+    : null;
+  const sets = listWardrobeOutfitSets(id, { seasonGroup, occasion });
+  return ok(res, { companion_id: id, sets });
+});
+
+// POST /api/companions/:id/wardrobe/sets — 赛博朋克式「保存为套装」
+router.post('/companions/:id/wardrobe/sets', requireAuth, (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  const body = req.body || {};
+  let itemIds = Array.isArray(body.item_ids)
+    ? body.item_ids.map(Number).filter(n => Number.isInteger(n) && n > 0)
+    : [];
+  if (!itemIds.length && body.from_wearing !== false) {
+    itemIds = listWardrobeItems(id, { status: 'wearing', limit: 12 }).map(it => it.id);
+  }
+  if (!itemIds.length) {
+    return err(res, '请至少选择或穿戴 1 件衣橱单品再保存为套装', 400);
+  }
+  const created = createWardrobeOutfitSet({
+    companionId: id,
+    name: body.name,
+    seasonGroup: WARDROBE_SEASONS.includes(body.season_group) ? body.season_group : null,
+    occasion: WARDROBE_OCCASIONS.includes(body.occasion) ? body.occasion : null,
+    itemIds,
+    coverImagePath: body.cover_image_path || null,
+    coverPublicUrl: body.cover_public_url || null,
+    poseId: body.pose_id || null,
+    expressionId: body.expression_id || null,
+    note: body.note || '',
+    createdBy: body.created_by === 'self' ? 'self' : 'user',
+  });
+  if (!created) return err(res, '保存套装失败：未找到有效单品', 400);
+  log('info', `[API] wardrobe set saved companion=${id} set=#${created.id} name="${created.name}" items=[${created.item_ids.join(',')}]`);
+  return ok(res, { set: created }, 201);
+});
+
+// PATCH /api/companions/:id/wardrobe/sets/:setId — 一键换穿整套或更新套装信息
+router.patch('/companions/:id/wardrobe/sets/:setId', requireAuth, (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const setId = intId(req.params.setId); if (!setId) return err(res, 'setId 无效');
+  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  const body = req.body || {};
+  if (body.action === 'wear') {
+    const worn = wearWardrobeOutfitSet(id, setId);
+    if (!worn) return err(res, '套装不存在或单品已清空', 404);
+    log('info', `[API] wardrobe set equipped companion=${id} set=#${setId} items=[${worn.items.map(i => i.id).join(',')}]`);
+    return ok(res, { set: worn.set, items: worn.items });
+  }
+  const updated = updateWardrobeOutfitSet(id, setId, {
+    name: body.name,
+    seasonGroup: body.season_group,
+    occasion: body.occasion,
+    itemIds: Array.isArray(body.item_ids) ? body.item_ids : undefined,
+    poseId: body.pose_id,
+    expressionId: body.expression_id,
+    note: body.note,
+  });
+  if (!updated) return err(res, '套装不存在', 404);
+  return ok(res, { set: updated });
+});
+
+// DELETE /api/companions/:id/wardrobe/sets/:setId — 删除套装卡片（保留单品本身）
+router.delete('/companions/:id/wardrobe/sets/:setId', requireAuth, (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const setId = intId(req.params.setId); if (!setId) return err(res, 'setId 无效');
+  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  const deleted = deleteWardrobeOutfitSet(id, setId);
+  if (!deleted) return err(res, '套装不存在', 404);
+  return ok(res, { deleted: true, set_id: setId });
 });
 
 // POST /api/companions/:id/wardrobe
@@ -3898,6 +4002,9 @@ router.post('/companions/:id/wardrobe', express.json({ limit: '10mb' }), require
       visualPrompt: body.visual_prompt || analyzed?.visualPrompt || name,
       sourceImagePath,
       sourcePublicUrl,
+      seasonGroup: WARDROBE_SEASONS.includes(body.season_group) ? body.season_group : (analyzed?.seasonGroup || null),
+      occasion: WARDROBE_OCCASIONS.includes(body.occasion) ? body.occasion : (analyzed?.occasion || null),
+      isFullOutfit: body.is_full_outfit !== undefined ? Boolean(body.is_full_outfit) : Boolean(analyzed?.isFullOutfit),
       giftedBy: body.gifted_by === 'self' ? 'self' : 'user',
       giftedNote: body.gifted_note || '',
       status,
@@ -3937,6 +4044,9 @@ router.patch('/companions/:id/wardrobe/:itemId', requireAuth, async (req, res) =
           material: body.material,
           visualPrompt: body.visual_prompt,
           giftedNote: body.gifted_note,
+          seasonGroup: body.season_group,
+          occasion: body.occasion,
+          isFullOutfit: body.is_full_outfit,
           status: body.status,
           etaAt: body.eta_at,
         });
@@ -4244,6 +4354,8 @@ router.post('/wardrobe/catalog/extract-save', requireAuth, async (req, res) => {
           sourceImagePath: localProdPath,
           sourcePublicUrl: presetRow.publicUrl || null,
           presetId: presetRow.id,
+          seasonGroup: WARDROBE_SEASONS.includes(rawIt.season_group) ? rawIt.season_group : (WARDROBE_SEASONS.includes(rawIt.seasonGroup) ? rawIt.seasonGroup : null),
+          occasion: WARDROBE_OCCASIONS.includes(rawIt.occasion) ? rawIt.occasion : null,
           giftedBy: 'user',
           giftedNote: `截图扒同款 · ${presetRow.name}`,
           status: addStatus,

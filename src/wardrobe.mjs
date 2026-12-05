@@ -12,6 +12,9 @@ import path from 'node:path';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import {
   WARDROBE_SLOTS,
+  WARDROBE_SEASONS,
+  WARDROBE_OCCASIONS,
+  inferWardrobeTaxonomy,
   createWardrobeItem,
   getWardrobeItem,
   listWardrobeItems,
@@ -23,6 +26,8 @@ import {
   saveConversationTurn,
   saveMessage,
   getAppSetting,
+  listWardrobeOutfitSets,
+  wearWardrobeOutfitSet,
 } from './db.mjs';
 import { recognizeImage, generateImage } from './ai.mjs';
 import { ensureVisualIdentity, buildIdentityPrompt } from './visual_identity.mjs';
@@ -59,7 +64,8 @@ const FASHION_WORDS_RE = /衣服|外套|大衣|羽绒服|卫衣|毛衣|针织|�
 const ORDER_DELIVERY_RE = /(?:刚|已经|刚刚)?(?:给你|帮你|替你)?(?:下单|拍了|买好了|寄了|寄过去|发货)|等(?:快递|拿到|收到|到了|到手|寄到|送到)|快递到了|到了(?:再|看看)|几天后到|过两天到|寄给你/u;
 const TRYON_NOW_RE = /试穿|试试看?|穿(?:上|起来|给我)?看看|上身(?:效果)?|搭不搭|配不配|合不合适|合不合身|这件(?:好不好看|怎么样|咋样)|这双(?:好不好看|怎么样|咋样)|这个包(?:好不好看|怎么样|咋样)/u;
 const GIFT_INSTANT_RE = /(?:送你|送给(?:你|小晴|宝贝)|给你买(?:了|的)?|买给你|挑了(?:一件|一双|一个|条)|这是你的新|新(?:衣服|外套|裙子|鞋|靴子|包|围巾|帽子))/u;
-const WEAR_REQUEST_RE = /(?:今天|明天|出门|待会儿?|一会儿?|现在)?(?:穿|换上|换|背|拎|戴)(?:上|着)?(?:我|哥哥)?(?:之前|上次|刚)?(?:送|买)?(?:你|的)?(?:那件|那双|那个|那条|这套|这件|这双|这个)?/u;
+const WEAR_REQUEST_RE = /(?:今天|明天|出门|待会儿?|一会儿?|现在)?(?:穿|换上|换|背|拎|戴)(?:上|着)?(?:我|哥哥)?(?:之前|上次|刚)?(?:送|买)?(?:你|的)?(?:那件|那双|那个|那条|这套|那套|这件|这双|这个)?/u;
+const SET_WORDS_RE = /(?:套装|那套|这套|搭配|战袍|居家服|睡衣|礼服)/u;
 
 export function detectGiftOrTryonIntent(text, { hasInboundImage = false } = {}) {
   const raw = String(text || '').trim();
@@ -73,7 +79,7 @@ export function detectGiftOrTryonIntent(text, { hasInboundImage = false } = {}) 
     return { kind: null, reason: 'image_without_wardrobe_intent' };
   }
 
-  if (WEAR_REQUEST_RE.test(raw) && FASHION_WORDS_RE.test(raw)) {
+  if (WEAR_REQUEST_RE.test(raw) && (FASHION_WORDS_RE.test(raw) || SET_WORDS_RE.test(raw))) {
     return { kind: 'wear_request', reason: 'text_wear_request' };
   }
   return { kind: null, reason: 'no_match' };
@@ -126,6 +132,8 @@ const WARDROBE_VISION_PROMPT = `你是时尚穿搭单品解析助手。查看这
 {
   "is_fashion_item": true,
   "is_full_outfit": true,
+  "season_group": "spring|summer|autumn|winter|all_season",
+  "occasion": "daily|home|formal",
   "slot": "outerwear|top|bottom_or_dress|shoes|bag|accessory",
   "category": "整套穿搭|外套|上衣|裙子|裤子|鞋子|袜子|包包|配饰",
   "name": "主单品名，或整套合并名（如 蓝白拼色棒球服 + 灰粉百褶短裙 + 过膝袜）",
@@ -204,6 +212,20 @@ export async function analyzeWardrobeItem(buffer, mime = 'image/jpeg', userText 
       const combinedName = pieces.length >= 2
         ? pieces.map(p => p.name).filter(Boolean).slice(0, 3).join(' + ')
         : String(parsed.name || fallbackName).trim();
+      const categoryStr = isFullOutfit ? '整套穿搭' : String(parsed.category || SLOT_LABELS[primarySlot] || '衣服').trim().slice(0, 30);
+      const inferredTax = inferWardrobeTaxonomy({
+        slot: primarySlot,
+        category: categoryStr,
+        name: combinedName,
+        color: parsed.color,
+        material: parsed.material,
+        styleTags: parsed.style_tags,
+        visualPrompt: parsed.visual_prompt,
+      });
+      const rawSeasonGroup = String(parsed.season_group || '').trim().toLowerCase();
+      const rawOccasion = String(parsed.occasion || '').trim().toLowerCase();
+      const seasonGroup = WARDROBE_SEASONS.includes(rawSeasonGroup) ? rawSeasonGroup : inferredTax.seasonGroup;
+      const occasion = WARDROBE_OCCASIONS.includes(rawOccasion) ? rawOccasion : inferredTax.occasion;
 
       const combinedPrompt = pieces.length >= 2
         ? `complete coordinated outfit set: ${pieces.map(p => p.visualPrompt || p.name).filter(Boolean).join('; ')}`
@@ -214,9 +236,11 @@ export async function analyzeWardrobeItem(buffer, mime = 'image/jpeg', userText 
       return {
         isFashionItem: true,
         isFullOutfit,
+        seasonGroup,
+        occasion,
         pieces,
         slot: primarySlot,
-        category: isFullOutfit ? '整套穿搭' : String(parsed.category || SLOT_LABELS[primarySlot] || '衣服').trim().slice(0, 30),
+        category: categoryStr,
         name: combinedName.slice(0, 80),
         color: String(parsed.color || '').trim().slice(0, 30),
         material: String(parsed.material || '').trim().slice(0, 40),
@@ -231,12 +255,16 @@ export async function analyzeWardrobeItem(buffer, mime = 'image/jpeg', userText 
     if (!FASHION_WORDS_RE.test(combined)) return { isFashionItem: false };
     const slot = normalizeWardrobeSlot('', '', combined);
     const isFullOutfit = userSaysFullSet || (/(外套|棒球服|卫衣|衬衫|上衣)/.test(combined) && /(裙|裤)/.test(combined));
+    const categoryStr = isFullOutfit ? '整套穿搭' : (SLOT_LABELS[slot] || '衣服');
+    const inferredTax = inferWardrobeTaxonomy({ slot, category: categoryStr, name: combined, visualPrompt: prose });
     return {
       isFashionItem: true,
       isFullOutfit,
+      seasonGroup: inferredTax.seasonGroup,
+      occasion: inferredTax.occasion,
       pieces: [],
       slot,
-      category: isFullOutfit ? '整套穿搭' : (SLOT_LABELS[slot] || '衣服'),
+      category: categoryStr,
       name: isFullOutfit ? '整套新穿搭' : fallbackName,
       color: '',
       material: '',
@@ -248,12 +276,16 @@ export async function analyzeWardrobeItem(buffer, mime = 'image/jpeg', userText 
     log('warn', `[Wardrobe] Vision 解析失败，走文本兜底: ${e.message}`);
     if (!FASHION_WORDS_RE.test(rawUserText)) return { isFashionItem: false };
     const slot = normalizeWardrobeSlot('', '', rawUserText);
+    const categoryStr = userSaysFullSet ? '整套穿搭' : (SLOT_LABELS[slot] || '衣服');
+    const inferredTax = inferWardrobeTaxonomy({ slot, category: categoryStr, name: fallbackName, giftedNote: rawUserText });
     return {
       isFashionItem: true,
       isFullOutfit: userSaysFullSet,
+      seasonGroup: inferredTax.seasonGroup,
+      occasion: inferredTax.occasion,
       pieces: [],
       slot,
-      category: userSaysFullSet ? '整套穿搭' : (SLOT_LABELS[slot] || '衣服'),
+      category: categoryStr,
       name: fallbackName,
       color: '',
       material: '',
@@ -390,6 +422,35 @@ export function buildTryonPhotoPlan(item, companion = {}, options = {}) {
   };
 }
 
+export function matchWardrobeOutfitSetByText(companionId, text) {
+  const raw = String(text || '').trim();
+  if (!companionId || !raw) return null;
+  const sets = listWardrobeOutfitSets(companionId, { limit: 60 });
+  if (!sets.length) return null;
+  const normRaw = raw.replace(/[「」『』《》“”"'`\s]+/g, '');
+  let best = null;
+  let bestScore = 0;
+  for (const s of sets) {
+    if (!s?.name || !s.items?.length) continue;
+    const normName = String(s.name).replace(/[「」『』《》“”"'`\s]+/g, '');
+    if (!normName || normName.length < 2) continue;
+    let score = 0;
+    if (normRaw.includes(normName)) score = 10 + normName.length;
+    else {
+      const tokens = String(s.name).split(/[\s+·、/]+/).map(t => t.trim()).filter(t => t.length >= 2);
+      const matchedTokens = tokens.filter(t => normRaw.includes(t));
+      if (matchedTokens.length >= 2 || (tokens.length === 1 && matchedTokens.length === 1)) {
+        score = matchedTokens.length * 4;
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = s;
+    }
+  }
+  return bestScore >= 4 ? best : null;
+}
+
 export function matchWardrobeItemByText(companionId, text) {
   const raw = String(text || '').trim();
   if (!companionId || !raw) return null;
@@ -509,6 +570,20 @@ export async function handleInboundWardrobeTurn({
   if (!intent.kind) return null;
 
   if (intent.kind === 'wear_request') {
+    const matchedSet = matchWardrobeOutfitSetByText(companion.id, userText);
+    if (matchedSet) {
+      const wornResult = wearWardrobeOutfitSet(companion.id, matchedSet.id);
+      if (wornResult?.items?.length) {
+        return {
+          intent: 'wear_request',
+          item: wornResult.items[0],
+          items: wornResult.items,
+          outfitSet: wornResult.set,
+          shouldSendTryonPhoto: /拍|看看|自拍|照片|上身/u.test(userText),
+          contextNote: `[系统提示：你已把保存的套装「${wornResult.set.name}」（包含：${wornResult.items.map(i => i.name).join(' + ')}）整套换上了，自然回应并表达喜欢。]`,
+        };
+      }
+    }
     const matched = matchWardrobeItemByText(companion.id, userText);
     if (!matched) return null;
     const worn = wearWardrobeItem(companion.id, matched.id, { replaceAllWearing: isFullOutfitItem(matched) });
@@ -586,6 +661,9 @@ export async function handleInboundWardrobeTurn({
     visualPrompt: parsed.visualPrompt,
     sourceImagePath,
     sourcePublicUrl,
+    seasonGroup: parsed.seasonGroup,
+    occasion: parsed.occasion,
+    isFullOutfit: Boolean(parsed.isFullOutfit),
     giftedBy: 'user',
     giftedNote,
     status,
@@ -771,6 +849,7 @@ const SLOT_LAYER_ROLE = {
  * 判断单品是否为整套穿搭（如 posewear 四季全身搭配、含“+”的组合套装、或连衣裙/礼服）。
  */
 export function isFullOutfitItem(item = {}) {
+  if (item?.is_full_outfit) return true;
   const id = String(item?.id || '');
   const name = String(item?.name || '');
   const category = String(item?.category || '');
