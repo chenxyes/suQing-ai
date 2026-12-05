@@ -59,6 +59,7 @@ import { runAutonomousDouyinTick } from './plugins/publishers/douyin_autonomy.mj
 import { runWardrobeDeliveryTick } from './wardrobe.mjs';
 import { runDailyMorningOotdTick } from './wardrobe_stylist.mjs';
 import { buildWeekendWardrobeBoomerangHint, normalizePresenceMode } from './date_mode.mjs';
+import { refreshLiveWeatherQuietly } from './utils/weather.mjs';
 
 const TZ = 'Asia/Shanghai';
 const TICK_MS = 60_000;
@@ -69,6 +70,7 @@ const MEMORY_ROOT = process.env.USER_MEMORIES_DIR
 
 export function startPlanTasks() {
   log('info', '[PlanTasks] 用户分级定时任务启动');
+  refreshLiveWeatherQuietly();
   tick().catch(err => log('error', `[PlanTasks] tick 异常: ${err.message}`));
   return setInterval(() => {
     tick().catch(err => log('error', `[PlanTasks] tick 异常: ${err.message}`));
@@ -76,6 +78,7 @@ export function startPlanTasks() {
 }
 
 async function tick(now = new Date()) {
+  refreshLiveWeatherQuietly({ now });
   const parts = shanghaiParts(now);
   // 00:15 — 先生成昨日日总结，供 00:30 今日日程读取最近约定与上下文
   await runOnce(parts, 'daily-summary', parts.hour === 0 && parts.minute === 15, () => runDaily(parts.dateKey));

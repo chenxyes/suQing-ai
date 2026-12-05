@@ -31,6 +31,12 @@ import {
 } from './pose_outfit_library.mjs';
 import { isFullOutfitItem, saveWardrobeProductImage, normalizeWardrobeSlot } from './wardrobe.mjs';
 import { readAssetBuffer } from './storage.mjs';
+import {
+  getLiveWeather,
+  getCachedLiveWeather,
+  formatWeatherStylistLine,
+  formatWeatherSummaryShort,
+} from './utils/weather.mjs';
 import { log } from './logger.mjs';
 
 const STYLIST_NOTE_KEY = (companionId) => `wardrobe_stylist_note:${companionId}`;
@@ -58,6 +64,7 @@ export function saveWardrobeStylistNote(companionId, payload) {
     itemIds: Array.isArray(payload.itemIds) ? payload.itemIds : [],
     itemNames: Array.isArray(payload.itemNames) ? payload.itemNames.slice(0, 6) : [],
     occasion: String(payload.occasion || '').trim().slice(0, 40),
+    weather: payload.weather ? String(payload.weather).trim().slice(0, 80) : null,
     decidedAt: payload.decidedAt || new Date().toISOString(),
   };
   setAppSetting(STYLIST_NOTE_KEY(companionId), JSON.stringify(record));
@@ -227,6 +234,65 @@ function pickBalancedNaturalPoses(allPoses = [], limit = 24) {
   return merged;
 }
 
+const WINTER_GARMENT_RE = /羽绒|棉服|棉袄|冲锋衣|羊绒|毛呢大衣|呢子大衣|双排扣大衣|皮草|加绒|摇粒绒|羊羔毛|保暖内衣|厚毛衣|高领毛衣|雪地靴|围巾|毛线帽|针织帽|手套|耳罩|冬季|down jacket|puffer|parka|wool coat|fleece|shearling|snow boots|winter coat|winter/i;
+const SUMMER_GARMENT_RE = /短袖|T恤|背心|吊带|抹胸|无袖|露脐|短裤|热裤|凉鞋|人字拖|拖鞋|防晒衣|夏季|t-shirt|\btee\b|tank top|camisole|sleeveless|crop top|shorts|sandals|summer dress|summer/i;
+const COOL_GARMENT_RE = /风衣|大衣|外套|夹克|西装|皮衣|牛仔外套|针织开衫|开衫|卫衣|毛衣|针织衫|长靴|马丁靴|秋冬|秋季|春季|trench|blazer|cardigan|hoodie|sweater|knitwear|boots/i;
+const ACCESSORY_WINTER_RE = /围巾|毛线帽|针织帽|手套|耳罩|scarf|beanie|gloves/i;
+const LIGHT_OUTERWEAR_RE = /防晒衣|防晒|薄款|轻薄|雪纺|冰丝|蕾丝/i;
+
+function garmentDescriptor(item) {
+  if (!item || typeof item !== 'object') return '';
+  const tags = Array.isArray(item.styleTags)
+    ? item.styleTags.join(' ')
+    : Array.isArray(item.style_tags)
+      ? item.style_tags.join(' ')
+      : String(item.style_tags || '');
+  return [
+    item.name,
+    item.category,
+    item.color,
+    item.material,
+    tags,
+    item.visualPrompt,
+    item.visual_prompt,
+  ].filter(Boolean).join(' ');
+}
+
+export function classifyGarmentWarmth(item) {
+  if (!item || typeof item !== 'object') return 'all';
+  const slot = String(item.slot || '').trim().toLowerCase();
+  const text = garmentDescriptor(item);
+  if (slot === 'bag') return 'all';
+  if (slot === 'accessory') return ACCESSORY_WINTER_RE.test(text) ? 'winter' : 'all';
+  if (WINTER_GARMENT_RE.test(text)) return 'winter';
+  if (SUMMER_GARMENT_RE.test(text) && slot !== 'outerwear' && !/外套|毛衣|秋冬/.test(text)) return 'summer';
+  if (SUMMER_GARMENT_RE.test(text) && LIGHT_OUTERWEAR_RE.test(text)) return 'summer';
+  if (COOL_GARMENT_RE.test(text) || slot === 'outerwear') return 'cool';
+  if (SUMMER_GARMENT_RE.test(text)) return 'summer';
+  return 'all';
+}
+
+export function isGarmentSuitableForWeather(item, { weather = null, season = '春季' } = {}) {
+  const tier = weather?.thermalTier || (season === '冬季' ? 'cold' : season === '夏季' ? 'warm' : 'mild');
+  const warmth = classifyGarmentWarmth(item);
+  const slot = String(item?.slot || '').trim().toLowerCase();
+  const text = garmentDescriptor(item);
+  if (tier === 'warm') {
+    if (warmth === 'winter') return false;
+    if (slot === 'outerwear' && warmth !== 'summer' && !LIGHT_OUTERWEAR_RE.test(text)) return false;
+    return true;
+  }
+  if (tier === 'mild') return warmth !== 'winter';
+  if (tier === 'cold' || tier === 'cool') return warmth !== 'summer';
+  return true;
+}
+
+function isExtremeThermalMismatch(item, { weather = null, season = '春季' } = {}) {
+  const tier = weather?.thermalTier || (season === '冬季' ? 'cold' : season === '夏季' ? 'warm' : 'mild');
+  const warmth = classifyGarmentWarmth(item);
+  return (tier === 'warm' && warmth === 'winter') || (tier === 'cold' && warmth === 'summer');
+}
+
 function currentSeasonZh(now = new Date()) {
   const month = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', month: 'numeric' }).format(now));
   if (month >= 3 && month <= 5) return '春季';
@@ -235,9 +301,18 @@ function currentSeasonZh(now = new Date()) {
   return '冬季';
 }
 
-function pickFallbackOutfitAndPose({ wardrobeItems, presets, poses, expressions = [], companionId = 'anon', season, mood }) {
-  // 优先从衣橱已有且当前没在穿的单品中挑一套新鲜组合；若衣橱单品 < 2 件则从应季灵感库挑一套新衣服
-  const ownedPool = wardrobeItems.filter(it => it.status === 'owned');
+function presetMatchesPreferredSeasons(preset, preferredSeasons = []) {
+  if (!preferredSeasons.length) return false;
+  const tags = Array.isArray(preset?.styleTags) ? preset.styleTags : [];
+  return preferredSeasons.some(s => preset?.color === s || tags.includes(s));
+}
+
+function pickFallbackOutfitAndPose({ wardrobeItems, presets, poses, expressions = [], companionId = 'anon', season, weather = null, mood }) {
+  // 优先从衣橱已有且当前没在穿、且贴合当前天气温区的单品中挑一套新鲜组合；若不足 2 件则从应季灵感库挑一套新衣服
+  const ownedAll = wardrobeItems.filter(it => it.status === 'owned');
+  const ownedSuitable = ownedAll.filter(it => isGarmentSuitableForWeather(it, { weather, season }));
+  const ownedPool = ownedSuitable.length ? ownedSuitable : ownedAll;
+  const preferredSeasons = weather?.preferredSeasons?.length ? weather.preferredSeasons : [season];
   let chosenWardrobeIds = [];
   let chosenPresetId = null;
 
@@ -253,21 +328,25 @@ function pickFallbackOutfitAndPose({ wardrobeItems, presets, poses, expressions 
       if (second) chosenWardrobeIds.push(second.id);
     }
   } else if (presets.length > 0) {
-    const seasonal = presets.filter(p => p.color === season || (p.styleTags || []).includes(season));
-    const pool = seasonal.length ? seasonal : presets;
+    const suitablePresets = presets.filter(p => isGarmentSuitableForWeather(p, { weather, season }));
+    const seasonAndWarmth = suitablePresets.filter(p => presetMatchesPreferredSeasons(p, preferredSeasons));
+    const pool = seasonAndWarmth.length ? seasonAndWarmth : (suitablePresets.length ? suitablePresets : presets);
     const pick = pool[Math.floor(Math.random() * pool.length)];
     chosenPresetId = pick.id;
   } else if (wardrobeItems.length > 0) {
-    chosenWardrobeIds = [wardrobeItems[0].id];
+    const fallbackSuitable = wardrobeItems.filter(it => isGarmentSuitableForWeather(it, { weather, season }));
+    const pick = fallbackSuitable[0] || wardrobeItems[0];
+    chosenWardrobeIds = [pick.id];
   }
 
   const chosenPose = poses.length ? poses[Math.floor(Math.random() * poses.length)] : null;
   const pickedExpr = pickExpressionForMood(mood, companionId, { poseHint: chosenPose?.expressionPrompt || '' })
     || (expressions.length ? expressions[Math.floor(Math.random() * expressions.length)] : null);
   const moodWord = mood || '轻松';
+  const weatherLead = weather ? `${weather.city || '杭州'}今天${weather.conditionZh}${weather.tempC}℃` : `今天是${season}`;
   const note = chosenPresetId
-    ? `今天是${season}，心情${moodWord}，我想试试衣橱灵感库里这身新搭配，再摆个「${chosenPose?.label || '自然'}」姿势拍给你看～`
-    : `今天想换个新鲜感觉，自己从衣橱里挑了这身搭配，配上「${chosenPose?.label || '自然'}」姿势应该挺出片的！`;
+    ? `${weatherLead}，心情${moodWord}，我想试试衣橱灵感库里这身新搭配，再摆个「${chosenPose?.label || '自然'}」姿势拍给你看～`
+    : `${weather ? `${weatherLead}，` : ''}想换个贴合今天天气的新鲜感觉，自己从衣橱里挑了这身搭配，配上「${chosenPose?.label || '自然'}」姿势应该挺出片的！`;
 
   return { chosenWardrobeIds, chosenPresetId, poseId: chosenPose?.id || null, expressionId: pickedExpr?.id || null, note };
 }
@@ -290,17 +369,30 @@ export async function decideSuQingOutfitAndPose(companion, {
   occasion = '',
   allowPresets = true,
   now = new Date(),
+  weather = undefined,
 } = {}, deps = {}) {
   if (!companion?.id) throw new Error('missing companion');
   const season = currentSeasonZh(now);
   const mood = String(companion.current_mood || '开心').trim();
+  const liveWeather = weather !== undefined
+    ? weather
+    : (deps.getWeather
+      ? await deps.getWeather()
+      : (deps.extractJson ? getCachedLiveWeather(now) : await getLiveWeather({ now })));
   const wardrobeItems = listWardrobeItems(companion.id, { status: ['wearing', 'owned'], limit: 40 }) || [];
   const allPresets = allowPresets ? listOutfitPresets() : [];
   const allPoses = listPoses({ kind: 'solo' });
 
-  // 采样候选控制上下文体积；姿势优先筛选自然日常站姿/坐姿全身构图，避开躺卧/后仰/鸭子坐/剧烈扭转等高畸变姿势
-  const seasonalPresets = allPresets.filter(p => p.color === season || (p.styleTags || []).includes(season));
-  const presetPool = [...seasonalPresets.slice(0, 14), ...allPresets.filter(p => !seasonalPresets.includes(p)).slice(0, 10)].slice(0, 20);
+  // 按当前天气温区 + 季节筛选适合穿的衣橱单品与灵感库；只有全库均不匹配时才回退全量，绝不强行反季乱穿
+  const suitableWardrobe = wardrobeItems.filter(it => isGarmentSuitableForWeather(it, { weather: liveWeather, season }));
+  const candidateWardrobe = suitableWardrobe.length ? suitableWardrobe : wardrobeItems;
+
+  const preferredSeasons = liveWeather?.preferredSeasons?.length ? liveWeather.preferredSeasons : [season];
+  const suitablePresets = allPresets.filter(p => isGarmentSuitableForWeather(p, { weather: liveWeather, season }));
+  const presetBasePool = suitablePresets.length ? suitablePresets : allPresets;
+  const seasonalPresets = presetBasePool.filter(p => presetMatchesPreferredSeasons(p, preferredSeasons));
+  const otherSuitablePresets = presetBasePool.filter(p => !seasonalPresets.includes(p));
+  const presetPool = [...seasonalPresets.slice(0, 16), ...otherSuitablePresets].slice(0, 20);
   const posePool = pickBalancedNaturalPoses(allPoses, 24);
   const exprPool = listPhotogenicExpressionsForMood(mood, 16);
 
@@ -316,8 +408,9 @@ export async function decideSuQingOutfitAndPose(companion, {
   const callStructured = deps.extractJson
     ? (sys, user, opts) => deps.extractJson(`${sys}\n\n${user}`, opts)
     : (sys, user, opts) => extractStructuredInfo(sys, user, opts);
-  if (wardrobeItems.length > 0 || presetPool.length > 0) {
-    const closetSummary = wardrobeItems.slice(0, 20).map(it =>
+  const weatherLine = formatWeatherStylistLine(liveWeather);
+  if (candidateWardrobe.length > 0 || presetPool.length > 0) {
+    const closetSummary = candidateWardrobe.slice(0, 20).map(it =>
       `id:${it.id} [${it.slot}/${it.status}/穿${it.wear_count || 0}次${it.gifted_by === 'user' ? '/他送的' : ''}] ${it.name}${it.color ? `(${it.color})` : ''}`,
     ).join('\n');
     const presetSummary = presetPool.map(p =>
@@ -330,10 +423,13 @@ export async function decideSuQingOutfitAndPose(companion, {
       `expr:${e.id} [${e.emotion}${e.intensity ? `/${e.intensity}` : ''}] ${e.label}`,
     ).join('\n');
 
+    const weatherClause = weatherLine
+      ? `当前天气与体感（${weatherLine}）`
+      : `当前季节（${season}）`;
     const stylistSystemPrompt = '你是衣橱主理人穿搭决策助手。只输出严格 JSON，不要额外解释或代码块。';
     const prompt = [
-      `你是${companion.name || '苏晴'}，现在是你自己衣橱的主理人。请结合当前季节（${season}）、你现在的心情（${mood}）${todayScheduleText ? `、今日安排（${todayScheduleText}）` : ''}${occasion ? `、对方提到的场景需求（${occasion}）` : ''}，自主决定今天要穿哪一套衣服（可从已有衣橱挑 1-3 件不同槽位叠穿，也可以直接从灵感库挑一套新衣服），并选一个最搭的拍照姿势${exprPool.length ? '与面部表情' : ''}！`,
-      '原则：尽量换一身和当前在穿不同的新鲜造型；如果有他送过但好久没穿的宝贝可以优先宠幸。',
+      `你是${companion.name || '苏晴'}，现在是你自己衣橱的主理人。请结合${weatherClause}、你现在的心情（${mood}）${todayScheduleText ? `、今日安排（${todayScheduleText}）` : ''}${occasion ? `、对方提到的场景需求（${occasion}）` : ''}，自主决定今天要穿哪一套衣服（可从已有衣橱挑 1-3 件不同槽位叠穿，也可以直接从灵感库挑一套新衣服），并选一个最搭的拍照姿势${exprPool.length ? '与面部表情' : ''}！`,
+      '原则：尽量换一身和当前在穿不同的新鲜造型；穿衣必须符合当前气温与天气，绝不反季乱穿（冷天不穿清凉夏装，热天不穿厚冬装）；搭配想法里可以自然带一句天气/冷暖感受；如果有他送过但好久没穿且符合当前气温的宝贝可以优先宠幸。',
       closetSummary ? `【你已有衣橱】\n${closetSummary}` : '【你已有衣橱】暂时空着，请直接从灵感库选一套。',
       presetSummary ? `【服装灵感库】\n${presetSummary}` : '',
       poseSummary ? `【姿势库】\n${poseSummary}` : '',
@@ -346,9 +442,18 @@ export async function decideSuQingOutfitAndPose(companion, {
       const raw = await callStructured(stylistSystemPrompt, prompt, { maxTokens: 320, temperature: 0.7 });
       const parsed = parseStylistJson(typeof raw === 'string' ? raw : JSON.stringify(raw || ''));
       if (parsed && typeof parsed === 'object') {
-        const validIds = Array.isArray(parsed.wardrobe_ids)
+        const rawValidIds = Array.isArray(parsed.wardrobe_ids)
           ? parsed.wardrobe_ids.map(Number).filter(id => wardrobeItems.some(w => w.id === id))
           : [];
+        const suitableValidIds = suitableWardrobe.length
+          ? rawValidIds.filter(id => suitableWardrobe.some(w => w.id === id))
+          : rawValidIds;
+        const validIds = suitableValidIds.length > 0
+          ? suitableValidIds
+          : rawValidIds.filter(id => {
+              const item = wardrobeItems.find(w => w.id === id);
+              return item && !isExtremeThermalMismatch(item, { weather: liveWeather, season });
+            });
         const validPreset = typeof parsed.preset_id === 'string' && presetPool.some(p => p.id === parsed.preset_id)
           ? parsed.preset_id
           : null;
@@ -375,12 +480,13 @@ export async function decideSuQingOutfitAndPose(companion, {
 
   if (!decision) {
     decision = pickFallbackOutfitAndPose({
-      wardrobeItems,
+      wardrobeItems: candidateWardrobe,
       presets: presetPool,
       poses: posePool,
       expressions: exprPool,
       companionId: companion.id,
       season,
+      weather: liveWeather,
       mood,
     });
   }
@@ -454,6 +560,7 @@ export async function decideSuQingOutfitAndPose(companion, {
     itemIds: appliedItems.map(i => i.id),
     itemNames: appliedItems.map(i => i.name),
     occasion,
+    weather: liveWeather ? formatWeatherSummaryShort(liveWeather) : null,
     decidedAt: now.toISOString(),
   });
 
@@ -463,6 +570,7 @@ export async function decideSuQingOutfitAndPose(companion, {
     pose: chosenPose,
     expression: chosenExpression,
     stylistNote: stylistRecord,
+    weather: liveWeather || null,
   };
 }
 

@@ -16,6 +16,7 @@
 // companion.mjs 零依赖纯函数）；检测与状态在 src/minor_guard.mjs。
 import { activityAt, dayPeriod, shanghaiMessageTime } from './activity_time.mjs';
 import { isMemoryRecallable } from './memory_admission.mjs';
+import { getCachedLiveWeather, formatWeatherChatFact } from './utils/weather.mjs';
 
 function buildSafeModePromptSection(c) {
   const name = c?.name || '她';
@@ -134,7 +135,7 @@ export function buildFirstTurnHint(companion) {
 }
 
 // ─── 主函数 ───────────────────────────────────────────────────────────────────
-export function buildSystemPrompt(companion, { memories = [], userProfile = null, recentTurns = [], longTermDigest = null, promptMode = 'reply', dailySchedule = null, recentSchedules = null, personaFacts = null, preferences = null, shapingHint = '', worksHint = '', openLoopsHint = '', wardrobeHint = '', presenceHint = '', dateModeHint = '', locale = null, behaviorPlan = null, now = new Date(), userText = '' } = {}) {
+export function buildSystemPrompt(companion, { memories = [], userProfile = null, recentTurns = [], longTermDigest = null, promptMode = 'reply', dailySchedule = null, recentSchedules = null, personaFacts = null, preferences = null, shapingHint = '', worksHint = '', openLoopsHint = '', wardrobeHint = '', presenceHint = '', dateModeHint = '', weatherHint = '', locale = null, behaviorPlan = null, now = new Date(), userText = '' } = {}) {
   memories = memories.filter(isMemoryRecallable);
   const c     = companion;
   const parts = [];
@@ -143,6 +144,10 @@ export function buildSystemPrompt(companion, { memories = [], userProfile = null
   const activity = activityAt(c, dailySchedule, now, userText);
   const tc = buildTimeAwarenessBlock(now);
   parts.push(tc);
+  const effectiveWeatherHint = (weatherHint && typeof weatherHint === 'string' && weatherHint.trim())
+    ? weatherHint.trim()
+    : formatWeatherChatFact(getCachedLiveWeather(now));
+  if (effectiveWeatherHint) parts.push(effectiveWeatherHint);
 
   // ── 1. 核心身份 ──────────────────────────────────────────────────────────────
   const roleTag = c.role_title ? `（${c.role_title}）` : '';
