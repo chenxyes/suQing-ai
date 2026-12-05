@@ -245,6 +245,9 @@ jobs:
       - name: v2.1 季节大类衣橱 + 三场合闭环 + 赛博朋克套装系统回归
         run: node scripts/wardrobe_sets_v2_check.mjs
 
+      - name: v2.2 赛博试衣间 17 细分槽位 + 自动 2-Pass + 多生图引擎回归
+        run: node scripts/cyber_fitting_room_v22_check.mjs
+
       - name: current_works 真实性验证双闸（v1.21.4 PR-W1 红验①②③ + 虚构书拦截）
         run: node scripts/current_works_smoke.mjs
 

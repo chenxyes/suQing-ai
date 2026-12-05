@@ -15,7 +15,8 @@
  */
 
 import { log } from '../logger.mjs';
-import { customImage, customProviderStatus, readProviderSetting } from './custom.mjs';
+import { getAppSetting, setAppSetting, deleteAppSetting } from '../db.mjs';
+import { customImage, customProviderStatus, readProviderSetting, validateCustomConfig } from './custom.mjs';
 const setting = readProviderSetting;
 const active = () => (setting('IMAGE_PROVIDER') || 'zhipu').toLowerCase();
 
@@ -133,14 +134,16 @@ async function wenxinGenerate(prompt, size) {
 }
 
 // ─── OpenAI DALL-E / gpt-image-1 ─────────────────────────────────────────
-async function openaiGenerate(prompt, size) {
-  const key = process.env.OPENAI_API_KEY;
+async function openaiGenerate(prompt, size, thirdArg = null) {
+  const opts = thirdArg && typeof thirdArg === 'object' && !Array.isArray(thirdArg) ? thirdArg : {};
+  const key = opts.apiKey || process.env.OPENAI_API_KEY;
   if (!key) throw new Error('OPENAI_API_KEY 未配置');
-  const model = process.env.IMAGE_MODEL || 'gpt-image-1';
+  const model = opts.model || process.env.IMAGE_MODEL || 'gpt-image-1';
+  const base = String(opts.baseURL || 'https://api.openai.com/v1').replace(/\/+$/, '');
   size = /dall-e/i.test(model)
     ? bestFitSize(size, { square: '1024x1024', portrait: '1024x1792', landscape: '1792x1024' })
     : bestFitSize(size, { square: '1024x1024', portrait: '1024x1536', landscape: '1536x1024' });
-  const resp = await fetch('https://api.openai.com/v1/images/generations', {
+  const resp = await fetch(`${base}/images/generations`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ model, prompt, size, n: 1 }),
@@ -152,6 +155,45 @@ async function openaiGenerate(prompt, size) {
   if (data?.data?.[0]?.url) return data.data[0].url;
   if (data?.data?.[0]?.b64_json) return `data:image/png;base64,${data.data[0].b64_json}`;
   throw new Error('OpenAI 响应无 URL/base64');
+}
+
+// ─── xAI Grok Imagine（支持原生与中转；自动兼容单图编辑/文生图） ─────────────
+async function xaiGenerate(prompt, size, thirdArg = null) {
+  const isObj = thirdArg && typeof thirdArg === 'object' && !Array.isArray(thirdArg);
+  const opts = isObj ? thirdArg : {};
+  const refInput = isObj ? opts.referenceImage : thirdArg;
+  const refs = Array.isArray(refInput) ? refInput.filter(Boolean) : (refInput ? [refInput] : []);
+  const key = String(opts.apiKey || process.env.XAI_API_KEY || '').trim();
+  if (!key) throw new Error('XAI_API_KEY 未配置');
+  const baseURL = String(opts.baseURL || process.env.XAI_BASE_URL || 'https://api.x.ai/v1').trim().replace(/\/+$/, '');
+  const model = String(opts.model || process.env.XAI_IMAGE_MODEL || 'grok-2-image').trim();
+  const editMode = ['multi', 'single', 'none'].includes(opts.editMode) ? opts.editMode : 'single';
+
+  if (refs.length > 0 && editMode !== 'none') {
+    const refSlice = editMode === 'single' ? refs.slice(0, 1) : refs;
+    try {
+      return await customImage(prompt, size, {
+        referenceImage: refSlice,
+        model,
+        editMode,
+        configOverride: { baseURL, apiKey: key, model },
+      });
+    } catch (err) {
+      log('warn', `[image] xAI edit/custom fallback to native generations: ${err.message.slice(0, 120)}`);
+    }
+  }
+
+  const resp = await fetch(`${baseURL}/images/generations`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model, prompt, n: 1 }),
+    signal: AbortSignal.timeout(90_000),
+  });
+  if (!resp.ok) throw new Error(`xAI HTTP ${resp.status}: ${(await resp.text()).slice(0, 200)}`);
+  const data = await resp.json();
+  if (data?.data?.[0]?.url) return data.data[0].url;
+  if (data?.data?.[0]?.b64_json) return `data:image/png;base64,${data.data[0].b64_json}`;
+  throw new Error('xAI 响应无 URL/base64');
 }
 
 // ─── OpenRouter 聚合（图像生成走 chat completions + modalities） ──────────
@@ -280,6 +322,7 @@ async function ai302Generate(prompt, size, refImage = null) {
 
 const REGISTRY = {
   custom: customImage,
+  xai: xaiGenerate,
   zhipu: zhipuGenerate,
   qwen: qwenGenerate,
   doubao: doubaoGenerate,
@@ -289,9 +332,221 @@ const REGISTRY = {
   '302ai': ai302Generate,
 };
 
+export const IMAGE_PROFILE_PROVIDERS = Object.freeze([
+  'custom',
+  'xai',
+  'openai',
+  'openrouter',
+  '302ai',
+  'zhipu',
+  'qwen',
+  'doubao',
+  'wenxin',
+]);
+
+const IMAGE_PROFILES_META_KEY = 'IMAGE_PROFILES_JSON';
+const imageProfileKeySettingId = id => `IMAGE_PROFILE_KEY:${id}`;
+
+const PROVIDER_ENV_KEY_MAP = Object.freeze({
+  xai: 'XAI_API_KEY',
+  zhipu: 'ZHIPU_API_KEY',
+  qwen: 'QWEN_API_KEY',
+  doubao: 'DOUBAO_API_KEY',
+  wenxin: 'WENXIN_API_KEY',
+  openai: 'OPENAI_API_KEY',
+  openrouter: 'OPENROUTER_API_KEY',
+  '302ai': 'AI302_API_KEY',
+});
+
+function maskSecretValue(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.length <= 8) return '***';
+  return `${s.slice(0, 4)}…${s.slice(-4)}`;
+}
+
+function readStoredProfilesMeta() {
+  const raw = getAppSetting(IMAGE_PROFILES_META_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter(p => p && typeof p === 'object' && p.id) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredProfilesMeta(list) {
+  setAppSetting(IMAGE_PROFILES_META_KEY, JSON.stringify(list));
+}
+
+function readProfileSecretKey(profile) {
+  if (!profile?.id) return '';
+  const stored = getAppSetting(imageProfileKeySettingId(profile.id));
+  if (stored && String(stored).trim()) return String(stored).trim();
+  const envName = PROVIDER_ENV_KEY_MAP[profile.provider];
+  return envName ? String(process.env[envName] || '').trim() : '';
+}
+
+function sanitizeImageProfile(meta) {
+  const rawKey = readProfileSecretKey(meta);
+  const provider = IMAGE_PROFILE_PROVIDERS.includes(meta.provider) ? meta.provider : 'custom';
+  const baseUrl = String(meta.base_url || '').trim();
+  const model = String(meta.model || '').trim();
+  const keyConfigured = Boolean(rawKey);
+  const configured = Boolean(keyConfigured && model && (provider !== 'custom' || baseUrl));
+  return {
+    id: meta.id,
+    name: String(meta.name || meta.model || meta.id).trim(),
+    provider,
+    base_url: baseUrl,
+    model,
+    edit_mode: ['multi', 'single', 'none'].includes(meta.edit_mode) ? meta.edit_mode : 'multi',
+    style_hint: String(meta.style_hint || '').trim(),
+    key_configured: keyConfigured,
+    masked_key: maskSecretValue(rawKey),
+    is_builtin: false,
+    configured,
+    created_at: meta.created_at || null,
+    updated_at: meta.updated_at || null,
+  };
+}
+
+function buildBuiltinDefaultProfile() {
+  const info = getActiveImageProvider();
+  const caps = getImageProviderCapabilities(info.id);
+  return {
+    id: 'default',
+    name: `全局默认（${info.id} · ${info.model}）`,
+    provider: info.id,
+    base_url: info.id === 'custom' ? (setting('IMAGE_BASE_URL') || '') : '',
+    model: info.model,
+    edit_mode: caps.multiReferenceImage ? 'multi' : 'none',
+    style_hint: '跟随系统主生图配置',
+    key_configured: info.configured,
+    masked_key: info.configured ? '已配置' : '',
+    is_builtin: true,
+    configured: info.configured,
+    created_at: null,
+    updated_at: null,
+  };
+}
+
+export function listImageProfiles({ includeBuiltinDefault = true } = {}) {
+  const customList = readStoredProfilesMeta().map(sanitizeImageProfile);
+  return includeBuiltinDefault ? [buildBuiltinDefaultProfile(), ...customList] : customList;
+}
+
+export function getImageProfileCapabilities(profileId = null) {
+  const pid = String(profileId || '').trim();
+  if (!pid || pid === 'default') {
+    const info = getActiveImageProvider();
+    const caps = getImageProviderCapabilities(info.id);
+    return {
+      profileId: 'default',
+      provider: info.id,
+      model: info.model,
+      editMode: caps.multiReferenceImage ? 'multi' : 'none',
+    };
+  }
+  const found = readStoredProfilesMeta().find(p => p.id === pid);
+  if (!found) {
+    const info = getActiveImageProvider();
+    const caps = getImageProviderCapabilities(info.id);
+    return {
+      profileId: 'default',
+      provider: info.id,
+      model: info.model,
+      editMode: caps.multiReferenceImage ? 'multi' : 'none',
+    };
+  }
+  return {
+    profileId: found.id,
+    provider: found.provider,
+    model: found.model,
+    editMode: ['multi', 'single', 'none'].includes(found.edit_mode)
+      ? found.edit_mode
+      : (found.provider === 'xai' ? 'single' : 'multi'),
+  };
+}
+
+export function saveImageProfile(input = {}) {
+  const rawId = String(input.id || '').trim();
+  const isNew = !rawId;
+  const id = isNew
+    ? `imgp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+    : rawId;
+  if (!/^[a-zA-Z0-9_-]{2,48}$/.test(id) || id === 'default') {
+    throw new Error('生图配置 ID 仅支持 2-48 位字母/数字/_/-，且不能为 default');
+  }
+
+  const list = readStoredProfilesMeta();
+  const idx = list.findIndex(p => p.id === id);
+  const prev = idx >= 0 ? list[idx] : null;
+
+  const provider = IMAGE_PROFILE_PROVIDERS.includes(String(input.provider || prev?.provider || '').trim().toLowerCase())
+    ? String(input.provider || prev?.provider).trim().toLowerCase()
+    : 'custom';
+  const name = String(input.name ?? prev?.name ?? '').trim().slice(0, 40);
+  if (!name) throw new Error('请填写引擎名称（如：GPT 精准叠穿 / Grok 氛围大片）');
+  const model = String(input.model ?? prev?.model ?? '').trim().slice(0, 120);
+  if (!model || /[\x00-\x1f\x7f]/.test(model)) throw new Error('请填写有效的模型 ID');
+  const baseUrl = String(input.base_url ?? prev?.base_url ?? '').trim().slice(0, 300);
+  const editMode = ['multi', 'single', 'none'].includes(input.edit_mode)
+    ? input.edit_mode
+    : (prev?.edit_mode || (provider === 'xai' ? 'single' : 'multi'));
+  const styleHint = String(input.style_hint ?? prev?.style_hint ?? '').trim().slice(0, 120);
+
+  const inputKey = typeof input.api_key === 'string' ? input.api_key.trim() : '';
+  const existingKey = prev ? readProfileSecretKey({ id, provider }) : '';
+  const envFallbackKey = PROVIDER_ENV_KEY_MAP[provider] ? String(process.env[PROVIDER_ENV_KEY_MAP[provider]] || '').trim() : '';
+  const finalKey = inputKey || existingKey || envFallbackKey;
+
+  if (provider === 'custom') {
+    if (!baseUrl) throw new Error('自定义 OpenAI 兼容中转必须填写 Base URL');
+    if (!finalKey) throw new Error('请填写 API Key');
+    validateCustomConfig({ baseURL: baseUrl, apiKey: finalKey, model });
+  } else {
+    if (baseUrl) validateCustomConfig({ baseURL: baseUrl, apiKey: finalKey || 'placeholder_key', model });
+    if (!finalKey) throw new Error(`请填写 ${provider} API Key`);
+  }
+
+  const nowIso = new Date().toISOString();
+  const meta = {
+    id,
+    name,
+    provider,
+    base_url: baseUrl,
+    model,
+    edit_mode: editMode,
+    style_hint: styleHint,
+    created_at: prev?.created_at || nowIso,
+    updated_at: nowIso,
+  };
+  if (inputKey) {
+    setAppSetting(imageProfileKeySettingId(id), inputKey, { secret: 1 });
+  }
+  if (idx >= 0) list[idx] = meta;
+  else list.push(meta);
+  writeStoredProfilesMeta(list);
+  return sanitizeImageProfile(meta);
+}
+
+export function deleteImageProfile(profileId) {
+  const pid = String(profileId || '').trim();
+  if (!pid || pid === 'default') return false;
+  const list = readStoredProfilesMeta();
+  const next = list.filter(p => p.id !== pid);
+  if (next.length === list.length) return false;
+  writeStoredProfilesMeta(next);
+  deleteAppSetting(imageProfileKeySettingId(pid));
+  return true;
+}
+
 /**
  * 统一生图接口。返回图片 URL（或 base64 data URL）。
  * v1.10.52: 所有 provider 输出后自动过 beautify 滤镜（可 IMAGE_BEAUTIFY_ENABLED=false 关）。
+ * v2.2: 支持通过 imageProfileId 动态切换不同生图引擎与兼容模式。
  */
 export async function imageGenerate(prompt, {
   size = '1024x1024',
@@ -300,21 +555,74 @@ export async function imageGenerate(prompt, {
   inputFidelity = null,
   background = null,
   skipBeautify = false,
+  imageProfileId = null,
 } = {}) {
-  const ACTIVE = active();
-  const fn = REGISTRY[ACTIVE];
-  if (!fn) throw new Error(`未知 IMAGE_PROVIDER=${ACTIVE}。可选：${Object.keys(REGISTRY).join(', ')}`);
-  log('debug', `[image] provider=${ACTIVE} size=${size}${model ? ` model=${model}` : ''}${referenceImage ? ' (i2i)' : ''}`);
-  // custom 支持完整 options 对象（referenceImage / model / inputFidelity / background），其他 provider 维持第三参 referenceImage
-  const thirdArg = ACTIVE === 'custom'
-    ? {
-        referenceImage,
-        ...(model ? { model } : {}),
-        ...(inputFidelity ? { inputFidelity } : {}),
-        ...(background ? { background } : {}),
-      }
-    : referenceImage;
-  const rawUrl = await fn(prompt, size, thirdArg);
+  let rawUrl;
+  const pid = String(imageProfileId || '').trim();
+  const profileMeta = pid && pid !== 'default'
+    ? readStoredProfilesMeta().find(p => p.id === pid)
+    : null;
+
+  if (profileMeta) {
+    const profileKey = readProfileSecretKey(profileMeta);
+    const effectiveModel = model || profileMeta.model;
+    const editMode = ['multi', 'single', 'none'].includes(profileMeta.edit_mode) ? profileMeta.edit_mode : 'multi';
+    const rawRefs = Array.isArray(referenceImage) ? referenceImage.filter(Boolean) : (referenceImage ? [referenceImage] : []);
+    const boundedRef = editMode === 'none'
+      ? null
+      : (editMode === 'single' ? (rawRefs[0] || null) : referenceImage);
+    const effectivePrompt = profileMeta.style_hint && !/跟随/.test(profileMeta.style_hint)
+      ? `${prompt}\n[STYLE PREFERENCE]: ${profileMeta.style_hint}`
+      : prompt;
+    log('debug', `[image] profile=${profileMeta.id} provider=${profileMeta.provider} model=${effectiveModel} editMode=${editMode}`);
+
+    if (profileMeta.provider === 'custom' || (profileMeta.base_url && profileMeta.provider !== 'xai')) {
+      rawUrl = await customImage(effectivePrompt, size, {
+        referenceImage: boundedRef,
+        model: effectiveModel,
+        inputFidelity,
+        background,
+        editMode,
+        configOverride: { baseURL: profileMeta.base_url, apiKey: profileKey, model: effectiveModel },
+      });
+    } else if (profileMeta.provider === 'xai') {
+      rawUrl = await xaiGenerate(effectivePrompt, size, {
+        referenceImage: boundedRef,
+        model: effectiveModel,
+        apiKey: profileKey,
+        baseURL: profileMeta.base_url || undefined,
+        editMode,
+      });
+    } else if (profileMeta.provider === 'openai') {
+      rawUrl = await openaiGenerate(effectivePrompt, size, {
+        apiKey: profileKey,
+        model: effectiveModel,
+        baseURL: profileMeta.base_url || undefined,
+      });
+    } else {
+      const fnProfile = REGISTRY[profileMeta.provider];
+      if (!fnProfile) throw new Error(`未知生图引擎类型 ${profileMeta.provider}`);
+      rawUrl = await fnProfile(effectivePrompt, size, boundedRef);
+    }
+  } else {
+    if (pid && pid !== 'default') {
+      log('warn', `[image] profile=${pid} 不存在，自动回退全局默认生图引擎`);
+    }
+    const ACTIVE = active();
+    const fn = REGISTRY[ACTIVE];
+    if (!fn) throw new Error(`未知 IMAGE_PROVIDER=${ACTIVE}。可选：${Object.keys(REGISTRY).join(', ')}`);
+    log('debug', `[image] provider=${ACTIVE} size=${size}${model ? ` model=${model}` : ''}${referenceImage ? ' (i2i)' : ''}`);
+    const thirdArg = ACTIVE === 'custom'
+      ? {
+          referenceImage,
+          ...(model ? { model } : {}),
+          ...(inputFidelity ? { inputFidelity } : {}),
+          ...(background ? { background } : {}),
+        }
+      : referenceImage;
+    rawUrl = await fn(prompt, size, thirdArg);
+  }
+
   if (skipBeautify) return rawUrl;
   // v1.10.52: 全局美颜后处理。失败时静默返回原 url。
   try {
@@ -328,7 +636,7 @@ export async function imageGenerate(prompt, {
 
 export function getActiveImageProvider() {
   const id = active();
-  const keys = { zhipu: 'ZHIPU_API_KEY', qwen: 'QWEN_API_KEY', doubao: 'DOUBAO_API_KEY', wenxin: 'WENXIN_API_KEY', openai: 'OPENAI_API_KEY', openrouter: 'OPENROUTER_API_KEY', '302ai': 'AI302_API_KEY' };
+  const keys = { zhipu: 'ZHIPU_API_KEY', qwen: 'QWEN_API_KEY', doubao: 'DOUBAO_API_KEY', wenxin: 'WENXIN_API_KEY', openai: 'OPENAI_API_KEY', openrouter: 'OPENROUTER_API_KEY', '302ai': 'AI302_API_KEY', xai: 'XAI_API_KEY' };
   const key = process.env[keys[id]] || (id === 'qwen' ? process.env.DASHSCOPE_API_KEY : '');
   const configured = id === 'custom' ? customProviderStatus('image').configured
     : Boolean(key?.trim() && (id !== 'doubao' || process.env.IMAGE_MODEL?.trim()));

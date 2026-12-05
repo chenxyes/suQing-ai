@@ -274,8 +274,21 @@ export function classifyGarmentWarmth(item) {
   if (!item || typeof item !== 'object') return 'all';
   const slot = String(item.slot || '').trim().toLowerCase();
   const text = garmentDescriptor(item);
-  if (slot === 'bag') return 'all';
-  if (slot === 'accessory') return ACCESSORY_WINTER_RE.test(text) ? 'winter' : 'all';
+  if (slot === 'bag' || slot === 'eyewear' || slot === 'earrings' || slot === 'hair_acc' || slot === 'safety_shorts' || slot === 'inner_bottom') {
+    return 'all';
+  }
+  if (slot === 'accessory' || slot === 'headwear' || slot === 'neckwear' || slot === 'hand_acc') {
+    return ACCESSORY_WINTER_RE.test(text) ? 'winter' : 'all';
+  }
+  if (slot === 'tights') {
+    return (LINED_WINTER_RE.test(text) || WINTER_GARMENT_RE.test(text)) ? 'winter' : 'summer';
+  }
+  if (slot === 'socks') {
+    return (LINED_WINTER_RE.test(text) || /毛线|羊毛|羊绒|厚袜/.test(text)) ? 'winter' : 'all';
+  }
+  if (slot === 'inner_top') {
+    return (LINED_WINTER_RE.test(text) || WINTER_GARMENT_RE.test(text)) ? 'winter' : 'all';
+  }
   if (BARE_STOCKINGS_RE.test(text) && !LINED_WINTER_RE.test(text) && !WINTER_GARMENT_RE.test(text)) return 'summer';
   if (WINTER_GARMENT_RE.test(text)) return 'winter';
   if (SUMMER_GARMENT_RE.test(text) && slot !== 'outerwear' && !/外套|毛衣|针织|丝绒|毛绒|秋冬|冬季/.test(text)) return 'summer';

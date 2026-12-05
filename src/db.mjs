@@ -54,6 +54,7 @@ export function getDb() {
     migrateP2Tables();
     migrateWardrobePresetId();
     migrateWardrobeV2();
+    migrateWardrobeV22();
     migrateDiary();
     migrateReminderPush();
     migrateProactiveDailyTarget();
@@ -1567,6 +1568,47 @@ function migrateWardrobeV2() {
       tx();
     }
   } catch { /* non-blocking backfill */ }
+}
+
+function migrateWardrobeV22() {
+  addColIfMissing('companion_wardrobe', 'is_inner_visible', 'INTEGER NOT NULL DEFAULT 0');
+  addColIfMissing('companion_wardrobe_sets', 'preferred_image_profile_id', 'TEXT DEFAULT NULL');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_wardrobe_comp_slot_status ON companion_wardrobe(companion_id, slot, status)');
+
+  // 仅对历史旧槽位且未设 preset_id 的散件做保守一次性细分归位（不改动套装和已手动细分项）
+  try {
+    const rows = db.prepare(`
+      SELECT id, slot, name, category, is_full_outfit
+      FROM companion_wardrobe
+      WHERE (preset_id IS NULL OR preset_id = '')
+        AND COALESCE(is_full_outfit, 0) = 0
+        AND slot IN ('shoes', 'accessory', 'top')
+    `).all();
+    const upd = db.prepare('UPDATE companion_wardrobe SET slot = ? WHERE id = ?');
+    const tx = db.transaction(() => {
+      for (const row of rows) {
+        const sig = `${row.name || ''} ${row.category || ''}`;
+        let nextSlot = null;
+        if (row.slot === 'shoes') {
+          if (/丝袜|连裤袜|光腿神器|打底袜/u.test(sig) && !/靴|鞋/u.test(sig)) {
+            nextSlot = 'tights';
+          } else if (/堆堆袜|运动袜|中筒袜|过膝袜|船袜|袜子/u.test(sig) && !/靴|鞋/u.test(sig)) {
+            nextSlot = 'socks';
+          }
+        } else if (row.slot === 'accessory') {
+          if (/围巾|丝巾|项链|锁骨链|领结|choker/i.test(sig)) {
+            nextSlot = 'neckwear';
+          } else if (/手套|手链|手表|戒指/u.test(sig)) {
+            nextSlot = 'hand_acc';
+          }
+        } else if (row.slot === 'top' && /手套/u.test(sig) && !/衬衫|上衣|毛衣|卫衣|连衣裙|外套|鞋|靴/u.test(sig)) {
+          nextSlot = 'hand_acc';
+        }
+        if (nextSlot && nextSlot !== row.slot) upd.run(nextSlot, row.id);
+      }
+    });
+    tx();
+  } catch { /* non-blocking migration */ }
 }
 
 function migratePendingBindSessions() {
@@ -4643,7 +4685,32 @@ export function getCompanionGifts(companionId, limit = 50) {
 }
 
 // ─── digital wardrobe (clothes / bags / shoes / accessories) ─────────────────
-export const WARDROBE_SLOTS = Object.freeze(['outerwear', 'top', 'bottom_or_dress', 'shoes', 'bag', 'accessory']);
+export const WARDROBE_SLOTS = Object.freeze([
+  'headwear',
+  'hair_acc',
+  'eyewear',
+  'earrings',
+  'inner_top',
+  'top',
+  'outerwear',
+  'inner_bottom',
+  'safety_shorts',
+  'bottom_or_dress',
+  'tights',
+  'socks',
+  'shoes',
+  'neckwear',
+  'hand_acc',
+  'bag',
+  'accessory',
+]);
+export const WARDROBE_MULTI_EQUIP_LIMITS = Object.freeze({
+  hair_acc: 3,
+  neckwear: 2,
+  hand_acc: 3,
+  accessory: 3,
+});
+export const WARDROBE_INNER_SLOTS = Object.freeze(['inner_top', 'inner_bottom', 'safety_shorts']);
 export const WARDROBE_STATUSES = Object.freeze(['tryon_only', 'in_transit', 'owned', 'wearing', 'archived']);
 export const WARDROBE_SEASONS = Object.freeze(['spring', 'summer', 'autumn', 'winter', 'all_season']);
 export const WARDROBE_OCCASIONS = Object.freeze(['daily', 'home', 'formal']);
@@ -4735,6 +4802,7 @@ function parseWardrobeRow(row) {
     season_group: WARDROBE_SEASONS.includes(row.season_group) ? row.season_group : inferred.seasonGroup,
     occasion: WARDROBE_OCCASIONS.includes(row.occasion) ? row.occasion : inferred.occasion,
     is_full_outfit: Boolean(row.is_full_outfit),
+    is_inner_visible: Boolean(row.is_inner_visible),
     turntable_video_path: row.turntable_video_path || null,
     turntable_public_url: row.turntable_public_url || null,
     model_3d_path: row.model_3d_path || null,
@@ -4767,6 +4835,7 @@ export function createWardrobeItem({
   seasonGroup = null,
   occasion = null,
   isFullOutfit = null,
+  isInnerVisible = false,
   replaceAllWearing = false,
   replaceSlots = null,
 } = {}) {
@@ -4813,11 +4882,7 @@ export function createWardrobeItem({
           `).run(companionId, ...validSlots);
         }
       } else {
-        db.prepare(`
-          UPDATE companion_wardrobe
-          SET status = 'owned', updated_at = CURRENT_TIMESTAMP
-          WHERE companion_id = ? AND slot = ? AND status = 'wearing'
-        `).run(companionId, safeSlot);
+        clearExcessSlotItems(db, companionId, safeSlot);
       }
     }
     const info = db.prepare(`
@@ -4825,9 +4890,9 @@ export function createWardrobeItem({
         (companion_id, slot, category, name, color, material, style_tags, visual_prompt,
          source_image_path, tryon_image_path, source_public_url, tryon_public_url,
          turntable_video_path, turntable_public_url, model_3d_path, model_3d_public_url, preset_id,
-         season_group, occasion, is_full_outfit,
+         season_group, occasion, is_full_outfit, is_inner_visible,
          gifted_by, gifted_note, status, eta_at, wear_count, last_worn_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       companionId,
       safeSlot,
@@ -4849,6 +4914,7 @@ export function createWardrobeItem({
       safeSeason,
       safeOccasion,
       safeFullOutfit,
+      isInnerVisible ? 1 : 0,
       giftedBy === 'self' ? 'self' : 'user',
       safeNote,
       safeStatus,
@@ -4940,6 +5006,32 @@ export function listWardrobeItems(companionId, { status = null, slot = null, sea
 
 const ONE_PIECE_DRESS_RE = /连衣裙|长裙|礼服|旗袍|背带裙|汉服|吊带裙|one-piece|\bdress\b/i;
 
+function clearExcessSlotItems(db, companionId, slot, excludeItemId = null) {
+  const cap = WARDROBE_MULTI_EQUIP_LIMITS[slot] || 1;
+  const keepCount = Math.max(0, cap - 1);
+  if (keepCount === 0) {
+    db.prepare(`
+      UPDATE companion_wardrobe
+      SET status = 'owned', updated_at = CURRENT_TIMESTAMP
+      WHERE companion_id = ? AND slot = ? AND status = 'wearing'${excludeItemId ? ' AND id != ?' : ''}
+    `).run(...(excludeItemId ? [companionId, slot, excludeItemId] : [companionId, slot]));
+    return;
+  }
+  const wearingRows = db.prepare(`
+    SELECT id FROM companion_wardrobe
+    WHERE companion_id = ? AND slot = ? AND status = 'wearing'${excludeItemId ? ' AND id != ?' : ''}
+    ORDER BY COALESCE(last_worn_at, updated_at, created_at) ASC, id ASC
+  `).all(...(excludeItemId ? [companionId, slot, excludeItemId] : [companionId, slot]));
+  if (wearingRows.length > keepCount) {
+    const toRemove = wearingRows.slice(0, wearingRows.length - keepCount).map(r => r.id);
+    db.prepare(`
+      UPDATE companion_wardrobe
+      SET status = 'owned', updated_at = CURRENT_TIMESTAMP
+      WHERE id IN (${toRemove.map(() => '?').join(',')})
+    `).run(...toRemove);
+  }
+}
+
 export function wearWardrobeItem(companionId, itemId, { replaceAllWearing = false, replaceSlots = null } = {}) {
   const db = getDb();
   const tx = db.transaction(() => {
@@ -4961,18 +5053,17 @@ export function wearWardrobeItem(companionId, itemId, { replaceAllWearing = fals
         `).run(companionId, ...validSlots, itemId);
       }
     } else {
-      const slotsToClear = [item.slot];
+      clearExcessSlotItems(db, companionId, item.slot, itemId);
       const itemSig = `${item.name || ''} ${item.category || ''} ${item.visual_prompt || ''}`;
-      // 穿上连衣裙/礼服时，同步脱下现有上衣，避免“上衣+连衣裙”双挂冲突
+      // 穿上连衣裙/礼服时，同步脱下现有主上衣，避免“主上衣+连衣裙”冲突（内搭内衣与安全裤可保留）
       if (item.slot === 'bottom_or_dress' && ONE_PIECE_DRESS_RE.test(itemSig)) {
-        slotsToClear.push('top');
+        db.prepare(`
+          UPDATE companion_wardrobe
+          SET status = 'owned', updated_at = CURRENT_TIMESTAMP
+          WHERE companion_id = ? AND slot = 'top' AND status = 'wearing' AND id != ?
+        `).run(companionId, itemId);
       }
-      db.prepare(`
-        UPDATE companion_wardrobe
-        SET status = 'owned', updated_at = CURRENT_TIMESTAMP
-        WHERE companion_id = ? AND slot IN (${slotsToClear.map(() => '?').join(',')}) AND status = 'wearing' AND id != ?
-      `).run(companionId, ...slotsToClear, itemId);
-      // 穿上普通上衣时，若当前穿着一体式连衣裙/礼服，同步脱下该连衣裙（外搭外套除外）
+      // 穿上普通主上衣时，若当前穿着一体式连衣裙/礼服，同步脱下该连衣裙（外搭外套与内层打底除外）
       if (item.slot === 'top') {
         const curBottoms = db.prepare(`
           SELECT id, name, category, visual_prompt FROM companion_wardrobe
@@ -5003,9 +5094,6 @@ export function updateWardrobeItem(companionId, itemId, fields = {}) {
   const db = getDb();
   const current = db.prepare('SELECT * FROM companion_wardrobe WHERE companion_id = ? AND id = ?').get(companionId, itemId);
   if (!current) return null;
-  if (fields.status === 'wearing') {
-    wearWardrobeItem(companionId, itemId);
-  }
   const sets = [];
   const params = [];
   if (fields.name !== undefined) { sets.push('name = ?'); params.push(String(fields.name).trim().slice(0, 80)); }
@@ -5033,6 +5121,9 @@ export function updateWardrobeItem(companionId, itemId, fields = {}) {
   if (fields.isFullOutfit !== undefined) {
     sets.push('is_full_outfit = ?'); params.push(fields.isFullOutfit ? 1 : 0);
   }
+  if (fields.isInnerVisible !== undefined) {
+    sets.push('is_inner_visible = ?'); params.push(fields.isInnerVisible ? 1 : 0);
+  }
   if (fields.status !== undefined && fields.status !== 'wearing' && WARDROBE_STATUSES.includes(fields.status)) {
     sets.push('status = ?'); params.push(fields.status);
   }
@@ -5041,6 +5132,11 @@ export function updateWardrobeItem(companionId, itemId, fields = {}) {
     sets.push('updated_at = CURRENT_TIMESTAMP');
     params.push(companionId, itemId);
     db.prepare(`UPDATE companion_wardrobe SET ${sets.join(', ')} WHERE companion_id = ? AND id = ?`).run(...params);
+  }
+  if (fields.status === 'wearing') {
+    wearWardrobeItem(companionId, itemId);
+  } else if (fields.slot !== undefined && current.status === 'wearing' && fields.status === undefined) {
+    clearExcessSlotItems(db, companionId, fields.slot, itemId);
   }
   return parseWardrobeRow(db.prepare('SELECT * FROM companion_wardrobe WHERE id = ?').get(itemId));
 }
@@ -5089,6 +5185,7 @@ function hydrateWardrobeSetRow(row, itemById = null) {
     cover_public_url: row.cover_public_url || coverHero?.tryon_public_url || coverHero?.source_public_url || null,
     pose_id: row.pose_id || null,
     expression_id: row.expression_id || null,
+    preferred_image_profile_id: row.preferred_image_profile_id || null,
     note: row.note || '',
     created_by: row.created_by === 'self' ? 'self' : 'user',
     wear_count: Number(row.wear_count || 0),
@@ -5108,6 +5205,7 @@ export function createWardrobeOutfitSet({
   coverPublicUrl = null,
   poseId = null,
   expressionId = null,
+  preferredImageProfileId = null,
   note = '',
   createdBy = 'user',
 } = {}) {
@@ -5130,8 +5228,8 @@ export function createWardrobeOutfitSet({
   const info = db.prepare(`
     INSERT INTO companion_wardrobe_sets
       (companion_id, name, season_group, occasion, item_ids_json, cover_image_path, cover_public_url,
-       pose_id, expression_id, note, created_by)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       pose_id, expression_id, preferred_image_profile_id, note, created_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     companionId,
     safeName,
@@ -5142,6 +5240,7 @@ export function createWardrobeOutfitSet({
     coverPublicUrl || hero?.tryon_public_url || hero?.source_public_url || null,
     poseId ? String(poseId).trim().slice(0, 80) : null,
     expressionId ? String(expressionId).trim().slice(0, 80) : null,
+    preferredImageProfileId ? String(preferredImageProfileId).trim().slice(0, 80) : null,
     safeNote,
     createdBy === 'self' ? 'self' : 'user',
   );
@@ -5206,6 +5305,7 @@ export function updateWardrobeOutfitSet(companionId, setId, fields = {}) {
   if (fields.coverPublicUrl !== undefined) { sets.push('cover_public_url = ?'); params.push(fields.coverPublicUrl ? String(fields.coverPublicUrl).trim().slice(0, 500) : null); }
   if (fields.poseId !== undefined) { sets.push('pose_id = ?'); params.push(fields.poseId ? String(fields.poseId).trim().slice(0, 80) : null); }
   if (fields.expressionId !== undefined) { sets.push('expression_id = ?'); params.push(fields.expressionId ? String(fields.expressionId).trim().slice(0, 80) : null); }
+  if (fields.preferredImageProfileId !== undefined) { sets.push('preferred_image_profile_id = ?'); params.push(fields.preferredImageProfileId ? String(fields.preferredImageProfileId).trim().slice(0, 80) : null); }
   if (fields.note !== undefined) { sets.push('note = ?'); params.push(replaceUserWording(String(fields.note || '').trim()).slice(0, 200)); }
   if (sets.length) {
     sets.push('updated_at = CURRENT_TIMESTAMP');
@@ -5432,7 +5532,13 @@ function parseCustomOutfitPresetRow(row) {
     const arr = JSON.parse(row.style_tags || '[]');
     if (Array.isArray(arr)) styleTags = arr;
   } catch { /* ignore */ }
-  const slotEmoji = { top: '👚', outerwear: '🧥', bottom_or_dress: '👗', shoes: '👟', bag: '👜', accessory: '🎀' };
+  const slotEmoji = {
+    headwear: '🎩', hair_acc: '🎀', eyewear: '🕶️', earrings: '✨',
+    inner_top: '🩱', top: '👚', outerwear: '🧥',
+    inner_bottom: '🩲', safety_shorts: '🩳', bottom_or_dress: '👗',
+    tights: '🦵', socks: '🧦', shoes: '👟',
+    neckwear: '🧣', hand_acc: '🧤', bag: '👜', accessory: '🎀',
+  };
   return {
     id: row.id,
     slot: row.slot,
