@@ -4,6 +4,15 @@
 
 ---
 
+## [Unreleased] - 2026-12-05
+
+### Added
+- **v1 · 杭州实时天气感知与穿衣 / 拍照 / 聊天全链路联动（`src/utils/weather.mjs`、`src/wardrobe_stylist.mjs`、`src/wardrobe.mjs`、`src/photo_planner.mjs`、`src/plan_tasks.mjs`、`src/companion.mjs`、`src/reply_pipeline.mjs`、`src/reply_prompt.mjs`、`src/reply_review.mjs`、`src/api.mjs`、`scripts/weather_awareness_check.mjs`）**：
+  - 新增免 Key Open-Meteo 天气底座 `src/utils/weather.mjs`（默认杭州 `30.25, 120.17`，支持 `PHOTO_CITY_NAME` / `PHOTO_CITY_LAT` / `PHOTO_CITY_LON` / `WEATHER_LIVE_ENABLED`），具备 30 分钟内存缓存、3 小时旧缓存降级及无数据 fail-open，综合实际气温与体感气温划分四档穿衣温区（寒冷 / 偏凉 / 舒适 / 偏热）。
+  - 接入 `wardrobe_stylist.mjs` 自主选衣与晨间 OOTD：按温区过滤/排序已有衣橱与灵感预设，识别棉衣/毛绒/羊毛长裤/围巾/裸穿丝袜/派对礼服等单品特征，冷天缺冬装时优先切换冬季灵感款式，并将天气摘要持久化至 `stylistNote`。
+  - 接入 `wardrobe.mjs` 试穿生图与 `photo_planner.mjs` 主动/请求拍照：实时更新天气事实、动态天气护栏（拉取不到自动回退原保守护栏）、白天雨雪阴天窗景光影及无衣橱人设英文穿搭。
+  - 接入 `plan_tasks.mjs`、`api.mjs`、`companion.mjs`、`reply_pipeline.mjs`、`reply_prompt.mjs` 与 `reply_review.mjs`：服务启动与定时巡检自动预热刷新天气，在普通聊天、主动消息及 Grounded 模式自然注入并放行实时天气话题，并新增离线回归测试 `scripts/weather_awareness_check.mjs` 接入 CI。
+
 ## [Unreleased] - 2026-12-04
 
 ### Fixed
