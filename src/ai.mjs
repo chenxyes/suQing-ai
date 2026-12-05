@@ -73,7 +73,7 @@ async function chatCompleteWithRetry(args, { label = 'chat' } = {}) {
     } catch (err) {
       log('warn', `[ai] chat_failure ${JSON.stringify({ provider: err.provider, model: err.model, attempt: netAttempt + adaptiveBumps + 1, elapsed_ms: Date.now() - started, ...chatFailureMetadata(err) })}`);
       const curFloor = Number(err.effectiveMaxTokens) || Number(currentArgs.max_tokens) || 0;
-      if (err?.code === 'token_limit' && err.adaptiveMaxTokens > curFloor && adaptiveBumps < MAX_ADAPTIVE_BUMPS) {
+      if (currentArgs.role === 'aux' && err?.code === 'token_limit' && err.adaptiveMaxTokens > curFloor && adaptiveBumps < MAX_ADAPTIVE_BUMPS) {
         adaptiveBumps += 1;
         currentArgs = { ...currentArgs, max_tokens: err.adaptiveMaxTokens };
         log('info', `[ai] ${label} 自适应扩容重试 (${adaptiveBumps}/${MAX_ADAPTIVE_BUMPS}): max_tokens ${curFloor} → ${err.adaptiveMaxTokens}`);

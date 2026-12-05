@@ -556,7 +556,9 @@ export async function chatComplete({
       });
       if (nextBudget) {
         rememberAdaptiveTokenFloor(name, model, nextBudget, 'token_limit');
-        error.adaptiveMaxTokens = nextBudget;
+        if (effectiveRole === 'aux') {
+          error.adaptiveMaxTokens = nextBudget;
+        }
       }
     }
     throw error;
