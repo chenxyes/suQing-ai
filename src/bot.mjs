@@ -1060,9 +1060,15 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     const _recentlySentInTurns = (recentTurns || []).slice(-4).some(t =>
       t?.role === 'assistant' && /\[已发送(?:今日穿搭)?照片\]|发了一张照片：|\[试穿照：|\[已(?:一起)?拍好并看过了/.test(String(t.content || '')),
     );
-    const photoState = (hasDedicatedPhotoFlow || (Number.isFinite(_lastPhotoTs) && (Date.now() - _lastPhotoTs) < 5 * 60_000) || _recentlySentInTurns)
+    const _autoPhotoPending = Boolean(
+      wardrobeOutcome?.shouldSendTryonPhoto
+      || wardrobeOutcome?.intent === 'order_delivery'
+      || dateOutcome?.triggerCyberPhoto
+      || dateOutcome?.triggerDatePhoto,
+    );
+    const photoState = (_autoPhotoPending || (Number.isFinite(_lastPhotoTs) && (Date.now() - _lastPhotoTs) < 5 * 60_000) || _recentlySentInTurns)
       ? {
-          autoPhotoPending: Boolean(hasDedicatedPhotoFlow),
+          autoPhotoPending: _autoPhotoPending,
           recentlySentPhoto: (Number.isFinite(_lastPhotoTs) && (Date.now() - _lastPhotoTs) < 5 * 60_000) || _recentlySentInTurns,
         }
       : null;
