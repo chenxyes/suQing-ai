@@ -16,7 +16,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="stylesheet" href="/app/tailwind.css?v=43" />
   <link rel="stylesheet" href="/app/glass.css?v=43" />
-  <link rel="stylesheet" href="/app/dashboard.css?v=45" />
+  <link rel="stylesheet" href="/app/dashboard.css?v=47" />
   <link rel="stylesheet" href="/app/stickers.css?v=35" />
   <script src="/app/theme.js" defer></script>
   <script src="/app/shared.js" defer></script>
@@ -100,10 +100,12 @@
             <p class="text-[11px] text-mute font-medium truncate" id="greet-subtitle">这是你和她共同的小世界 ✿</p>
           </div>
 
-          <!-- 角色光影大舞台（展示她的最新 OOTD 试穿大片或定妆照） -->
-          <div id="dash-hero-stage" class="dash-hero-stage hidden" title="点击进入衣橱展示柜">
+          <!-- 角色光影大舞台（展示她的最新 OOTD 试穿大片 / 360° 环拍 / 定妆照） -->
+          <div id="dash-hero-stage" class="dash-hero-stage hidden" title="点击进入衣橱展示柜（有 360° 视频时可左右拖拽旋转）">
             <img id="dash-hero-img" alt="她的今日穿搭舞台" />
+            <video id="dash-hero-video" class="dash-hero-video hidden" muted loop playsinline preload="metadata"></video>
             <span id="dash-hero-badge" class="dash-hero-badge">✨ 今日形象</span>
+            <span id="dash-hero-360-pill" class="dash-hero-360-pill hidden">🎬 360° 拖拽旋转</span>
             <div class="dash-hero-overlay">
               <div id="dash-hero-caption" class="text-[11.5px] font-semibold truncate">今日穿搭已点亮</div>
               <div id="dash-hero-chips" class="flex flex-wrap gap-1"></div>
@@ -781,20 +783,49 @@
               </div>
             </div>
 
-            <!-- 展柜高清灯箱 Modal -->
-            <div id="wardrobe-lightbox" class="wardrobe-lightbox hidden" role="dialog" aria-modal="true" aria-label="藏品高清预览">
+            <!-- 展柜高清 & 3D 旋转灯箱 Modal -->
+            <div id="wardrobe-lightbox" class="wardrobe-lightbox hidden" role="dialog" aria-modal="true" aria-label="藏品高清与 3D 旋转预览">
               <div class="wardrobe-lightbox-card">
                 <div class="wardrobe-lightbox-imgwrap">
                   <img id="wardrobe-lb-img" alt="藏品大图" />
-                  <button id="wardrobe-lb-close" type="button" class="absolute top-3 right-3 w-8 h-8 rounded-full bg-black/55 text-white text-[16px] flex items-center justify-center hover:bg-black/75">✕</button>
-                </div>
-                <div class="p-3.5 flex items-center justify-between gap-2 flex-wrap">
-                  <div class="min-w-0">
-                    <div id="wardrobe-lb-title" class="text-[14px] font-bold truncate">—</div>
-                    <div id="wardrobe-lb-meta" class="text-[11px] text-white/70 truncate">—</div>
+                  <div id="wardrobe-lb-video-wrap" class="wardrobe-lb-video-wrap hidden">
+                    <video id="wardrobe-lb-video" class="wardrobe-lb-video" muted loop playsinline preload="metadata"></video>
+                    <div class="wardrobe-lb-stage-hud">
+                      <span class="wardrobe-lb-drag-hint">↔ 左右拖拽 360° 环视</span>
+                      <button id="wardrobe-lb-video-toggle" type="button" class="wardrobe-lb-hud-btn">⏸ 暂停</button>
+                    </div>
                   </div>
-                  <div id="wardrobe-lb-tabs" class="flex items-center gap-1.5"></div>
+                  <div id="wardrobe-lb-model-wrap" class="wardrobe-lb-model-wrap hidden">
+                    <div id="wardrobe-lb-model-slot" class="wardrobe-lb-model-slot"></div>
+                    <div class="wardrobe-lb-stage-hud">
+                      <span class="wardrobe-lb-drag-hint">🧊 拖拽旋转 · 滚轮/双指缩放</span>
+                      <div class="wardrobe-lb-hud-group">
+                        <button id="wardrobe-lb-model-autorotate" type="button" class="wardrobe-lb-hud-btn">⟳ 自动转: 开</button>
+                        <button id="wardrobe-lb-model-flipy" type="button" class="wardrobe-lb-hud-btn hidden">↕ 翻转</button>
+                        <button id="wardrobe-lb-model-reset" type="button" class="wardrobe-lb-hud-btn">⟲ 复位</button>
+                      </div>
+                    </div>
+                  </div>
+                  <div id="wardrobe-lb-empty-stage" class="wardrobe-lb-empty hidden">
+                    <div id="wardrobe-lb-empty-icon" class="wardrobe-lb-empty-icon">🎬</div>
+                    <div id="wardrobe-lb-empty-title" class="wardrobe-lb-empty-title">—</div>
+                    <div id="wardrobe-lb-empty-desc" class="wardrobe-lb-empty-desc">—</div>
+                  </div>
+                  <button id="wardrobe-lb-close" type="button" class="wardrobe-lb-close-btn">✕</button>
                 </div>
+                <div class="wardrobe-lightbox-foot">
+                  <div class="wardrobe-lightbox-headrow">
+                    <div class="min-w-0">
+                      <div id="wardrobe-lb-title" class="text-[14px] font-bold truncate">—</div>
+                      <div id="wardrobe-lb-meta" class="text-[11px] text-white/70 truncate">—</div>
+                    </div>
+                    <div id="wardrobe-lb-tabs" class="flex items-center gap-1.5 flex-wrap"></div>
+                  </div>
+                  <div id="wardrobe-lb-actions" class="wardrobe-lb-actions hidden"></div>
+                  <div id="wardrobe-lb-status" class="wardrobe-lb-status hidden"></div>
+                </div>
+                <input id="wardrobe-lb-video-file" type="file" accept="video/mp4,video/webm,.mp4,.webm" class="hidden" />
+                <input id="wardrobe-lb-glb-file" type="file" accept=".splat,.glb,model/gltf-binary,application/octet-stream" class="hidden" />
               </div>
             </div>
 
@@ -1396,7 +1427,7 @@
   <div id="silent-orb" role="button" tabindex="0" aria-label="退出沉默陪伴模式" title="沉默陪伴模式开启中 · 点击退出"></div>
   <script src="/vendor/lucide.min.js" defer></script>
   <script src="/app/pose-previews.js?v=43" defer></script>
-  <script src="/app/dashboard.js?v=51" defer></script>
+  <script src="/app/dashboard.js?v=54" defer></script>
   <script src="/app/dashboard-model-drawer.js?v=35" defer></script>
   <script src="/app/stickers.js?v=35" defer></script>
 </body>

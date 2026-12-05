@@ -9,11 +9,26 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const src = path.join(ROOT, 'node_modules/lucide/dist/umd/lucide.min.js');
 const dstDir = path.join(ROOT, 'public/vendor');
-const dst = path.join(dstDir, 'lucide.min.js');
-const pkg = JSON.parse(readFileSync(path.join(ROOT, 'node_modules/lucide/package.json'), 'utf8'));
-
 mkdirSync(dstDir, { recursive: true });
-copyFileSync(src, dst);
-console.log(`[sync-vendor] copied lucide@${pkg.version} -> public/vendor/lucide.min.js`);
+
+const assets = [
+  {
+    pkgName: 'lucide',
+    srcRel: 'node_modules/lucide/dist/umd/lucide.min.js',
+    dstName: 'lucide.min.js',
+  },
+  {
+    pkgName: '@google/model-viewer',
+    srcRel: 'node_modules/@google/model-viewer/dist/model-viewer.min.js',
+    dstName: 'model-viewer.min.js',
+  },
+];
+
+for (const item of assets) {
+  const pkg = JSON.parse(readFileSync(path.join(ROOT, 'node_modules', item.pkgName, 'package.json'), 'utf8'));
+  const src = path.join(ROOT, item.srcRel);
+  const dst = path.join(dstDir, item.dstName);
+  copyFileSync(src, dst);
+  console.log(`[sync-vendor] copied ${item.pkgName}@${pkg.version} -> public/vendor/${item.dstName}`);
+}

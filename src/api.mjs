@@ -3944,12 +3944,16 @@ router.patch('/companions/:id/wardrobe/:itemId', requireAuth, async (req, res) =
 });
 
 // DELETE /api/companions/:id/wardrobe/:itemId
-router.delete('/companions/:id/wardrobe/:itemId', requireAuth, (req, res) => {
+router.delete('/companions/:id/wardrobe/:itemId', requireAuth, async (req, res) => {
   const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
   const itemId = intId(req.params.itemId); if (!itemId) return err(res, 'itemId 无效');
   const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  const existing = getWardrobeItem(id, itemId);
+  if (!existing) return err(res, '衣橱单品不存在', 404);
   const deleted = deleteWardrobeItem(id, itemId);
   if (!deleted) return err(res, '衣橱单品不存在', 404);
+  const { cleanupItem3dAssetsQuietly } = await import('./wardrobe_3d.mjs');
+  cleanupItem3dAssetsQuietly(id, existing);
   return ok(res, { deleted: true, item_id: itemId });
 });
 
@@ -4442,6 +4446,233 @@ router.get('/companions/:id/wardrobe/:itemId/image', requireAuth, async (req, re
   if (!safePath) return err(res, '图片不存在', 404);
   res.setHeader('Cache-Control', 'no-cache');
   return res.sendFile(path.basename(safePath), { root: path.dirname(safePath) });
+});
+
+// ─── 衣橱 3D 旋转展示（Veo 360° 环拍 + Flow 视频直传 + .glb 3D 模型）──────────
+
+// GET /api/companions/:id/wardrobe/3d-capabilities
+router.get('/companions/:id/wardrobe/3d-capabilities', requireAuth, async (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  const { getVeoConfig } = await import('./wardrobe_3d.mjs');
+  const { isR2Configured } = await import('./storage.mjs');
+  const veo = getVeoConfig();
+  return ok(res, {
+    veo_configured: veo.configured,
+    veo_model: veo.model,
+    r2_configured: isR2Configured(),
+    max_upload_mb: 40,
+    supported_3d_formats: ['splat', 'glb'],
+  });
+});
+
+// GET /api/wardrobe/colab-notebook — 下载 Google Colab Pro GPU 批量生成单品 .glb 模型脚本
+router.get('/wardrobe/colab-notebook', requireAuth, (_req, res) => {
+  const __dir = path.dirname(fileURLToPath(import.meta.url));
+  const nbPath = path.resolve(__dir, '..', 'scripts', 'colab_wardrobe_3d.ipynb');
+  if (!existsSync(nbPath)) return err(res, 'Colab 脚本文件不存在', 404);
+  res.setHeader('Content-Type', 'application/x-ipynb+json; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="suqing_wardrobe_3d_colab.ipynb"');
+  return res.sendFile(path.basename(nbPath), { root: path.dirname(nbPath) });
+});
+
+// GET /api/wardrobe/colab-3dgs-notebook — 下载 Google Colab Pro L4 路线 B（Flow 视频 → 3DGS .splat）脚本
+router.get('/wardrobe/colab-3dgs-notebook', requireAuth, (_req, res) => {
+  const __dir = path.dirname(fileURLToPath(import.meta.url));
+  const nbPath = path.resolve(__dir, '..', 'scripts', 'colab_wardrobe_3dgs.ipynb');
+  if (!existsSync(nbPath)) return err(res, 'Colab 3DGS 脚本文件不存在', 404);
+  res.setHeader('Content-Type', 'application/x-ipynb+json; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="suqing_wardrobe_3dgs_colab.ipynb"');
+  return res.sendFile(path.basename(nbPath), { root: path.dirname(nbPath) });
+});
+
+// POST /api/companions/:id/wardrobe/:itemId/turntable-veo
+router.post('/companions/:id/wardrobe/:itemId/turntable-veo', requireAuth, async (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const itemId = intId(req.params.itemId); if (!itemId) return err(res, 'itemId 无效');
+  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  const item = getWardrobeItem(id, itemId);
+  if (!item) return err(res, '衣橱单品不存在', 404);
+
+  const {
+    veoInflightItems,
+    buildTurntablePrompt,
+    generateVeoTurntableVideo,
+    saveWardrobeTurntableVideo,
+  } = await import('./wardrobe_3d.mjs');
+  const { resolveWardrobeImagePath } = await import('./wardrobe.mjs');
+  const { readAssetBuffer, mimeFromFilename } = await import('./storage.mjs');
+
+  const lockKey = `${id}:${itemId}`;
+  if (veoInflightItems.has(lockKey)) {
+    return err(res, '当前已有 360° 环拍正在生成中，请稍候', 409);
+  }
+
+  let refBuf = null;
+  let refMime = 'image/jpeg';
+  const localRef = resolveWardrobeImagePath(id, item.tryon_image_path)
+    || resolveWardrobeImagePath(id, item.source_image_path);
+  if (localRef) {
+    refBuf = readFileSync(localRef);
+    refMime = mimeFromFilename(localRef);
+  } else {
+    const remoteRef = item.tryon_public_url || item.source_public_url;
+    if (remoteRef) {
+      try {
+        const asset = await readAssetBuffer(remoteRef);
+        if (asset?.buffer?.length >= 64) {
+          refBuf = asset.buffer;
+          refMime = asset.contentType || 'image/jpeg';
+        }
+      } catch { /* ignore remote fallback failure */ }
+    }
+  }
+  if (!refBuf || refBuf.length < 64) {
+    return err(res, '请先生成试穿照或上传商品图，再生成 360° 环拍', 400);
+  }
+
+  veoInflightItems.add(lockKey);
+  try {
+    const customPrompt = typeof req.body?.prompt === 'string' && req.body.prompt.trim()
+      ? req.body.prompt.trim().slice(0, 600)
+      : buildTurntablePrompt(item, c);
+    const aspectRatio = ['9:16', '16:9', '1:1'].includes(req.body?.aspect_ratio)
+      ? req.body.aspect_ratio
+      : '9:16';
+    const durationSeconds = [4, 6, 8].includes(Number(req.body?.duration_seconds))
+      ? Number(req.body.duration_seconds)
+      : 6;
+
+    const gen = await generateVeoTurntableVideo(refBuf, refMime, customPrompt, {
+      aspectRatio,
+      durationSeconds,
+    });
+    const saved = await saveWardrobeTurntableVideo(id, item, gen.buffer);
+    return ok(res, {
+      item: saved.item,
+      model: gen.model,
+      turntable_url: saved.publicUrl || `/api/companions/${id}/wardrobe/${itemId}/asset?kind=turntable&t=${Date.now()}`,
+    });
+  } catch (e) {
+    log('error', `[API] wardrobe turntable-veo failed companion=${id} item=${itemId}: ${e.message}`);
+    return err(res, e.message || 'Veo 360° 环拍生成失败', 500);
+  } finally {
+    veoInflightItems.delete(lockKey);
+  }
+});
+
+// POST /api/companions/:id/wardrobe/:itemId/turntable-upload
+router.post('/companions/:id/wardrobe/:itemId/turntable-upload', requireAuth, async (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const itemId = intId(req.params.itemId); if (!itemId) return err(res, 'itemId 无效');
+  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  const item = getWardrobeItem(id, itemId);
+  if (!item) return err(res, '衣橱单品不存在', 404);
+  if (!Buffer.isBuffer(req.body) || req.body.length < 1024) {
+    return err(res, '请上传 MP4 / WebM 视频文件', 400);
+  }
+  try {
+    const { saveWardrobeTurntableVideo } = await import('./wardrobe_3d.mjs');
+    const saved = await saveWardrobeTurntableVideo(id, item, req.body);
+    return ok(res, {
+      item: saved.item,
+      turntable_url: saved.publicUrl || `/api/companions/${id}/wardrobe/${itemId}/asset?kind=turntable&t=${Date.now()}`,
+    });
+  } catch (e) {
+    return err(res, e.message || '上传 360° 视频失败', 400);
+  }
+});
+
+// POST /api/companions/:id/wardrobe/:itemId/model-3d
+router.post('/companions/:id/wardrobe/:itemId/model-3d', requireAuth, async (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const itemId = intId(req.params.itemId); if (!itemId) return err(res, 'itemId 无效');
+  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  const item = getWardrobeItem(id, itemId);
+  if (!item) return err(res, '衣橱单品不存在', 404);
+  if (!Buffer.isBuffer(req.body) || req.body.length < 64) {
+    return err(res, '请上传标准 3DGS (.splat) 或 glTF 2.0 (.glb) 3D 模型文件', 400);
+  }
+  try {
+    const { saveWardrobe3dModel } = await import('./wardrobe_3d.mjs');
+    let filename = '';
+    try { filename = decodeURIComponent(String(req.get('x-file-name') || '')); } catch { filename = String(req.get('x-file-name') || ''); }
+    const saved = await saveWardrobe3dModel(id, item, req.body, { filename });
+    return ok(res, {
+      item: saved.item,
+      model_format: saved.ext,
+      model_3d_url: saved.publicUrl || `/api/companions/${id}/wardrobe/${itemId}/asset?kind=model3d&t=${Date.now()}`,
+    });
+  } catch (e) {
+    return err(res, e.message || '上传 3D 模型失败', 400);
+  }
+});
+
+// DELETE /api/companions/:id/wardrobe/:itemId/3d-asset?kind=turntable|model3d
+router.delete('/companions/:id/wardrobe/:itemId/3d-asset', requireAuth, async (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const itemId = intId(req.params.itemId); if (!itemId) return err(res, 'itemId 无效');
+  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  const item = getWardrobeItem(id, itemId);
+  if (!item) return err(res, '衣橱单品不存在', 404);
+  const kind = req.query.kind === 'model3d' ? 'model3d' : req.query.kind === 'turntable' ? 'turntable' : '';
+  if (!kind) return err(res, 'kind 参数仅支持 turntable 或 model3d', 400);
+  const { clearWardrobe3dAsset } = await import('./wardrobe_3d.mjs');
+  const updated = await clearWardrobe3dAsset(id, item, kind);
+  return ok(res, { item: updated });
+});
+
+// GET /api/companions/:id/wardrobe/:itemId/asset?kind=turntable|model3d
+router.get('/companions/:id/wardrobe/:itemId/asset', requireAuth, async (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const itemId = intId(req.params.itemId); if (!itemId) return err(res, 'itemId 无效');
+  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  const item = getWardrobeItem(id, itemId);
+  if (!item) return err(res, '衣橱单品不存在', 404);
+  const kind = req.query.kind === 'model3d' ? 'model3d' : req.query.kind === 'turntable' ? 'turntable' : '';
+  if (!kind) return err(res, 'kind 参数仅支持 turntable 或 model3d', 400);
+
+  const rawPath = kind === 'model3d' ? item.model_3d_path : item.turntable_video_path;
+  const pubUrl = kind === 'model3d' ? item.model_3d_public_url : item.turntable_public_url;
+  const { resolveWardrobeImagePath } = await import('./wardrobe.mjs');
+  const { readAssetBuffer, mimeFromFilename } = await import('./storage.mjs');
+
+  const safePath = rawPath ? resolveWardrobeImagePath(id, rawPath) : null;
+  if (safePath) {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Content-Type', mimeFromFilename(safePath));
+    return res.sendFile(path.basename(safePath), { root: path.dirname(safePath) });
+  }
+
+  const r2Fallback = rawPath ? `r2://companions/${id}/wardrobe/${path.basename(rawPath)}` : '';
+  const targetRef = pubUrl || r2Fallback;
+  if (!targetRef) return err(res, '3D 资产不存在', 404);
+
+  try {
+    const asset = await readAssetBuffer(targetRef);
+    if (!asset?.buffer?.length) return err(res, '3D 资产不存在', 404);
+    const buf = asset.buffer;
+    const ct = kind === 'model3d'
+      ? mimeFromFilename(rawPath || pubUrl || 'a.glb')
+      : (asset.contentType?.startsWith('video/') ? asset.contentType : mimeFromFilename(rawPath || pubUrl || 'a.mp4'));
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Type', ct);
+    const rangeHdr = String(req.headers.range || '');
+    const m = rangeHdr.match(/^bytes=(\d+)-(\d*)$/i);
+    if (m) {
+      const start = Math.min(Number(m[1]), Math.max(0, buf.length - 1));
+      const end = m[2] ? Math.min(Number(m[2]), buf.length - 1) : buf.length - 1;
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${buf.length}`);
+      res.setHeader('Content-Length', String(end - start + 1));
+      return res.send(buf.subarray(start, end + 1));
+    }
+    res.setHeader('Content-Length', String(buf.length));
+    return res.send(buf);
+  } catch {
+    return err(res, '3D 资产读取失败', 404);
+  }
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -6180,6 +6411,8 @@ export function startApiServer() {
   app.post('/api/wardrobe/catalog/expressions', requireAuth, express.json({ limit: '10mb' }));
   app.post('/api/wardrobe/catalog/extract-preview', requireAuth, express.json({ limit: '10mb' }));
   app.post('/api/wardrobe/catalog/extract-save', requireAuth, express.json({ limit: '10mb' }));
+  app.post('/api/companions/:id/wardrobe/:itemId/turntable-upload', requireAuth, express.raw({ type: '*/*', limit: '42mb' }));
+  app.post('/api/companions/:id/wardrobe/:itemId/model-3d', requireAuth, express.raw({ type: '*/*', limit: '42mb' }));
 
   // Full memory migrations may exceed the ordinary chat/config body size.
   // Authenticate before allocating the larger import body; the default stays bounded.
@@ -6199,10 +6432,11 @@ export function startApiServer() {
       res.setHeader('Content-Security-Policy', [
         "default-src 'self'",
         "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com",
+        "worker-src 'self' blob:",
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob: https:",
         "media-src 'self' data: blob: https:",
-        "connect-src 'self' https:",
+        "connect-src 'self' blob: data: https:",
         "font-src 'self' data:",
         "frame-src https://challenges.cloudflare.com",
         "frame-ancestors 'none'",
