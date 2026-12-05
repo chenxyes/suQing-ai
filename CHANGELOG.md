@@ -7,6 +7,16 @@
 ## [Unreleased] - 2026-12-05
 
 ### Added
+- **v2.2 · Phase B 赛博朋克沉浸试衣间、17 细分多层槽位、自动 2-Pass 分批渲染与多生图引擎自由切换（`public/app/wardrobe.*`、`src/db.mjs`、`src/wardrobe.mjs`、`src/wardrobe_stylist.mjs`、`src/providers/image.mjs`、`src/providers/custom.mjs`、`src/ai.mjs`、`src/api.mjs`、`scripts/cyber_fitting_room_v22_check.mjs`）**：
+  - **独立沉浸试衣间页 `/app/wardrobe.html`（零外链 CSP 安全）**：左半屏赛博朋克式「人形双列环绕槽位 + 中央 2D / 360° 环拍拖拽 / 3DGS `.splat` & `.glb` 交互舞台 + `hero_combo_render` 组合同步角标」，右半屏「按槽位搭配 / 我的套装 / 精选灵感库」双层筛选与即时点穿点脱，并在控制台快捷入口与衣橱顶栏提供直达跳转。
+  - **17 细分多层装备体系与隐私内层护航**：支持头部四槽（帽子 `headwear` / 发卡发饰 `hair_acc` 最多 3 件叠戴 / 眼镜 `eyewear` / 耳饰 `earrings`）、上身三层（贴身内搭 `inner_top` + 主上衣 `top` + 外套 `outerwear`）、下身三层（贴身底裤 `inner_bottom` + 安全裤 `safety_shorts` + 裙裤 `bottom_or_dress`）、足部三层（丝袜 `tights` + 运动袜/堆堆袜 `socks` + 鞋子 `shoes`）及颈饰（最多 2 件）/手饰（最多 3 件）/包包叠戴；`migrateWardrobeV22()` 自动将历史丝袜/袜子/围巾/手套平滑迁入新槽位；新增 `filterRenderVisibleWardrobeItems` 默认隐藏被外衣遮盖且未开启 `is_inner_visible` 的贴身内层。
+  - **自动 2-Pass 接力试穿渲染**：当外显带图单品超出单轮上限且当前引擎支持多图编辑时，`generateOutfitTryonImage()` 自动分两轮渲染（Pass 1 主体大件定妆 → Pass 2 传回 Pass 1 成品 + 原始锁脸锚点 Image 2 + 剩余配饰图），突破 8 张参考图上限并防止二次重绘跑脸。
+  - **多生图引擎配置档（Image Profiles）与原生 xAI Grok 支持**：新增 `customImage` 动态 `configOverride`、`xaiGenerate` 原生生图通道及 `IMAGE_PROFILES_JSON` + secret key 脱敏管理 API（`GET/POST/DELETE /api/image-profiles` 与 `/test`），支持同时配置 GPT / Grok / Gemini / 任意中转并按单次渲染或套装（`preferred_image_profile_id`）自由切换；新增回归测试 `scripts/cyber_fitting_room_v22_check.mjs` 接入 CI。
+- **v2.1 · 季节大类衣橱、居家/日常/礼服三场合闭环与赛博朋克式「保存为套装」系统（`src/db.mjs`、`src/wardrobe.mjs`、`src/garment_extractor.mjs`、`src/wardrobe_stylist.mjs`、`src/api.mjs`、`public/app/dashboard.*`、`scripts/wardrobe_sets_v2_check.mjs`）**：
+  - **结构化季节与场合标签（`season_group` + `occasion` + `is_full_outfit`）**：`companion_wardrobe` 新增结构化季节（`spring` / `summer` / `autumn` / `winter` / `all_season`）、场合（`daily` / `home` / `formal`）与整套标识，迁移自动回填历史藏品，Vision 发图送礼与截图扒同款入库自动打标，并在展柜卡片支持行内调整。
+  - **赛博朋克式「保存为套装」与整套穿脱（`companion_wardrobe_sets`）**：支持将当前在穿多件单品（或自定义单品组合）保存为命名套装卡片、按季度与场合自动归类、在 `🧩 套装` 展架统一展示（兼容原生整套与自由组合套装），支持一键整套穿脱、拍整套大片、独立删套不删单品以及聊天按套装名点名换装。
+  - **主理人三场合穿搭闭环（`wardrobe_stylist.mjs`）**：新增 `resolveTargetOccasion()`，在夜间宅家/睡前自动启用 `home` 居家服/睡衣策略（屏蔽厚羽绒服与晚礼服），外出 `daily` 自动屏蔽睡衣/礼服，正式派对 `formal` 按实时气温挑对应季节礼服，并将已保存套装注入主理人决策列表。
+  - **Dashboard 双层展架升级（含 Phase A 交互完善）**：新增顶部 Apple 风格常驻 6 季节分段条（`全部 / 春 / 夏 / 秋 / 冬 / 四季` 不因空档隐藏）+ 实时杭州天气角标 + 「🧩 组装套装」显式单品多选组合器 + `🧩 套装` 常驻子类展架；左侧人物主舞台引入 `hero_combo_render` 组合指纹缓存，精准展示多件合拍全身照并在仅着旧单品照时提示一键「✨ 合拍当前全身」；精选服装灵感库补齐季节/场合结构化元数据，支持季节+部位双层筛选与多选「💎 批量入衣柜 / 🧩 入柜并存为套装」（`POST /api/companions/:id/wardrobe/presets/batch`），并补充对应回归校验至 `scripts/wardrobe_sets_v2_check.mjs`。
 - **v1 · 杭州实时天气感知与穿衣 / 拍照 / 聊天全链路联动（`src/utils/weather.mjs`、`src/wardrobe_stylist.mjs`、`src/wardrobe.mjs`、`src/photo_planner.mjs`、`src/plan_tasks.mjs`、`src/companion.mjs`、`src/reply_pipeline.mjs`、`src/reply_prompt.mjs`、`src/reply_review.mjs`、`src/api.mjs`、`scripts/weather_awareness_check.mjs`）**：
   - 新增免 Key Open-Meteo 天气底座 `src/utils/weather.mjs`（默认杭州 `30.25, 120.17`，支持 `PHOTO_CITY_NAME` / `PHOTO_CITY_LAT` / `PHOTO_CITY_LON` / `WEATHER_LIVE_ENABLED`），具备 30 分钟内存缓存、3 小时旧缓存降级及无数据 fail-open，综合实际气温与体感气温划分四档穿衣温区（寒冷 / 偏凉 / 舒适 / 偏热）。
   - 接入 `wardrobe_stylist.mjs` 自主选衣与晨间 OOTD：按温区过滤/排序已有衣橱与灵感预设，识别棉衣/毛绒/羊毛长裤/围巾/裸穿丝袜/派对礼服等单品特征，冷天缺冬装时优先切换冬季灵感款式，并将天气摘要持久化至 `stylistNote`。
