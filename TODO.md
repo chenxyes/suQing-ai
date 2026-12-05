@@ -69,3 +69,23 @@
 - [ ] **Phase 4-B（TODO 备选）· 试穿大片 360° 旋转展示台**
   - [ ] 轻量版：复用现有生图模型生成 8 视角环绕定妆拼图 + `sharp` 切片 + HTML5 Canvas 拖拽旋转展台（零 GPU）
   - [ ] 旗舰版（待有视频生成资源后接入）：对接首尾帧 360° Orbit 视频模型 + 透明抠图 72 帧序列导入与 Canvas 无极旋转
+
+---
+
+## 任务 4：实时天气感知 + 季节衣橱套装系统 + 杭州语义城市漫游与 NPC 奇遇
+
+- [x] **v1（PR #39 `feat/hangzhou-live-weather`，已完成）· 杭州实时天气感知与全链路联动**
+  - [x] 免 Key Open-Meteo 实时天气缓存 + fail-open（`src/utils/weather.mjs`），四档穿衣温区 + WMO 晴雨雪映射
+  - [x] `wardrobe_stylist.mjs`、`wardrobe.mjs`、`photo_planner.mjs`、`companion.mjs`、`reply_pipeline.mjs`、`plan_tasks.mjs` 接入实时天气与动态光影/护栏
+  - [x] 回归测试 `scripts/weather_awareness_check.mjs` 接入 CI，完成真实大模型 + 1–2℃ 雨雪寒潮全链路 A/B 对比验证
+
+- [ ] **v2.1（下一阶段）· 季节大类衣橱 + 赛博朋克套装系统 + 居家/日常/礼服闭环**
+  - [ ] `companion_wardrobe` 增量结构化字段：`season_group`（`spring`/`summer`/`autumn`/`winter`/`all_season`）、`occasion`（`daily`/`home`/`formal`）、`is_full_outfit`，启动迁移自动回填历史藏品并支持 Vision 入库自动打标
+  - [ ] 新增 `companion_wardrobe_sets` 套装表：支持勾选多件在穿单品「保存为套装」、一键换穿整套、苏晴自主挑选套装与微信聊天按套装名换装
+  - [ ] `wardrobe_stylist.mjs` 补全 `home`（夜晚宅家/睡前居家服） / `daily`（出门日常） / `formal`（派对晚宴按季挑礼服）三场合闭环
+  - [ ] Dashboard 精品衣橱双层展架（季节大类 + 部位与 `🧩 套装` 子类 + 杭州天气角标 + 套装保存卡片）
+
+- [ ] **v2.2（规划中）· 杭州语义城市漫游 + 常驻 NPC 奇遇 + 实景拍照与公域分享**
+  - [ ] 杭州 20–30 个核心地标语义图谱 + 苏晴实时位置与今日足迹状态机（告别空间瞬移）
+  - [ ] 常驻 NPC（如小河直街橘猫「团子」、天目里咖啡馆主理人、花店阿婆等）与 `地点 × 天气 × 时段 × 季节` 条件奇遇档案 `companion_world_encounters`
+  - [ ] 户外/室内实景 OOTD 与奇遇打卡照生成，串联游记相册、1v1 私聊主动分享与抖音 `public_mode` 图文草稿

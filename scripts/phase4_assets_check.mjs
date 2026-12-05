@@ -21,6 +21,7 @@ delete process.env.R2_BUCKET;
 delete process.env.R2_ACCESS_KEY_ID;
 delete process.env.R2_SECRET_ACCESS_KEY;
 delete process.env.R2_PUBLIC_URL;
+process.env.WEATHER_LIVE_ENABLED = '0';
 
 let db;
 let s3Server;

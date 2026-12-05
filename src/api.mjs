@@ -79,6 +79,7 @@ import {
 import { getEmailMode } from './email.mjs';
 import { buildSystemPrompt } from './companion.mjs';
 import { buildImageReactionText, computeRelationshipStage, extractImageMemories } from './memory.mjs';
+import { refreshLiveWeatherQuietly } from './utils/weather.mjs';
 import { deactivateSafeMode } from './minor_guard.mjs';
 import { generatePersonaFacts, generateAvatarCandidates, embedText } from './ai.mjs';
 import { getActiveChatProvider, getActiveAuxChatProvider, REGISTRY as CHAT_REGISTRY } from './providers/chat.mjs';
@@ -6393,6 +6394,7 @@ router.post('/admin/regenerate-password', requireAdmin, (req, res) => {
 // 创建并启动 Express
 // ─────────────────────────────────────────────────────────────────────────────
 export function startApiServer() {
+  refreshLiveWeatherQuietly();
   const app  = express();
   const port = Number(process.env.API_PORT) || 3000;
 
