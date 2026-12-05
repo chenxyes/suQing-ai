@@ -37,6 +37,7 @@ import {
   sanitizeExpressionPrompt,
 } from './pose_outfit_library.mjs';
 import { readAssetBuffer, mirrorBufferToR2Quietly } from './storage.mjs';
+import { getCachedLiveWeather } from './utils/weather.mjs';
 import { log } from './logger.mjs';
 
 const DEFAULT_VISUAL_ROOT = path.resolve(
@@ -331,7 +332,21 @@ export function buildWardrobePromptBlock(companionId, { maxChars = 240 } = {}) {
 /**
  * 按礼物部位自动选择最佳拍摄机位与试穿生图 Prompt。
  */
-export function buildTryonPhotoPlan(item, companion = {}) {
+function isMoodyOutdoorWeather(weather) {
+  return Boolean(weather && (weather.isRainy || weather.isSnowy || weather.isOvercast || weather.isFoggy));
+}
+
+function adaptLightingForWeather(text, moodyWeather) {
+  if (!moodyWeather || typeof text !== 'string') return text;
+  return text
+    .replace(/\bcozy sunlit\b/gi, 'cozy warmly lit')
+    .replace(/\bsunlit\b/gi, 'softly overcast-lit')
+    .replace(/\bsunny window\b/gi, 'overcast window');
+}
+
+export function buildTryonPhotoPlan(item, companion = {}, options = {}) {
+  const liveWeather = options.weather !== undefined ? options.weather : getCachedLiveWeather();
+  const moodyWeather = isMoodyOutdoorWeather(liveWeather);
   const slot = normalizeWardrobeSlot(item?.slot, item?.category, item?.name);
   const itemDesc = String(item?.visual_prompt || item?.name || 'casual fashion item').trim();
   const itemName = String(item?.name || item?.category || '新单品').trim();
@@ -362,13 +377,14 @@ export function buildTryonPhotoPlan(item, companion = {}) {
     ? `Wear the EXACT ${item?.category || 'fashion item'} shown in the product reference photo (${itemDesc}), preserving its color, cut, texture and details accurately.`
     : `Wearing ${itemDesc}.`;
 
+  const rawImagePrompt = `${adaptLightingForWeather(framingPrompt, moodyWeather)}. ${editInstruction} Keep natural everyday room lighting and realistic candid phone texture.`;
   return {
     slot,
     aspect: '3:4',
     shotMode,
     caption: caption.slice(0, 30),
     activity: `试穿${itemName}`,
-    imagePrompt: `${framingPrompt}. ${editInstruction} Keep natural everyday room lighting and realistic candid phone texture.`,
+    imagePrompt: rawImagePrompt,
     extraReferenceImagePaths: item?.source_image_path ? [item.source_image_path] : [],
     companionName: companion?.name || '',
   };
@@ -767,24 +783,32 @@ export function isFullOutfitItem(item = {}) {
   return false;
 }
 
-function pickLayeredFraming(items) {
+function pickLayeredFraming(items, weather = null) {
+  const moody = isMoodyOutdoorWeather(weather);
+  const roomLight = moody
+    ? 'cozy warm indoor bedroom with soft diffused overcast daylight from the window'
+    : 'cozy sunlit bedroom';
   const slots = new Set(items.map(it => normalizeWardrobeSlot(it.slot, it.category, it.name)));
   if (items.some(isFullOutfitItem) || slots.has('shoes') || (slots.has('bottom_or_dress') && slots.size >= 2)) {
     return {
       shotMode: 'FULL_BODY_MIRROR',
-      framing: 'Full-body standing mirror selfie in a cozy sunlit bedroom, head-to-toe framing so her face, entire layered outfit, and shoes/legs are all clearly visible.',
+      framing: `Full-body standing mirror selfie in a ${roomLight}, head-to-toe framing so her face, entire layered outfit, and shoes/legs are all clearly visible.`,
     };
   }
   if (slots.size === 1 && slots.has('accessory')) {
     return {
       shotMode: 'CLOSE_SELFIE',
-      framing: 'Natural chest-up smartphone portrait by a bright window so her face and the accessory are sharply in focus.',
+      framing: moody
+        ? 'Natural chest-up smartphone portrait by an overcast window in soft diffused indoor light so her face and the accessory are sharply in focus.'
+        : 'Natural chest-up smartphone portrait by a bright window so her face and the accessory are sharply in focus.',
     };
   }
   if (slots.size === 1 && slots.has('bag')) {
     return {
       shotMode: 'SIDE_CARRY_HALF_BODY',
-      framing: 'Three-quarter waist-up mirror selfie turning slightly sideways in a bright room, clearly showcasing the bag on her shoulder or in hand.',
+      framing: moody
+        ? 'Three-quarter waist-up mirror selfie turning slightly sideways in a cozy warmly lit room, clearly showcasing the bag on her shoulder or in hand.'
+        : 'Three-quarter waist-up mirror selfie turning slightly sideways in a bright room, clearly showcasing the bag on her shoulder or in hand.',
     };
   }
   return {
@@ -861,17 +885,23 @@ export function buildLayeredTryonPrompt({
   expressionId = null,
   expressionRefIndex = null,
   chosenExpression = null,
+  weather = undefined,
 } = {}) {
+  const liveWeather = weather !== undefined ? weather : getCachedLiveWeather();
+  const moodyWeather = isMoodyOutdoorWeather(liveWeather);
   const chosenPose = poseId ? getPoseById(poseId) : null;
   const resolvedExpr = chosenExpression || (expressionId ? getExpressionById(expressionId) : null);
-  const fallbackFrame = pickLayeredFraming(items);
-  const fullBodyOotdFrame = 'Full-body head-to-toe vertical mirror selfie or candid standing OOTD shot in a cozy sunlit room, showing her ENTIRE outfit from head to feet with generous headroom and foot margin so neither her head nor her skirt/pants/shoes are cropped.';
+  const fallbackFrame = pickLayeredFraming(items, liveWeather);
+  const fullBodyOotdFrame = moodyWeather
+    ? 'Full-body head-to-toe vertical mirror selfie or candid standing OOTD shot in a cozy warm indoor room with soft diffused overcast daylight from the window, showing her ENTIRE outfit from head to feet with generous headroom and foot margin so neither her head nor her skirt/pants/shoes are cropped.'
+    : 'Full-body head-to-toe vertical mirror selfie or candid standing OOTD shot in a cozy sunlit room, showing her ENTIRE outfit from head to feet with generous headroom and foot margin so neither her head nor her skirt/pants/shoes are cropped.';
   const shotMode = preferFullBody
     ? (chosenPose?.shotMode && chosenPose.shotMode !== 'CLOSE_SELFIE' ? chosenPose.shotMode : 'FULL_BODY_LOW_MIRROR')
     : (chosenPose?.shotMode || fallbackFrame.shotMode);
-  const framing = preferFullBody && (!chosenPose || chosenPose.shotMode === 'CLOSE_SELFIE')
+  const rawFraming = preferFullBody && (!chosenPose || chosenPose.shotMode === 'CLOSE_SELFIE')
     ? fullBodyOotdFrame
     : (chosenPose?.framingPrompt || fallbackFrame.framing);
+  const framing = adaptLightingForWeather(rawFraming, moodyWeather);
   const autoStyling = pickTryonExpressionAndStyling(companion, items);
   const expression = resolvedExpr?.expressionPrompt
     ? (sanitizeExpressionPrompt(resolvedExpr.expressionPrompt) || autoStyling.expression)
@@ -949,9 +979,12 @@ export function buildLayeredTryonPrompt({
     );
   }
 
+  const realismLight = moodyWeather
+    ? 'soft diffused overcast daylight from the window combined with cozy warm indoor lighting, balanced exposure'
+    : 'bright clean natural room daylight, balanced exposure';
   parts.push(
     'ANATOMY & PROPORTIONS: Strictly maintain physically accurate natural human anatomy — head, shoulders, torso, hips, knees, legs, and feet must align in a coherent biomechanically natural direction (never reversed knees or feet, never 180-degree twisted torso or legs, natural grounded contact with floor or seat, well-proportioned limbs and natural five-finger hands).',
-    'PHOTO REALISM & SHARPNESS: Crisp, sharp in-focus modern smartphone photograph with high-definition detail on her face, eyes, eyelashes, hair strands, and garment fabric texture; bright clean natural room daylight, balanced exposure, zero motion blur, zero haziness or low-resolution softness, realistic unretouched skin texture matching Image 1, natural relaxed mouth and zero plastic AI smoothness.',
+    `PHOTO REALISM & SHARPNESS: Crisp, sharp in-focus modern smartphone photograph with high-definition detail on her face, eyes, eyelashes, hair strands, and garment fabric texture; ${realismLight}, zero motion blur, zero haziness or low-resolution softness, realistic unretouched skin texture matching Image 1, natural relaxed mouth and zero plastic AI smoothness.`,
     ANTI_COLLAGE_PROMPT,
   );
 
@@ -1081,6 +1114,7 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
     expressionId: chosenExpression?.id || options.expressionId || null,
     expressionRefIndex,
     chosenExpression,
+    weather: options.weather,
   });
 
   const referenceImage = refs.length > 1 ? refs : (refs[0] || null);
@@ -1152,6 +1186,7 @@ export async function generateWardrobeTryonImage(companion, item, deps = {}) {
       poseId: deps.poseId || null,
       expressionId: deps.expressionId || null,
       preferFullBody: Boolean(deps.preferFullBody),
+      weather: deps.weather,
     },
     deps,
   );

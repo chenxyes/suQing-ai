@@ -7,7 +7,7 @@ import { isBehaviorEnabled } from './behavior_runtime.mjs';
 import { buildReplyContext } from './reply_context.mjs';
 import { buildReplyPersona, buildGroundedReplyPrompt } from './reply_prompt.mjs';
 import { reviewGroundedReply } from './reply_review.mjs';
-import { getCachedLiveWeather, formatWeatherChatFact } from './utils/weather.mjs';
+import { getLiveWeather, getCachedLiveWeather, formatWeatherChatFact } from './utils/weather.mjs';
 
 export function usesGroundedReplies(companion, safetyLevel = 'none') {
   return isBehaviorEnabled() && !!companion && !Number(companion.safe_mode) && safetyLevel === 'none';
@@ -50,7 +50,9 @@ export async function generateGroundedReply(options, { generate = generateReply,
   try {
     liveWeather = options.weather !== undefined
       ? options.weather
-      : (getWeather ? await getWeather() : getCachedLiveWeather(now));
+      : (getWeather
+        ? await getWeather()
+        : (generate === generateReply ? await getLiveWeather({ now }) : getCachedLiveWeather(now)));
   } catch { /* fail-open */ }
   if (liveWeather) {
     context.state.weather = {

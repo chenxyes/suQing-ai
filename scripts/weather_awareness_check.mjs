@@ -18,11 +18,13 @@ process.env.PHOTO_VISUAL_IDENTITY_DIR = join(tmpDir, 'visuals');
 
 const prevBehaviorEnabled = process.env.BEHAVIOR_ENABLED;
 const prevWeatherEnabled = process.env.WEATHER_LIVE_ENABLED;
+const prevPhotoTestHour = process.env.PHOTO_TEST_HOUR;
 
 try {
   const weatherMod = await import('../src/utils/weather.mjs');
   const database = await import('../src/db.mjs');
   const stylist = await import('../src/wardrobe_stylist.mjs');
+  const { buildLayeredTryonPrompt } = await import('../src/wardrobe.mjs');
   const { planPhotoMessage } = await import('../src/photo_planner.mjs');
   const { buildSystemPrompt } = await import('../src/companion.mjs');
   const { buildGroundedReplyPrompt } = await import('../src/reply_prompt.mjs');
@@ -111,9 +113,17 @@ try {
 
   // ── 3. wardrobe_stylist 温区过滤 + Prompt 注入 + 兜底选择 ──
   assert.equal(stylist.classifyGarmentWarmth({ slot: 'outerwear', name: '炭黑色短款面包羽绒服' }), 'winter');
+  assert.equal(stylist.classifyGarmentWarmth({ slot: 'top', name: '棉衣' }), 'winter');
+  assert.equal(stylist.classifyGarmentWarmth({ slot: 'outerwear', name: '毛绒大衣 + 棕色长裤' }), 'winter');
+  assert.equal(stylist.classifyGarmentWarmth({ slot: 'bottom_or_dress', name: '针织衫 + 羊毛长裤' }), 'winter');
+  assert.equal(stylist.classifyGarmentWarmth({ slot: 'shoes', name: '丝袜' }), 'summer');
+  assert.notEqual(stylist.classifyGarmentWarmth({ slot: 'top', name: '米色缎面手套 + 高跟鞋', color: '派对礼服' }), 'winter');
+  assert.equal(stylist.classifyGarmentWarmth({ slot: 'bottom_or_dress', name: '雪纺中长连衣裙', color: '派对礼服' }), 'summer');
   assert.equal(stylist.classifyGarmentWarmth({ slot: 'top', name: '清爽白色短袖T恤' }), 'summer');
   assert.equal(stylist.isGarmentSuitableForWeather({ slot: 'outerwear', name: '炭黑色短款面包羽绒服' }, { weather: hotSnap }), false);
   assert.equal(stylist.isGarmentSuitableForWeather({ slot: 'top', name: '清爽白色短袖T恤' }, { weather: coldRainSnap }), false);
+  assert.equal(stylist.isGarmentSuitableForWeather({ slot: 'top', name: '米色缎面手套 + 高跟鞋', color: '派对礼服' }, { weather: snowSnap, occasion: '日常出门' }), false);
+  assert.equal(stylist.isGarmentSuitableForWeather({ slot: 'top', name: '米色缎面手套 + 高跟鞋', color: '派对礼服' }, { weather: snowSnap, occasion: '今晚参加派对晚宴' }), true);
 
   db.pragma('foreign_keys = OFF');
   db.prepare("INSERT INTO users (id, wechat_user_id) VALUES (77, 'wx_weather_test')").run();
@@ -201,13 +211,46 @@ try {
   });
   assert.ok(coldFallback.items.every(it => ![summerTee.id, summerShorts.id].includes(it.id)), '冷天降级不得选短袖或短裤');
 
-  // ── 4. photo_planner 实况天气锚定与降级护栏 ──
+  // 3C. 冷天 1℃ 下雪：即使普通单品 wear_count=0、棉衣 wear_count=5，降级也必须优先挑 winter 保暖主件
+  db.prepare("INSERT INTO companions (id, user_id, bot_id, name, current_mood) VALUES (78, 77, 'bot78', '苏晴冬装优先', '开心')").run();
+  const comp78 = database.getCompanionById(78);
+  const neutralShirt78 = database.createWardrobeItem({ companionId: 78, slot: 'top', category: '衣服', name: '衬衫', status: 'owned' });
+  database.createWardrobeItem({ companionId: 78, slot: 'bottom_or_dress', category: '衣服', name: '半身裙', status: 'owned' });
+  const cottonCoat78 = database.createWardrobeItem({ companionId: 78, slot: 'top', category: '衣服', name: '棉衣', status: 'owned' });
+  db.prepare('UPDATE companion_wardrobe SET wear_count = 5 WHERE id = ?').run(cottonCoat78.id);
+  const coldPriorityFallback = await stylist.decideSuQingOutfitAndPose(comp78, {
+    occasion: '出门买咖啡',
+    weather: snowSnap,
+  }, {
+    extractJson: async () => { throw new Error('timeout'); },
+  });
+  assert.ok(coldPriorityFallback.items.some(it => it.id === cottonCoat78.id), '1℃ 雪天必须优先穿棉衣而非 wear_count=0 的普通单品');
+  assert.notEqual(coldPriorityFallback.items[0]?.id, neutralShirt78.id);
+
+  // 3D. 1℃ 下雪且衣橱完全没有冬装时，降级应自动切换挑选冬季灵感预设（非在轻薄衣橱里硬凑）
+  db.prepare("INSERT INTO companions (id, user_id, bot_id, name, current_mood) VALUES (79, 77, 'bot79', '苏晴无冬装', '开心')").run();
+  const comp79 = database.getCompanionById(79);
+  database.createWardrobeItem({ companionId: 79, slot: 'top', category: '上衣', name: '白色衬衫', status: 'owned' });
+  database.createWardrobeItem({ companionId: 79, slot: 'bottom_or_dress', category: '裙子', name: '黑色百褶裙', status: 'owned' });
+  const winterPresetPick = await stylist.decideSuQingOutfitAndPose(comp79, {
+    occasion: '出门散步',
+    allowPresets: true,
+    weather: snowSnap,
+  }, {
+    extractJson: async () => { throw new Error('timeout'); },
+  });
+  assert.ok(
+    winterPresetPick.items.some(it => stylist.classifyGarmentWarmth(it) === 'winter' || (it.style_tags || '').includes('冬季')),
+    '衣橱无冬装遇 1℃ 下雪时，应主动从冬季灵感库挑保暖款式',
+  );
+
+  // ── 4. photo_planner & wardrobe try-on 实况天气与光影同步 ──
   const GATE = { allowed: true, reasons: [], todayCount: 0, imageProviderAvailable: true, limits: { dailyLimitPerCompanion: 3 } };
   const DECLINE = JSON.stringify({ shouldSendPhoto: false, mode: 'text_only', caption: '等会再拍' });
-  const capturePlanner = async (weatherArg) => {
+  const capturePlanner = async (weatherArg, comp = comp77) => {
     let seen = '';
     await planPhotoMessage(
-      { companion: comp77, userText: '发张自拍看看你', trigger: 'user_request', cooldownState: GATE },
+      { companion: comp, userText: '发张自拍看看你', trigger: 'user_request', cooldownState: GATE },
       { weather: weatherArg, llm: async ({ prompt }) => { seen = prompt; return DECLINE; } },
     );
     return seen;
@@ -225,6 +268,27 @@ try {
   const pSunny = await capturePlanner(hotSnap);
   assert.ok(pSunny.includes('天气护栏（杭州实时天气锚定）'));
   assert.ok(pSunny.includes('禁止拍雨/雪/雷暴/大雾等与当前真实天气冲突的场景'));
+
+  // 4B. 1℃ 下雪白天(14点) + 空衣橱：dayPart 光影不能再出现 sunny window / sweet tee
+  process.env.PHOTO_TEST_HOUR = '14';
+  db.prepare("INSERT INTO companions (id, user_id, bot_id, name, current_mood, clothing_style) VALUES (80, 77, 'bot80', '苏晴', '开心', '甜美')").run();
+  const comp80Empty = database.getCompanionById(80);
+  const pSnowDay = await capturePlanner(snowSnap, comp80Empty);
+  assert.ok(pSnowDay.includes('soft cool overcast snowy-day light'), '1℃ 下雪白天必须改为雪天冷阴光线');
+  assert.ok(!pSnowDay.includes('sunny window'), '1℃ 下雪白天不得保留 sunny window');
+  assert.ok(pSnowDay.includes('puffer jacket or wool coat'), '1℃ 寒冷空衣橱默认服装应改为冬季羽绒/大衣');
+  assert.ok(!pSnowDay.includes('sweet tee'), '1℃ 寒冷默认服装不得再写 sweet tee');
+
+  // 4C. 试穿生图 Prompt 在阴雨雪天自动去掉 cozy sunlit 并切柔光阴天室内窗光
+  const tryonSnowy = buildLayeredTryonPrompt({
+    items: [cottonCoat78],
+    hasFaceRef: true,
+    preferFullBody: true,
+    companion: comp78,
+    weather: snowSnap,
+  });
+  assert.ok(!tryonSnowy.prompt.includes('cozy sunlit'), '雨雪天试穿生图不得硬写 sunlit 大晴天卧室光');
+  assert.ok(tryonSnowy.prompt.includes('soft diffused overcast daylight'), '雨雪天试穿生图应使用柔和阴天窗光');
 
   // ── 5. 日常/主动聊天 Prompt 与 Grounded Pipeline ──
   weatherMod.clearWeatherCacheForTest();
@@ -279,5 +343,7 @@ try {
   else process.env.BEHAVIOR_ENABLED = prevBehaviorEnabled;
   if (prevWeatherEnabled === undefined) delete process.env.WEATHER_LIVE_ENABLED;
   else process.env.WEATHER_LIVE_ENABLED = prevWeatherEnabled;
+  if (prevPhotoTestHour === undefined) delete process.env.PHOTO_TEST_HOUR;
+  else process.env.PHOTO_TEST_HOUR = prevPhotoTestHour;
   try { rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
 }
