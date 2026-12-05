@@ -8,7 +8,7 @@
  */
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -218,6 +218,46 @@ try {
 
   for (const s of [capturedHomePrompt, capturedDailyPrompt, capturedFormalPrompt, capturedSetPrompt]) {
     assert.ok(!s.includes('用户'), '所有提示词不得包含禁用称谓');
+  }
+
+  // ── 5. Phase A：组合指纹缓存、灵感库季节/场合元数据、全季节常驻与套装构建 UI 契约 ──
+  const comboDir = join(tmpDir, 'visuals', '1', 'wardrobe');
+  mkdirSync(comboDir, { recursive: true });
+  const comboFilePath = join(comboDir, 'outfit_combo_test.jpg');
+  writeFileSync(comboFilePath, Buffer.from('fake-combo-jpeg-bytes'));
+
+  assert.equal(
+    wardrobe.buildWardrobeComboKey([pantsA, topA, coatA]),
+    wardrobe.buildWardrobeComboKey([coatA.id, pantsA.id, topA.id]),
+    '组合指纹应与传入顺序无关',
+  );
+  const savedCombo = wardrobe.saveWardrobeComboRender(1, [pantsA, topA, coatA], { filePath: comboFilePath });
+  assert.ok(savedCombo && savedCombo.file_name === 'outfit_combo_test.jpg');
+  const hitCombo = wardrobe.getWardrobeComboRender(1, [coatA, pantsA, topA], join(tmpDir, 'visuals'));
+  assert.ok(hitCombo && hitCombo.file_name === 'outfit_combo_test.jpg', '精确三件组合应命中合拍缓存');
+  assert.equal(
+    wardrobe.getWardrobeComboRender(1, [coatA, pantsA], join(tmpDir, 'visuals')),
+    null,
+    '增减单品后的子集不得误命中旧组合全身图',
+  );
+  const syncedSet = dbMod.getWardrobeOutfitSet(1, savedSet.id);
+  assert.equal(syncedSet.cover_image_path, comboFilePath, '组合合拍完成后应自动同步匹配套装的封面图');
+
+  const catalogMod = await import('../src/pose_outfit_library.mjs');
+  const catalog = catalogMod.getPoseAndOutfitCatalog();
+  assert.ok(catalog.outfitPresets.length >= 12);
+  for (const preset of catalog.outfitPresets) {
+    assert.ok(dbMod.WARDROBE_SEASONS.includes(preset.seasonGroup), `灵感预设 ${preset.id} 应含结构化 seasonGroup`);
+    assert.ok(dbMod.WARDROBE_OCCASIONS.includes(preset.occasion), `灵感预设 ${preset.id} 应含结构化 occasion`);
+  }
+
+  const dashJs = readFileSync(new URL('../public/app/dashboard.js', import.meta.url), 'utf8');
+  const dashHtml = readFileSync(new URL('../public/app/dashboard.html', import.meta.url), 'utf8');
+  assert.ok(!dashJs.includes("if (seg.key !== 'all' && count === 0"), '顶部 6 季节分段必须常驻显示，不得因数量为 0 隐藏春季');
+  assert.ok(dashJs.includes('hero_combo_render') && dashJs.includes('hero-render-combo'), '左侧舞台应具备多件组合未合拍检测与一键合拍能力');
+  assert.ok(dashJs.includes('/wardrobe/presets/batch') && dashJs.includes('wardrobe-set-pick-btn'), '灵感库应支持多选批量入柜且展柜支持互动挑选组装套装');
+  for (const marker of ['btn-wardrobe-toggle-set-builder', 'wardrobe-preset-season-bar', 'wardrobe-preset-batch-bar', 'dash-hero-sync-row']) {
+    assert.ok(dashHtml.includes(marker), `dashboard.html 应包含交互元素 ${marker}`);
   }
 
   console.log('wardrobe_sets_v2_check: all assertions passed');

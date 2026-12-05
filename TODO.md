@@ -79,13 +79,19 @@
   - [x] `wardrobe_stylist.mjs`、`wardrobe.mjs`、`photo_planner.mjs`、`companion.mjs`、`reply_pipeline.mjs`、`plan_tasks.mjs` 接入实时天气与动态光影/护栏
   - [x] 回归测试 `scripts/weather_awareness_check.mjs` 接入 CI，完成真实大模型 + 1–2℃ 雨雪寒潮全链路 A/B 对比验证
 
-- [x] **v2.1（已完成）· 季节大类衣橱 + 赛博朋克套装系统 + 居家/日常/礼服闭环**
+- [x] **v2.1（已完成 · 含 Phase A 交互完善）· 季节大类衣橱 + 赛博朋克套装系统 + 居家/日常/礼服闭环**
   - [x] `companion_wardrobe` 增量结构化字段：`season_group`（`spring`/`summer`/`autumn`/`winter`/`all_season`）、`occasion`（`daily`/`home`/`formal`）、`is_full_outfit`，启动迁移自动回填历史藏品并支持 Vision 入库自动打标
-  - [x] 新增 `companion_wardrobe_sets` 套装表：支持勾选多件在穿单品「保存为套装」、一键换穿整套、苏晴自主挑选套装与微信聊天按套装名换装
+  - [x] 新增 `companion_wardrobe_sets` 套装表：支持勾选多件在穿/库存单品「组装套装」、一键换穿整套、苏晴自主挑选套装与微信聊天按套装名换装
   - [x] `wardrobe_stylist.mjs` 补全 `home`（夜晚宅家/睡前居家服） / `daily`（出门日常） / `formal`（派对晚宴按季挑礼服）三场合闭环
-  - [x] Dashboard 精品衣橱双层展架（季节大类 + 部位与 `🧩 套装` 子类 + 杭州天气角标 + 套装保存卡片）与 CI 测试 `scripts/wardrobe_sets_v2_check.mjs`
+  - [x] Phase A 体验完善：6 季节全常驻显示（补回 `🌸 春 0`）、`hero_combo_render` 组合指纹缓存与左侧未合拍全身一键同步、精选服装灵感库季节+部位双层筛选与多选批量入柜/成套（`POST /api/companions/:id/wardrobe/presets/batch`）、展柜显式「🧩 组装套装」自由勾选组合器，CI 测试 `scripts/wardrobe_sets_v2_check.mjs` 全绿
 
-- [ ] **v2.2（规划中）· 杭州语义城市漫游 + 常驻 NPC 奇遇 + 实景拍照与公域分享**
+- [ ] **v2.2（Phase B · 赛博朋克沉浸试衣间 + 多层精细槽位 + 2-Pass 分批渲染 + 多生图引擎自由切换）**
+  - [ ] 独立沉浸式试衣间页 `/app/wardrobe.html`（人形环绕全槽位 + 2D 试穿 / 360° 环拍 / 3DGS `.splat` 立体旋转舞台一键切换）
+  - [ ] 多层精细槽位系统（头部 4 槽帽子/发饰多戴/眼镜/耳饰 + 上身 3 层内衣/内搭/外套 + 下身 3 层内裤/安全裤/裙裤 + 足部 3 层丝袜/运动袜/鞋子 + 隐形内层生图护航与保暖联动）
+  - [ ] 自动 2-Pass 分批接力试穿渲染（Pass 1 主体定妆 → Pass 2 叠加头饰与配饰并锚定锁脸图，突破 8 参考图上限）
+  - [ ] 多生图引擎配置档（Image Profiles：支持 GPT / Grok / Gemini / 任意 OpenAI 兼容中转自由切换与按套装绑定偏好引擎）
+
+- [ ] **v2.3（规划中）· 杭州语义城市漫游 + 常驻 NPC 奇遇 + 实景拍照与公域分享**
   - [ ] 杭州 20–30 个核心地标语义图谱 + 苏晴实时位置与今日足迹状态机（告别空间瞬移）
   - [ ] 常驻 NPC（如小河直街橘猫「团子」、天目里咖啡馆主理人、花店阿婆等）与 `地点 × 天气 × 时段 × 季节` 条件奇遇档案 `companion_world_encounters`
   - [ ] 户外/室内实景 OOTD 与奇遇打卡照生成，串联游记相册、1v1 私聊主动分享与抖音 `public_mode` 图文草稿

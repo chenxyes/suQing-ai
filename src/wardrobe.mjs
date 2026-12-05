@@ -26,7 +26,9 @@ import {
   saveConversationTurn,
   saveMessage,
   getAppSetting,
+  setAppSetting,
   listWardrobeOutfitSets,
+  updateWardrobeOutfitSet,
   wearWardrobeOutfitSet,
 } from './db.mjs';
 import { recognizeImage, generateImage } from './ai.mjs';
@@ -124,6 +126,92 @@ export function resolveWardrobeImagePath(companionId, storedPath, visualRoot = D
   const inside = allowedRoots.some(root => resolved === root || resolved.startsWith(root + path.sep));
   if (!inside || !existsSync(resolved)) return null;
   return resolved;
+}
+
+const MAX_COMBO_RENDER_CACHE = 30;
+
+/**
+ * 为当前叠穿组合生成排序去重后的稳定组合指纹（例如 "7,12,14"）。
+ */
+export function buildWardrobeComboKey(itemsOrIds = []) {
+  if (!Array.isArray(itemsOrIds) || !itemsOrIds.length) return '';
+  const ids = [...new Set(
+    itemsOrIds
+      .map(x => (typeof x === 'object' && x !== null ? Number(x.id) : Number(x)))
+      .filter(n => Number.isInteger(n) && n > 0),
+  )].sort((a, b) => a - b);
+  return ids.join(',');
+}
+
+function readComboRenderMap(companionId) {
+  const raw = getAppSetting(`wardrobe_combo_renders:${companionId}`);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * 持久化多件搭配（含套装与散搭）的成品图映射，并同步匹配套装的封面图。
+ */
+export function saveWardrobeComboRender(companionId, itemsOrIds, { filePath, publicUrl = null } = {}) {
+  const cid = Number(companionId);
+  const comboKey = buildWardrobeComboKey(itemsOrIds);
+  if (!cid || !comboKey || !filePath) return null;
+
+  const entry = {
+    combo_key: comboKey,
+    item_ids: comboKey.split(',').map(Number),
+    file_name: path.basename(String(filePath)),
+    file_path: String(filePath).slice(0, 300),
+    public_url: publicUrl ? String(publicUrl).trim().slice(0, 500) : null,
+    updated_at: new Date().toISOString(),
+  };
+
+  const map = readComboRenderMap(cid);
+  map[comboKey] = entry;
+  const compacted = {};
+  const newest = Object.values(map)
+    .filter(e => e && typeof e === 'object' && e.combo_key && e.file_path)
+    .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))
+    .slice(0, MAX_COMBO_RENDER_CACHE);
+  for (const item of newest) compacted[item.combo_key] = item;
+  setAppSetting(`wardrobe_combo_renders:${cid}`, JSON.stringify(compacted));
+
+  try {
+    const sets = listWardrobeOutfitSets(cid, { limit: 100 }) || [];
+    for (const s of sets) {
+      if (buildWardrobeComboKey(s.item_ids) === comboKey) {
+        updateWardrobeOutfitSet(cid, s.id, {
+          coverImagePath: entry.file_path,
+          ...(entry.public_url ? { coverPublicUrl: entry.public_url } : {}),
+        });
+      }
+    }
+  } catch { /* non-blocking */ }
+
+  return entry;
+}
+
+/**
+ * 按当前在穿单品集合精准查找已有合拍全身图；若本地文件与公网链接均不可达则返回 null。
+ */
+export function getWardrobeComboRender(companionId, itemsOrIds, visualRoot = DEFAULT_VISUAL_ROOT) {
+  const cid = Number(companionId);
+  const comboKey = buildWardrobeComboKey(itemsOrIds);
+  if (!cid || !comboKey) return null;
+  const map = readComboRenderMap(cid);
+  const entry = map[comboKey];
+  if (!entry || !entry.file_path) return null;
+  const resolvedPath = resolveWardrobeImagePath(cid, entry.file_path, visualRoot);
+  if (!entry.public_url && !resolvedPath) return null;
+  return {
+    ...entry,
+    file_path: resolvedPath || entry.file_path,
+  };
 }
 
 const WARDROBE_VISION_PROMPT = `你是时尚穿搭单品解析助手。查看这张图片，判断图中主要物品是否是可穿戴的服饰、鞋袜、包包或配饰。
@@ -1216,6 +1304,10 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
       ...(tryonPublicUrl ? { tryonPublicUrl } : {}),
     }) || primaryItem;
   }
+
+  try {
+    saveWardrobeComboRender(companion.id, ordered, { filePath, publicUrl: tryonPublicUrl });
+  } catch { /* non-blocking */ }
 
   const caption = ordered.length > 1
     ? `把${ordered.map(it => it.name).join(' + ')}叠穿在一起拍了一张，这套搭配怎么样？`

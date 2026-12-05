@@ -973,6 +973,8 @@ html[data-theme="dark"] .dash-info-strip strong {
   transition: all 0.16s ease;
 }
 .wardrobe-season-tab:hover { color: #1D1D1F; }
+.wardrobe-season-tab.is-empty { opacity: 0.62; }
+.wardrobe-season-tab.is-empty:hover { opacity: 0.92; }
 .wardrobe-season-tab.is-recommended:not(.active) {
   color: #E0578A;
 }
@@ -1799,6 +1801,36 @@ html[data-theme="dark"] .dash-hero-stage {
   flex-direction: column;
   gap: 4px;
 }
+.dash-hero-sync-row {
+  margin-top: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.24);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  backdrop-filter: blur(8px);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #FEF3C7;
+}
+.dash-hero-sync-row.hidden { display: none; }
+.dash-hero-sync-btn {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.94);
+  color: #C2410C;
+  font-weight: 700;
+  font-size: 10.5px;
+  border: none;
+  cursor: pointer;
+  transition: transform 0.14s ease;
+}
+.dash-hero-sync-btn:hover { transform: scale(1.03); }
+.dash-hero-sync-btn:disabled { opacity: 0.65; cursor: wait; }
 .dash-hero-badge {
   position: absolute;
   top: 10px;
@@ -2217,4 +2249,116 @@ html[data-theme="dark"] .preset-desc { color: #A0A0B0; }
 html[data-theme="dark"] .preset-tag {
   background: rgba(255, 143, 184, 0.16);
   color: #FFB6D9;
+}
+
+.preset-batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.76);
+  border: 1px solid rgba(255, 182, 217, 0.36);
+}
+.preset-batch-link {
+  font-size: 11px;
+  font-weight: 600;
+  color: #E0578A;
+  background: transparent;
+  border: none;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+.preset-batch-link:hover { text-decoration: underline; }
+.preset-batch-link.hidden { display: none; }
+.preset-pick-btn {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 3;
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  border: 1.5px solid rgba(224, 87, 138, 0.58);
+  background: rgba(255, 255, 255, 0.92);
+  color: transparent;
+  font-size: 12px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.preset-card.is-selected {
+  border-color: #E0578A;
+  box-shadow: 0 0 0 2px rgba(224, 87, 138, 0.22);
+}
+.preset-card.is-selected .preset-pick-btn {
+  background: linear-gradient(135deg, #FF82B2 0%, #E0578A 100%);
+  border-color: transparent;
+  color: #fff;
+}
+.wardrobe-set-pick-btn {
+  margin-top: 2px;
+  width: 100%;
+  font-size: 10.5px;
+  font-weight: 600;
+  border-radius: 9px;
+  padding: 4px 6px;
+  border: 1px dashed rgba(224, 87, 138, 0.5);
+  background: rgba(255, 240, 247, 0.72);
+  color: #C24574;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.wardrobe-cell.is-set-picked {
+  border-color: #E0578A;
+  box-shadow: 0 0 0 2px rgba(244, 108, 160, 0.25);
+}
+.wardrobe-cell.is-set-picked .wardrobe-set-pick-btn {
+  border-style: solid;
+  background: linear-gradient(135deg, #FF8FB8 0%, #E0578A 100%);
+  border-color: transparent;
+  color: #fff;
+}
+.wardrobe-set-picked-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: rgba(255, 143, 184, 0.16);
+  border: 1px solid rgba(255, 143, 184, 0.35);
+  color: #9D3B63;
+  font-size: 11px;
+  font-weight: 600;
+}
+.wardrobe-set-picked-chip button {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0 2px;
+}
+html[data-theme="dark"] .preset-batch-bar {
+  background: rgba(34, 34, 46, 0.85);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+html[data-theme="dark"] .preset-pick-btn {
+  background: rgba(24, 24, 34, 0.85);
+  border-color: rgba(255, 143, 184, 0.55);
+}
+html[data-theme="dark"] .wardrobe-set-pick-btn {
+  background: rgba(255, 143, 184, 0.12);
+  border-color: rgba(255, 143, 184, 0.4);
+  color: #FFB6D9;
+}
+html[data-theme="dark"] .wardrobe-set-picked-chip {
+  background: rgba(255, 143, 184, 0.2);
+  border-color: rgba(255, 143, 184, 0.38);
+  color: #FFD1E6;
 }

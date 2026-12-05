@@ -109,6 +109,7 @@
             <div class="dash-hero-overlay">
               <div id="dash-hero-caption" class="text-[11.5px] font-semibold truncate">今日穿搭已点亮</div>
               <div id="dash-hero-chips" class="flex flex-wrap gap-1"></div>
+              <div id="dash-hero-sync-row" class="dash-hero-sync-row hidden"></div>
             </div>
           </div>
 
@@ -626,6 +627,9 @@
                       <button id="btn-wardrobe-suqing-pick" type="button" title="衣橱是苏晴的主场！让她按今天的心情、季节与日程自己挑穿搭和姿势" class="text-[11.5px] font-semibold text-white bg-gradient-to-r from-violet-400 to-sakura-deep rounded-full px-3 py-1.5 hover:shadow-sakura transition-all">
                         👑 让苏晴自己搭
                       </button>
+                      <button id="btn-wardrobe-toggle-set-builder" type="button" title="从衣橱自由勾选多件单品组装或修改套装" class="text-[11.5px] font-semibold text-sakura-deep bg-white/85 border border-sakura/50 rounded-full px-3 py-1.5 hover:bg-sakura-soft/50 transition-all">
+                        🧩 组装套装
+                      </button>
                       <button id="btn-wardrobe-toggle-presets" type="button" class="text-[11.5px] font-semibold text-sakura-deep bg-white/85 border border-sakura/50 rounded-full px-3 py-1.5 hover:bg-sakura-soft/50 transition-all">
                         ✨ 服装灵感库
                       </button>
@@ -688,6 +692,16 @@
                       </div>
                     </div>
 
+                    <div id="wardrobe-preset-season-bar" class="wardrobe-season-bar mb-2" role="tablist" aria-label="灵感库季节筛选"></div>
+                    <div id="wardrobe-preset-batch-bar" class="preset-batch-bar mb-2">
+                      <span id="preset-batch-count" class="text-[11px] font-medium text-mute">点选卡片左上角可多选批量入柜</span>
+                      <div class="flex items-center gap-1.5 flex-wrap">
+                        <button id="btn-preset-select-page" type="button" class="preset-batch-link">全选当前</button>
+                        <button id="btn-preset-clear-picks" type="button" class="preset-batch-link hidden">清空</button>
+                        <button id="btn-preset-batch-owned" type="button" disabled class="wardrobe-mini-btn is-ghost">💎 批量入衣柜</button>
+                        <button id="btn-preset-batch-set" type="button" disabled class="wardrobe-mini-btn is-primary">🧩 入柜并存为套装</button>
+                      </div>
+                    </div>
                     <div id="wardrobe-preset-filters" class="preset-filter-bar mb-2.5"></div>
                     <div id="wardrobe-preset-grid" class="preset-grid"></div>
                   </div>
@@ -778,9 +792,16 @@
                     <span id="wardrobe-weather-pill" class="wardrobe-weather-pill hidden"></span>
                   </div>
 
-                  <!-- 赛博朋克式「保存当前穿搭为套装」抽屉 -->
+                  <!-- 赛博朋克式「自由搭配组装 / 保存为套装」抽屉 -->
                   <div id="wardrobe-set-composer" class="wardrobe-set-composer hidden">
-                    <div class="text-[11.5px] font-bold text-ink">🧩 保存当前在穿组合为「套装」</div>
+                    <div class="flex items-center justify-between gap-2 flex-wrap">
+                      <span class="text-[11.5px] font-bold text-ink">🧩 自由搭配组装套装（可点击下方单品自由勾选）</span>
+                      <div class="flex items-center gap-1.5">
+                        <button id="btn-set-pick-wearing" type="button" class="preset-batch-link">填入当前在穿</button>
+                        <button id="btn-set-clear-picks" type="button" class="preset-batch-link">清空已选</button>
+                      </div>
+                    </div>
+                    <div id="wardrobe-set-picked-list" class="flex flex-wrap gap-1.5 text-[11px]"></div>
                     <div class="flex items-center gap-2 flex-wrap">
                       <input id="wardrobe-set-name-input" type="text" maxlength="60" placeholder="套装名称，如：杭州春游温柔风" class="flex-1 min-w-[160px] text-[12px] px-2.5 py-1.5 rounded-xl bg-white/85 dark:bg-white/10 border border-sakura/30 text-ink focus:outline-none focus:border-sakura-deep" />
                       <select id="wardrobe-set-season-select" class="text-[11.5px] px-2 py-1.5 rounded-xl bg-white/85 dark:bg-white/10 border border-sakura/30 text-ink">
@@ -795,8 +816,12 @@
                         <option value="home">🛋 居家</option>
                         <option value="formal">🥂 礼服</option>
                       </select>
+                      <label class="inline-flex items-center gap-1 text-[11px] text-mute cursor-pointer">
+                        <input id="wardrobe-set-wear-after" type="checkbox" checked />
+                        <span>保存后立即穿上</span>
+                      </label>
                       <button id="btn-wardrobe-save-set-confirm" type="button" class="text-[11.5px] font-semibold text-white bg-gradient-to-r from-sakura to-sakura-deep rounded-xl px-3 py-1.5 hover:shadow-sakura transition-all">保存套装</button>
-                      <button id="btn-wardrobe-save-set-cancel" type="button" class="text-[11.5px] font-medium text-mute hover:text-ink px-2 py-1.5">取消</button>
+                      <button id="btn-wardrobe-save-set-cancel" type="button" class="text-[11.5px] font-medium text-mute hover:text-ink px-2 py-1.5">收起</button>
                     </div>
                   </div>
 

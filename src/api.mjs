@@ -177,7 +177,7 @@ import {
   saveImageReaction,
   getConversationContext, clearConversationContext,
   GIFT_CATALOG, getGiftById, saveCompanionGift, getCompanionGifts,
-  WARDROBE_SEASONS, WARDROBE_OCCASIONS,
+  WARDROBE_SEASONS, WARDROBE_OCCASIONS, inferWardrobeTaxonomy,
   createWardrobeItem, getWardrobeItem, listWardrobeItems, wearWardrobeItem, updateWardrobeItem, deleteWardrobeItem, findWardrobeItemByPreset,
   createWardrobeOutfitSet, listWardrobeOutfitSets, updateWardrobeOutfitSet, deleteWardrobeOutfitSet, wearWardrobeOutfitSet,
   getReminders, createReminder, updateReminder, deleteReminder, getDueReminders,
@@ -3783,8 +3783,64 @@ router.get('/companions/:id/wardrobe', requireAuth, async (req, res) => {
   const items = listWardrobeItems(id, { status, slot, seasonGroup, occasion, limit: lim });
   const outfitSets = listWardrobeOutfitSets(id, { seasonGroup, occasion });
   const activeOutfit = {};
+  const allItemsForCombo = (status || slot || seasonGroup || occasion)
+    ? listWardrobeItems(id, { status: 'wearing', limit: 20 })
+    : items;
+  const wearingItems = allItemsForCombo.filter(it => it.status === 'wearing');
   for (const it of items) {
     if (it.status === 'wearing') activeOutfit[it.slot] = it;
+  }
+  let heroComboRender = {
+    combo_key: '',
+    matched: false,
+    wearing_count: wearingItems.length,
+    image_url: null,
+    public_url: null,
+    updated_at: null,
+  };
+  if (wearingItems.length) {
+    try {
+      const { buildWardrobeComboKey, getWardrobeComboRender } = await import('./wardrobe.mjs');
+      const comboKey = buildWardrobeComboKey(wearingItems);
+      const cachedRender = getWardrobeComboRender(id, wearingItems);
+      const matchingSet = !cachedRender
+        ? outfitSets.find(s => buildWardrobeComboKey(s.item_ids) === comboKey && (s.cover_public_url || s.cover_image_path))
+        : null;
+      if (cachedRender) {
+        heroComboRender = {
+          combo_key: comboKey,
+          matched: true,
+          wearing_count: wearingItems.length,
+          image_url: `/api/companions/${id}/wardrobe/outfit-image/${encodeURIComponent(cachedRender.file_name)}`,
+          public_url: cachedRender.public_url || null,
+          updated_at: cachedRender.updated_at || null,
+        };
+      } else if (matchingSet) {
+        heroComboRender = {
+          combo_key: comboKey,
+          matched: true,
+          wearing_count: wearingItems.length,
+          image_url: matchingSet.cover_image_path
+            ? `/api/companions/${id}/wardrobe/outfit-image/${encodeURIComponent(path.basename(matchingSet.cover_image_path))}`
+            : null,
+          public_url: matchingSet.cover_public_url || null,
+          updated_at: matchingSet.updated_at || null,
+        };
+      } else if (wearingItems.length === 1 && (wearingItems[0].tryon_image_path || wearingItems[0].tryon_public_url)) {
+        heroComboRender = {
+          combo_key: comboKey,
+          matched: true,
+          wearing_count: 1,
+          image_url: wearingItems[0].tryon_image_path
+            ? `/api/companions/${id}/wardrobe/${wearingItems[0].id}/image?kind=tryon`
+            : null,
+          public_url: wearingItems[0].tryon_public_url || null,
+          updated_at: wearingItems[0].updated_at || null,
+        };
+      } else {
+        heroComboRender.combo_key = comboKey;
+      }
+    } catch { /* non-blocking */ }
   }
   let stylistNote = null;
   try {
@@ -3808,6 +3864,7 @@ router.get('/companions/:id/wardrobe', requireAuth, async (req, res) => {
     active_outfit: activeOutfit,
     items,
     outfit_sets: outfitSets,
+    hero_combo_render: heroComboRender,
     current_weather: currentWeather,
     stylist_note: stylistNote,
     reference_public_url: referencePublicUrl,
@@ -4457,6 +4514,123 @@ router.post('/companions/:id/wardrobe/preset', requireAuth, async (req, res) => 
   });
   log('info', `[API] wardrobe preset added companion=${id} preset=${preset.id} item=#${item.id} status=${item.status} replaceAll=${replaceAllWearing} hasSource=${Boolean(sourceImagePath)}`);
   return ok(res, { item, preset, already_in_cabinet: false, replaced_all: replaceAllWearing }, 201);
+});
+
+// POST /api/companions/:id/wardrobe/presets/batch — 批量从服装灵感库收入展柜（并可选保存为套装）
+router.post('/companions/:id/wardrobe/presets/batch', requireAuth, async (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  const rawIds = Array.isArray(req.body?.preset_ids) ? req.body.preset_ids : [];
+  const presetIds = [...new Set(rawIds.map(x => String(x || '').trim()).filter(Boolean))].slice(0, 30);
+  if (!presetIds.length) {
+    return err(res, '请至少选择 1 件灵感单品再加入衣柜', 400);
+  }
+
+  const targetStatus = req.body?.status === 'wearing' ? 'wearing' : 'owned';
+  const saveAsSet = req.body?.save_as_set === true;
+  const { getOutfitPresetById } = await import('./pose_outfit_library.mjs');
+  const { isFullOutfitItem, saveWardrobeProductImage } = await import('./wardrobe.mjs');
+  const { readAssetBuffer } = await import('./storage.mjs');
+
+  const resultingItems = [];
+  const skippedIds = [];
+  let createdCount = 0;
+  let reusedCount = 0;
+
+  for (const presetId of presetIds) {
+    const preset = getOutfitPresetById(presetId);
+    if (!preset) {
+      skippedIds.push(presetId);
+      continue;
+    }
+    const existing = findWardrobeItemByPreset(id, preset);
+    if (existing) {
+      let targetItem = existing;
+      const backfill = {};
+      if (!existing.preset_id) backfill.presetId = preset.id;
+      if (!existing.source_public_url && preset.publicUrl) backfill.sourcePublicUrl = preset.publicUrl;
+      if (Object.keys(backfill).length) {
+        targetItem = updateWardrobeItem(id, existing.id, backfill) || existing;
+      }
+      resultingItems.push(targetItem);
+      reusedCount++;
+      continue;
+    }
+
+    let sourceImagePath = null;
+    if (preset.imageRef) {
+      try {
+        const asset = await readAssetBuffer(preset.imageRef);
+        if (asset?.buffer?.length) {
+          sourceImagePath = saveWardrobeProductImage(id, asset.buffer, asset.contentType || 'image/jpeg');
+        }
+      } catch (e) {
+        log('warn', `[API] batch preset image attach failed preset=${preset.id}: ${e.message}`);
+      }
+    }
+
+    const isFullOutfit = isFullOutfitItem(preset);
+    const tax = inferWardrobeTaxonomy(preset);
+    const item = createWardrobeItem({
+      companionId: id,
+      slot: preset.slot,
+      category: preset.category,
+      name: preset.name,
+      color: preset.color,
+      material: preset.material,
+      styleTags: preset.styleTags,
+      visualPrompt: preset.visualPrompt,
+      sourceImagePath,
+      sourcePublicUrl: preset.publicUrl || null,
+      presetId: preset.id,
+      seasonGroup: tax.seasonGroup,
+      occasion: tax.occasion,
+      isFullOutfit: isFullOutfit || tax.isFullOutfit,
+      giftedBy: 'user',
+      giftedNote: isFullOutfit ? `精选服装库 · 整套穿搭 · ${preset.name}` : `精选服装库 · ${preset.name}`,
+      status: 'owned',
+    });
+    if (item) {
+      resultingItems.push(item);
+      createdCount++;
+    }
+  }
+
+  let createdSet = null;
+  if (saveAsSet && resultingItems.length > 0) {
+    const reqSeason = WARDROBE_SEASONS.includes(req.body?.season_group) ? req.body.season_group : null;
+    const reqOccasion = WARDROBE_OCCASIONS.includes(req.body?.occasion) ? req.body.occasion : null;
+    const rawName = typeof req.body?.set_name === 'string' ? req.body.set_name.trim() : '';
+    const fallbackName = resultingItems.slice(0, 3).map(it => it.name).join(' + ').slice(0, 58) || '灵感组合套装';
+    createdSet = createWardrobeOutfitSet({
+      companionId: id,
+      name: rawName || fallbackName,
+      seasonGroup: reqSeason,
+      occasion: reqOccasion,
+      itemIds: resultingItems.map(it => it.id),
+      createdBy: 'user',
+    });
+    if (createdSet && targetStatus === 'wearing') {
+      const worn = wearWardrobeOutfitSet(id, createdSet.id);
+      if (worn?.set) createdSet = worn.set;
+    }
+  } else if (targetStatus === 'wearing' && resultingItems.length > 0) {
+    for (let i = 0; i < resultingItems.length; i++) {
+      const updated = wearWardrobeItem(id, resultingItems[i].id, {
+        replaceAllWearing: i === 0,
+      });
+      if (updated) resultingItems[i] = updated;
+    }
+  }
+
+  log('info', `[API] wardrobe presets batch companion=${id} created=${createdCount} reused=${reusedCount} skipped=${skippedIds.length} set=${createdSet?.id || 'none'}`);
+  return ok(res, {
+    items: resultingItems,
+    created_count: createdCount,
+    reused_count: reusedCount,
+    skipped_ids: skippedIds,
+    set: createdSet,
+  }, 201);
 });
 
 // POST /api/companions/:id/wardrobe/outfit-tryon

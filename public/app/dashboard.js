@@ -1742,6 +1742,17 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
   const setOccasionSelEl = document.getElementById('wardrobe-set-occasion-select');
   const setSaveConfirmBtn = document.getElementById('btn-wardrobe-save-set-confirm');
   const setSaveCancelBtn = document.getElementById('btn-wardrobe-save-set-cancel');
+  const toggleSetBuilderBtn = document.getElementById('btn-wardrobe-toggle-set-builder');
+  const setPickedListEl = document.getElementById('wardrobe-set-picked-list');
+  const setPickWearingBtn = document.getElementById('btn-set-pick-wearing');
+  const setClearPicksBtn = document.getElementById('btn-set-clear-picks');
+  const setWearAfterChk = document.getElementById('wardrobe-set-wear-after');
+  const presetSeasonBarEl = document.getElementById('wardrobe-preset-season-bar');
+  const presetBatchCountEl = document.getElementById('preset-batch-count');
+  const presetSelectPageBtn = document.getElementById('btn-preset-select-page');
+  const presetClearPicksBtn = document.getElementById('btn-preset-clear-picks');
+  const presetBatchOwnedBtn = document.getElementById('btn-preset-batch-owned');
+  const presetBatchSetBtn = document.getElementById('btn-preset-batch-set');
   const shelfBarEl = document.getElementById('wardrobe-shelf-bar');
   const listEl = document.getElementById('wardrobe-list');
   const lightboxEl = document.getElementById('wardrobe-lightbox');
@@ -1781,6 +1792,11 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
   let selectedExpressionId = '';
   let activeExprEmotion = 'all';
   let activePresetSlot = 'all';
+  let activePresetSeason = 'all';
+  const selectedPresetIds = new Set();
+  let lastVisiblePresetIds = [];
+  let setBuilderOpen = false;
+  const setBuilderPickedIds = new Set();
   let catalogCache = null;
   let capabilities3dCache = null;
   let modelViewerLoadPromise = null;
@@ -2616,17 +2632,8 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       thumbBox?.addEventListener('click', () => openLightbox(hero, heroKind));
     }
     ootdEl.querySelector('[data-act="save-set"]')?.addEventListener('click', () => {
-      if (!setComposerEl) return;
-      const suggestedName = wearing.slice(0, 3).map(i => i.name).join(' + ').slice(0, 56);
-      if (setNameInputEl) setNameInputEl.value = suggestedName;
-      const specificSeason = wearing.map(i => i.season_group).find(s => s && s !== 'all_season');
-      if (setSeasonSelEl) setSeasonSelEl.value = specificSeason || 'all_season';
-      const occ = wearing.some(i => i.occasion === 'formal')
-        ? 'formal'
-        : wearing.some(i => i.occasion === 'home') ? 'home' : 'daily';
-      if (setOccasionSelEl) setOccasionSelEl.value = occ;
-      setComposerEl.classList.remove('hidden');
-      setNameInputEl?.focus();
+      openSetBuilder({ prefillWearing: true });
+      setComposerEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     });
     ootdEl.querySelector('[data-act="outfit-tryon"]')?.addEventListener('click', async (ev) => {
       const btn = ev.currentTarget;
@@ -2829,6 +2836,70 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     }) || null;
   }
 
+  function syncSetComposerFromPicks() {
+    const picked = [...setBuilderPickedIds]
+      .map(id => cachedItems.find(it => Number(it.id) === Number(id)))
+      .filter(Boolean);
+    if (setPickedListEl) {
+      if (!picked.length) {
+        setPickedListEl.innerHTML = '<span class="text-mute">尚未选择单品：点击下方任意藏品卡片的「＋ 选入套装」，或点右上角「填入当前在穿」</span>';
+      } else {
+        setPickedListEl.innerHTML = picked.map(it =>
+          '<span class="wardrobe-set-picked-chip">' +
+            escHtml((SLOT_EMOJI[it.slot] || '👗') + ' ' + it.name) +
+            '<button type="button" data-unpick-id="' + it.id + '" title="移出本次组合">×</button>' +
+          '</span>',
+        ).join('');
+        setPickedListEl.querySelectorAll('[data-unpick-id]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            setBuilderPickedIds.delete(Number(btn.dataset.unpickId));
+            syncSetComposerFromPicks();
+            renderCabinet();
+          });
+        });
+      }
+    }
+    if (picked.length && setNameInputEl && setNameInputEl.dataset.userEdited !== '1') {
+      setNameInputEl.value = picked.slice(0, 3).map(i => i.name).join(' + ').slice(0, 56);
+    }
+    if (picked.length && setSeasonSelEl) {
+      const specificSeason = picked.map(i => i.season_group).find(s => s && s !== 'all_season');
+      setSeasonSelEl.value = specificSeason || 'all_season';
+    }
+    if (picked.length && setOccasionSelEl) {
+      setOccasionSelEl.value = picked.some(i => i.occasion === 'formal')
+        ? 'formal'
+        : picked.some(i => i.occasion === 'home') ? 'home' : 'daily';
+    }
+  }
+
+  function openSetBuilder({ prefillWearing = false } = {}) {
+    setBuilderOpen = true;
+    if (prefillWearing || setBuilderPickedIds.size === 0) {
+      const wearing = cachedItems.filter(it => it.status === 'wearing');
+      if (prefillWearing) setBuilderPickedIds.clear();
+      for (const w of wearing) setBuilderPickedIds.add(w.id);
+    }
+    if (setNameInputEl) delete setNameInputEl.dataset.userEdited;
+    if (activeShelf === 'sets') activeShelf = 'all';
+    setComposerEl?.classList.remove('hidden');
+    syncSetComposerFromPicks();
+    renderCabinet();
+    setNameInputEl?.focus();
+  }
+
+  function updatePresetBatchBar() {
+    const count = selectedPresetIds.size;
+    if (presetBatchCountEl) {
+      presetBatchCountEl.textContent = count > 0
+        ? '已选 ' + count + ' 件灵感单品'
+        : '点选卡片左上角可多选批量入柜';
+    }
+    if (presetClearPicksBtn) presetClearPicksBtn.classList.toggle('hidden', count === 0);
+    if (presetBatchOwnedBtn) presetBatchOwnedBtn.disabled = count === 0;
+    if (presetBatchSetBtn) presetBatchSetBtn.disabled = count === 0;
+  }
+
   function renderPresetDrawer() {
     if (!presetGridEl || !presetFiltersEl || !catalogCache?.outfitPresets) return;
     if (storageBadgeEl) {
@@ -2838,14 +2909,38 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         : '💾 本地存储（配置 R2 即可自动上云）';
     }
     const presets = catalogCache.outfitPresets;
+    if (presetSeasonBarEl) {
+      presetSeasonBarEl.innerHTML = '';
+      for (const seg of SEASONS) {
+        const count = seg.key === 'all'
+          ? presets.length
+          : presets.filter(p => (p.seasonGroup || 'all_season') === seg.key).length;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'wardrobe-season-tab'
+          + (activePresetSeason === seg.key ? ' active' : '')
+          + (seg.key !== 'all' && count === 0 ? ' is-empty' : '');
+        btn.textContent = seg.label + ' ' + count;
+        btn.addEventListener('click', () => {
+          activePresetSeason = seg.key;
+          renderPresetDrawer();
+        });
+        presetSeasonBarEl.appendChild(btn);
+      }
+    }
+
+    const seasonPresets = activePresetSeason === 'all'
+      ? presets
+      : presets.filter(p => (p.seasonGroup || 'all_season') === activePresetSeason);
+
     const filterTabs = [
-      { key: 'all', label: '全部 (' + presets.length + ')' },
-      { key: 'top', label: '👚 上衣' },
-      { key: 'outerwear', label: '🧥 外套' },
-      { key: 'bottom_or_dress', label: '👗 裙装/下装' },
-      { key: 'shoes', label: '👟 鞋袜' },
-      { key: 'bag', label: '👜 包包' },
-      { key: 'accessory', label: '🎀 配饰' },
+      { key: 'all', label: '全部 (' + seasonPresets.length + ')' },
+      { key: 'top', label: '👚 上衣 (' + seasonPresets.filter(p => p.slot === 'top').length + ')' },
+      { key: 'outerwear', label: '🧥 外套 (' + seasonPresets.filter(p => p.slot === 'outerwear').length + ')' },
+      { key: 'bottom_or_dress', label: '👗 裙装/下装 (' + seasonPresets.filter(p => p.slot === 'bottom_or_dress').length + ')' },
+      { key: 'shoes', label: '👟 鞋袜 (' + seasonPresets.filter(p => p.slot === 'shoes').length + ')' },
+      { key: 'bag', label: '👜 包包 (' + seasonPresets.filter(p => p.slot === 'bag').length + ')' },
+      { key: 'accessory', label: '🎀 配饰 (' + seasonPresets.filter(p => p.slot === 'accessory').length + ')' },
     ];
     presetFiltersEl.innerHTML = '';
     for (const tab of filterTabs) {
@@ -2861,24 +2956,33 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     }
 
     const visible = activePresetSlot === 'all'
-      ? presets
-      : presets.filter(p => p.slot === activePresetSlot);
+      ? seasonPresets
+      : seasonPresets.filter(p => p.slot === activePresetSlot);
+    lastVisiblePresetIds = visible.map(p => p.id);
 
     presetGridEl.innerHTML = '';
+    if (!visible.length) {
+      presetGridEl.innerHTML = '<div class="col-span-full text-center text-[11px] text-mute py-6">当前季节/部位下暂无灵感单品，切换顶部季节试试～</div>';
+      updatePresetBatchBar();
+      return;
+    }
     for (const p of visible) {
       const card = document.createElement('div');
-      card.className = 'preset-card';
+      const isPicked = selectedPresetIds.has(p.id);
+      card.className = 'preset-card' + (isPicked ? ' is-selected' : '');
       const garmentVisual = p.previewUrl
         ? '<img data-role="preset-img" alt="' + escHtml(p.name) + '" loading="lazy" ' + (p.authRequired ? 'class="hidden"' : 'src="' + escHtml(p.previewUrl) + '"') + ' />'
         : (typeof window.renderOutfitPresetSvg === 'function'
             ? window.renderOutfitPresetSvg(p.id, p.slot)
             : '<span class="text-[30px]">' + escHtml(p.emoji || '👗') + '</span>');
       const slotBadgeText = (p.isCustom && p.extractedMode === 'flatlay' ? '✨平铺 · ' : '') + (SLOT_TEXT[p.slot] || p.category);
+      const seasonBadge = SEASON_TEXT[p.seasonGroup || 'all_season'] || SEASON_TEXT.all_season;
       const existingCabinetItem = findCabinetItemForPreset(p);
       const isInCabinet = Boolean(existingCabinetItem);
       const isWearingNow = existingCabinetItem?.status === 'wearing';
       card.innerHTML =
         '<div class="preset-stage">' +
+          '<button type="button" data-act="preset-pick" class="preset-pick-btn" title="勾选加入批量入柜">' + (isPicked ? '✓' : '') + '</button>' +
           (p.isCustom ? '<button type="button" class="custom-asset-del" data-del-preset="' + escHtml(p.id) + '" title="删除此收藏预设">×</button>' : '') +
           '<span class="preset-stage-slot">' + escHtml(slotBadgeText) + '</span>' +
           '<span class="preset-swatch-dot" style="background:' + escHtml(p.swatch || '#FFF0F7') + '" title="' + escHtml(p.color || '') + '"></span>' +
@@ -2887,7 +2991,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         '<div class="preset-body">' +
           '<div>' +
             '<div class="text-[11.5px] font-bold text-ink truncate" title="' + escHtml(p.name) + '">' + escHtml(p.name) + '</div>' +
-            '<div class="text-[10px] text-mute truncate">' + escHtml((p.color || '') + (p.material ? ' · ' + p.material : '')) + '</div>' +
+            '<div class="text-[10px] text-mute truncate">' + escHtml(seasonBadge + (p.color ? ' · ' + p.color : '') + (p.material ? ' · ' + p.material : '')) + '</div>' +
           '</div>' +
           (p.descZh ? '<p class="preset-desc" title="' + escHtml(p.descZh) + '">' + escHtml(p.descZh) + '</p>' : '') +
           '<div class="flex flex-wrap gap-1">' +
@@ -2902,6 +3006,21 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
               : '<button type="button" data-preset-status="owned" class="wardrobe-mini-btn is-ghost">💎 收入展柜</button>') +
           '</div>' +
         '</div>';
+
+      card.querySelector('[data-act="preset-pick"]')?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const pickBtn = ev.currentTarget;
+        if (selectedPresetIds.has(p.id)) {
+          selectedPresetIds.delete(p.id);
+          card.classList.remove('is-selected');
+          pickBtn.textContent = '';
+        } else {
+          selectedPresetIds.add(p.id);
+          card.classList.add('is-selected');
+          pickBtn.textContent = '✓';
+        }
+        updatePresetBatchBar();
+      });
 
       if (p.previewUrl && p.authRequired) {
         const imgEl = card.querySelector('img[data-role="preset-img"]');
@@ -2994,7 +3113,56 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       });
       presetGridEl.appendChild(card);
     }
+    updatePresetBatchBar();
   }
+
+  async function runPresetBatch(saveAsSet) {
+    if (!companionId || !selectedPresetIds.size) return;
+    const presetIds = Array.from(selectedPresetIds);
+    const activeBtn = saveAsSet ? presetBatchSetBtn : presetBatchOwnedBtn;
+    const prevTxt = activeBtn?.textContent || '';
+    if (activeBtn) { activeBtn.disabled = true; activeBtn.textContent = '入柜中…'; }
+    msgEl.textContent = saveAsSet
+      ? '正在批量收入 ' + presetIds.length + ' 件灵感单品并组装为套装…'
+      : '正在批量收入 ' + presetIds.length + ' 件灵感单品进展示柜…';
+    try {
+      const resp = await fetch('/api/companions/' + companionId + '/wardrobe/presets/batch', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          preset_ids: presetIds,
+          status: saveAsSet ? 'wearing' : 'owned',
+          save_as_set: Boolean(saveAsSet),
+          season_group: activePresetSeason !== 'all' ? activePresetSeason : undefined,
+        }),
+      });
+      const out = await resp.json().catch(() => ({}));
+      if (!resp.ok || !out.ok) throw new Error(out.error || out.message || ('HTTP ' + resp.status));
+      selectedPresetIds.clear();
+      activeSeason = 'all';
+      if (saveAsSet) activeShelf = 'sets';
+      msgEl.textContent = saveAsSet
+        ? '✓ 已批量入柜并存为套装「' + (out.data?.set?.name || '灵感套装') + '」且已换上！'
+        : '✓ 批量入柜完成（新入 ' + Number(out.data?.created_count || 0) + ' 件，复用已有 ' + Number(out.data?.reused_count || 0) + ' 件）';
+      await loadWardrobe();
+    } catch (e) {
+      msgEl.textContent = '批量入柜失败：' + e.message;
+    } finally {
+      if (activeBtn) { activeBtn.disabled = false; activeBtn.textContent = prevTxt; }
+      updatePresetBatchBar();
+    }
+  }
+
+  presetSelectPageBtn?.addEventListener('click', () => {
+    for (const id of lastVisiblePresetIds) selectedPresetIds.add(id);
+    renderPresetDrawer();
+  });
+  presetClearPicksBtn?.addEventListener('click', () => {
+    selectedPresetIds.clear();
+    renderPresetDrawer();
+  });
+  presetBatchOwnedBtn?.addEventListener('click', () => runPresetBatch(false));
+  presetBatchSetBtn?.addEventListener('click', () => runPresetBatch(true));
 
   function matchesActiveSeason(entry) {
     if (activeSeason === 'all') return true;
@@ -3024,11 +3192,11 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         ? items.length + sets.length
         : items.filter(it => (it.season_group || 'all_season') === seg.key).length
           + sets.filter(s => (s.season_group || 'all_season') === seg.key).length;
-      if (seg.key !== 'all' && count === 0 && activeSeason !== seg.key) continue;
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'wardrobe-season-tab'
         + (activeSeason === seg.key ? ' active' : '')
+        + (seg.key !== 'all' && count === 0 ? ' is-empty' : '')
         + (recKeys.has(seg.key) ? ' is-recommended' : '');
       btn.textContent = seg.label + ' ' + count;
       btn.addEventListener('click', () => {
@@ -3050,7 +3218,6 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
           ? seasonSets.length + itemCount
           : itemCount;
       if (shelf.key !== 'all' && shelf.key !== 'sets' && count === 0 && activeShelf !== shelf.key) continue;
-      if (shelf.key === 'sets' && count === 0 && activeShelf !== 'sets') continue;
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'wardrobe-shelf-tab' + (activeShelf === shelf.key ? ' active' : '');
@@ -3199,9 +3366,12 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     if (!visibleItems.length && !visibleSets.length) {
       const empty = document.createElement('div');
       empty.className = 'wardrobe-empty-slot';
-      empty.innerHTML = items.length
-        ? '<p>当前季节/分类下暂时空着，切换顶部季节或分类看看～</p>'
-        : '<div class="text-[24px] mb-1">🪞</div><p class="font-semibold text-ink mb-1">展示柜还是空的</p><p>点击右上角「＋ 放入新礼物」，把衣服、包包或鞋子摆进玻璃柜吧～</p>';
+      empty.innerHTML = activeShelf === 'sets'
+        ? '<p class="font-semibold text-ink mb-1">当前季节还没有组合套装</p><p class="mb-2">点上方「🧩 组装套装」，自由勾选几件衣橱单品就能存成一套！</p><button type="button" data-act="open-set-builder" class="wardrobe-mini-btn is-primary inline-flex">＋ 立即搭配第一套套装</button>'
+        : items.length
+          ? '<p>当前季节/分类下暂时空着，切换顶部季节或分类看看～</p>'
+          : '<div class="text-[24px] mb-1">🪞</div><p class="font-semibold text-ink mb-1">展示柜还是空的</p><p>点击右上角「＋ 放入新礼物」，把衣服、包包或鞋子摆进玻璃柜吧～</p>';
+      empty.querySelector('[data-act="open-set-builder"]')?.addEventListener('click', () => openSetBuilder({ prefillWearing: true }));
       listEl.appendChild(empty);
       return;
     }
@@ -3222,7 +3392,10 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       const canSwap = hasTryon && hasSource;
 
       const cell = document.createElement('div');
-      cell.className = 'wardrobe-cell' + (it.status === 'wearing' ? ' is-wearing' : '');
+      const isSetPicked = setBuilderOpen && setBuilderPickedIds.has(it.id);
+      cell.className = 'wardrobe-cell'
+        + (it.status === 'wearing' ? ' is-wearing' : '')
+        + (isSetPicked ? ' is-set-picked' : '');
       const statusCls = it.status === 'wearing'
         ? 'is-wearing'
         : it.status === 'in_transit' ? 'is-transit' : 'is-owned';
@@ -3309,6 +3482,9 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
             '<button type="button" data-act="tryon" class="wardrobe-mini-btn is-ghost" title="结合当前其他在穿部位进行局部换装/叠穿">' + (hasTryon ? '📸 重拍' : '📸 试穿') + '</button>' +
             '<button type="button" data-act="del" class="wardrobe-del-btn" title="移出展示柜">🗑</button>' +
           '</div>' +
+          (setBuilderOpen
+            ? '<button type="button" data-act="set-pick" class="wardrobe-set-pick-btn">' + (isSetPicked ? '✓ 已选入套装（点击移出）' : '＋ 选入套装组合') + '</button>'
+            : '') +
         '</div>';
 
       const mainImg = cell.querySelector('img[data-role="main-img"]');
@@ -3448,6 +3624,14 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         }
       });
 
+      cell.querySelector('[data-act="set-pick"]')?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (setBuilderPickedIds.has(it.id)) setBuilderPickedIds.delete(it.id);
+        else setBuilderPickedIds.add(it.id);
+        syncSetComposerFromPicks();
+        renderCabinet();
+      });
+
       cell.querySelector('[data-act="del"]')?.addEventListener('click', async () => {
         const resp = await fetch('/api/companions/' + companionId + '/wardrobe/' + it.id, {
           method: 'DELETE',
@@ -3492,17 +3676,59 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     }
   }
 
-  setSaveCancelBtn?.addEventListener('click', () => setComposerEl?.classList.add('hidden'));
+  setNameInputEl?.addEventListener('input', () => {
+    setNameInputEl.dataset.userEdited = setNameInputEl.value.trim() ? '1' : '';
+  });
+  toggleSetBuilderBtn?.addEventListener('click', () => {
+    if (setBuilderOpen) {
+      setBuilderOpen = false;
+      setComposerEl?.classList.add('hidden');
+      renderCabinet();
+    } else {
+      openSetBuilder({ prefillWearing: setBuilderPickedIds.size === 0 });
+    }
+  });
+  setPickWearingBtn?.addEventListener('click', () => {
+    const wearing = cachedItems.filter(it => it.status === 'wearing');
+    setBuilderPickedIds.clear();
+    for (const w of wearing) setBuilderPickedIds.add(w.id);
+    if (setNameInputEl) delete setNameInputEl.dataset.userEdited;
+    syncSetComposerFromPicks();
+    renderCabinet();
+  });
+  setClearPicksBtn?.addEventListener('click', () => {
+    setBuilderPickedIds.clear();
+    if (setNameInputEl) {
+      setNameInputEl.value = '';
+      delete setNameInputEl.dataset.userEdited;
+    }
+    syncSetComposerFromPicks();
+    renderCabinet();
+  });
+  setSaveCancelBtn?.addEventListener('click', () => {
+    setBuilderOpen = false;
+    setComposerEl?.classList.add('hidden');
+    renderCabinet();
+  });
   setSaveConfirmBtn?.addEventListener('click', async () => {
     if (!companionId) return;
     const wearing = cachedItems.filter(it => it.status === 'wearing');
-    if (!wearing.length) {
-      msgEl.textContent = '当前没有在穿的单品，先穿上一套再保存为套装吧～';
+    const pickedIds = setBuilderPickedIds.size > 0
+      ? Array.from(setBuilderPickedIds)
+      : wearing.map(i => i.id);
+    if (!pickedIds.length) {
+      msgEl.textContent = '请先在下方至少勾选 1 件衣橱单品再保存套装～';
       return;
     }
-    const name = String(setNameInputEl?.value || '').trim() || wearing.slice(0, 3).map(i => i.name).join(' + ');
+    const pickedItems = pickedIds
+      .map(id => cachedItems.find(it => Number(it.id) === Number(id)))
+      .filter(Boolean);
+    const name = String(setNameInputEl?.value || '').trim()
+      || pickedItems.slice(0, 3).map(i => i.name).join(' + ')
+      || '搭配套装';
     const seasonGroup = setSeasonSelEl?.value || 'all_season';
     const occasion = setOccasionSelEl?.value || 'daily';
+    const wearAfter = Boolean(setWearAfterChk?.checked);
     setSaveConfirmBtn.disabled = true;
     try {
       const resp = await fetch('/api/companions/' + companionId + '/wardrobe/sets', {
@@ -3512,16 +3738,28 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
           name,
           season_group: seasonGroup,
           occasion,
-          item_ids: wearing.map(i => i.id),
+          item_ids: pickedIds,
           pose_id: selectedSoloPoseId || undefined,
           expression_id: selectedExpressionId || undefined,
         }),
       });
       const out = await resp.json().catch(() => ({}));
       if (!resp.ok || !out.ok) throw new Error(out.error || out.message || ('HTTP ' + resp.status));
+      const newSetId = out.data?.set?.id;
+      if (wearAfter && newSetId) {
+        await fetch('/api/companions/' + companionId + '/wardrobe/sets/' + newSetId, {
+          method: 'PATCH',
+          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'wear' }),
+        });
+      }
+      setBuilderOpen = false;
+      setBuilderPickedIds.clear();
+      if (setNameInputEl) delete setNameInputEl.dataset.userEdited;
       setComposerEl?.classList.add('hidden');
+      activeSeason = 'all';
       activeShelf = 'sets';
-      msgEl.textContent = '✓ 已将当前在穿搭配保存为套装「' + (out.data?.set?.name || name) + '」！';
+      msgEl.textContent = '✓ 已保存套装「' + (out.data?.set?.name || name) + '」' + (wearAfter ? '并已整套穿上！' : '！');
       await loadWardrobe();
     } catch (e) {
       msgEl.textContent = '保存套装失败：' + e.message;
@@ -4433,7 +4671,16 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
 
       let directCdnUrl = '';
       let imgUrl = '';
-      if (heroItem && hasTryon(heroItem)) {
+      const heroCombo = (wJson.ok && wJson.data && wJson.data.hero_combo_render) || null;
+      const useHeroCombo = Boolean(!hasHero360 && heroCombo?.matched && (heroCombo.public_url || heroCombo.image_url));
+      if (useHeroCombo) {
+        if (heroCombo.public_url && /^https?:\/\//i.test(heroCombo.public_url)) {
+          directCdnUrl = heroCombo.public_url;
+        }
+        if (heroCombo.image_url) {
+          imgUrl = heroCombo.image_url + (heroCombo.image_url.includes('?') ? '&' : '?') + 't=' + Date.now();
+        }
+      } else if (heroItem && hasTryon(heroItem)) {
         if (heroItem.tryon_public_url && /^https?:\/\//i.test(heroItem.tryon_public_url)) {
           directCdnUrl = heroItem.tryon_public_url;
         }
@@ -4545,6 +4792,38 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
           '<span class="text-[10px] px-2 py-0.5 rounded-full bg-white/20 backdrop-blur border border-white/25">' +
           String(i.name || '').replace(/[&<>"']/g, '') + '</span>'
         ).join('');
+      }
+      const heroSyncEl = document.getElementById('dash-hero-sync-row');
+      if (heroSyncEl) {
+        if (wearing.length > 1 && !heroCombo?.matched) {
+          heroSyncEl.innerHTML =
+            '<span>单品旧照 · 共 ' + wearing.length + ' 件尚未合拍全身</span>' +
+            '<button type="button" data-act="hero-render-combo" class="dash-hero-sync-btn">✨ 合拍当前全身</button>';
+          heroSyncEl.classList.remove('hidden');
+          heroSyncEl.querySelector('[data-act="hero-render-combo"]')?.addEventListener('click', async (ev) => {
+            ev.stopPropagation();
+            const btn = ev.currentTarget;
+            btn.disabled = true;
+            btn.textContent = '合拍中…';
+            try {
+              const r = await fetch('/api/companions/' + companionId + '/wardrobe/outfit-tryon', {
+                method: 'POST',
+                headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ item_ids: wearing.map(i => i.id) }),
+              });
+              const out = await r.json().catch(() => ({}));
+              if (!r.ok || !out.ok) throw new Error(out.error || out.message || ('HTTP ' + r.status));
+              await refreshHeroStage();
+              document.getElementById('btn-wardrobe-refresh')?.click();
+            } catch {
+              btn.disabled = false;
+              btn.textContent = '重试合拍';
+            }
+          });
+        } else {
+          heroSyncEl.classList.add('hidden');
+          heroSyncEl.innerHTML = '';
+        }
       }
     } catch { /* ignore */ }
   }
