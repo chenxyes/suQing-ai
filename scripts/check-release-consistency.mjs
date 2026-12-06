@@ -78,6 +78,41 @@ for (const f of ['README.md', 'README.en.md']) {
   else bad(`中英功能表行数不一致：zh=${zh} en=${en}`, '修：对照同步两个 README 的功能表（见 issue #231 的做法）');
 }
 
+// ── 6) .env.example 格式与死变量护栏 ────────────────────────────────────
+{
+  const envExample = read('.env.example');
+  const lines = envExample.split(/\r?\n/);
+  const inlineComments = [];
+  const deadVarsFound = [];
+  const duplicateKeys = [];
+  const seenKeys = new Set();
+  const DEAD_ENV_VARS = new Set([
+    'GET_UPDATES_BUF',
+    'POLL_INTERVAL_MS',
+    'ILINK_GET_UPDATES_PATH',
+    'ILINK_SEND_MSG_PATH',
+    'ILINK_GET_MEDIA_PATH',
+    'WECHAT_TOKEN_ENC_KEY',
+  ]);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^[A-Z0-9_]+=.*#/.test(line)) inlineComments.push(`L${i + 1}:${line.split('=')[0]}`);
+    const m = /^([A-Z0-9_]+)=/.exec(line);
+    if (!m) continue;
+    const key = m[1];
+    if (DEAD_ENV_VARS.has(key)) deadVarsFound.push(`L${i + 1}:${key}`);
+    if (seenKeys.has(key)) duplicateKeys.push(`L${i + 1}:${key}`);
+    seenKeys.add(key);
+  }
+  if (!inlineComments.length && !deadVarsFound.length && !duplicateKeys.length) {
+    good('.env.example 无行内 # 注释、无已废弃变量、无重复键');
+  } else {
+    if (inlineComments.length) bad(`.env.example 含行内 # 注释 (${inlineComments.join(', ')})`, '修：Docker env_file 不剥离行内 #，说明请放到上一行独立注释');
+    if (deadVarsFound.length) bad(`.env.example 含已废弃变量 (${deadVarsFound.join(', ')})`, '修：移除源码已不再读取的旧变量');
+    if (duplicateKeys.length) bad(`.env.example 含重复赋值键 (${duplicateKeys.join(', ')})`, '修：合并或删除重复的 KEY=');
+  }
+}
+
 if (fail) {
   console.log(`check-release-consistency: 失败 ${fail} 项`);
   process.exit(1);
