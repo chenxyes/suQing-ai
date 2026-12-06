@@ -9,6 +9,7 @@
  * 约束：零禁用词，所有描述均为安全日常服饰与自然姿势。
  */
 import {
+  getDb,
   listCustomPoses,
   getCustomPoseById,
   listCustomOutfitPresets,
@@ -17,7 +18,8 @@ import {
   getCustomExpressionById,
   inferWardrobeTaxonomy,
 } from './db.mjs';
-import { getStorageStatus } from './storage.mjs';
+import { getStorageStatus, getR2Config, isR2Configured, r2PutObject } from './storage.mjs';
+import { log } from './logger.mjs';
 
 export const SOLO_POSES = Object.freeze([
   {
@@ -629,6 +631,55 @@ function serializeExpressionForCatalog(e) {
     authRequired: !e.publicUrl,
     isCustom: true,
   };
+}
+
+const R2_PRESET_CATALOG_DEFS = Object.freeze([
+  { matchPrefix: 'fs_', sqlLike: 'fs_%', key: 'catalog/fashionstylist_presets.json' },
+  { matchPrefix: 'pv_', sqlLike: 'pv_%', key: 'catalog/polyvore_spring_summer_presets.json' },
+  { matchPrefix: 'pw_cos_', sqlLike: 'pw_cos_%', key: 'catalog/posewear_costumes.json' },
+]);
+
+/**
+ * 删/改 custom_outfit_presets 后，把受影响的 R2 catalog/*.json 按当前 SQLite 余量重写同步，
+ * 避免本地清理后未来重新执行 import_r2_wardrobe_catalog.mjs 时把已删单品导回。
+ */
+export async function syncR2PresetCatalogsForIds(deletedIds = [], deps = {}) {
+  const ids = Array.isArray(deletedIds)
+    ? deletedIds.map(x => String(x || '').trim()).filter(Boolean)
+    : [];
+  const defs = R2_PRESET_CATALOG_DEFS.filter(def => ids.some(id => id.startsWith(def.matchPrefix)));
+  if (!defs.length) {
+    return { syncedKeys: [], failedKeys: [] };
+  }
+
+  const checkConfigured = deps.isR2Configured || isR2Configured;
+  if (!checkConfigured()) {
+    return { syncedKeys: [], failedKeys: [], skipped: 'r2_unconfigured' };
+  }
+
+  const readConfig = deps.getR2Config || getR2Config;
+  const putObject = deps.r2PutObject || r2PutObject;
+  const readDb = deps.getDb || getDb;
+  const r2Cfg = readConfig();
+  const db = readDb();
+
+  const syncedKeys = [];
+  const failedKeys = [];
+  for (const def of defs) {
+    try {
+      const items = db.prepare('SELECT * FROM custom_outfit_presets WHERE id LIKE ? ORDER BY rowid ASC').all(def.sqlLike);
+      const payload = Buffer.from(
+        JSON.stringify({ updated_at: new Date().toISOString(), count: items.length, items }, null, 2),
+        'utf8',
+      );
+      await putObject(def.key, payload, 'application/json; charset=utf-8', r2Cfg);
+      syncedKeys.push(def.key);
+    } catch (e) {
+      failedKeys.push(def.key);
+      log('warn', `[PoseOutfitLibrary] R2 catalog sync failed key=${def.key}: ${e?.message || e}`);
+    }
+  }
+  return { syncedKeys, failedKeys };
 }
 
 export function getPoseAndOutfitCatalog() {

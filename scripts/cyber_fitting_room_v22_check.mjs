@@ -238,10 +238,10 @@ try {
     assert.ok(!txt.includes(FORBIDDEN_TERM), `${label} 不得包含禁用称谓`);
   }
   assert.ok(!/<script[^>]+src="https?:/i.test(wHtml) && !/<link[^>]+href="https?:/i.test(wHtml), 'wardrobe.html 严禁引用任何外部 CDN 资源');
-  for (const marker of ['rail-left', 'rail-right', 'fitting-engine-select', 'image-profile-modal', 'btn-render-outfit', 'right-season-bar']) {
+  for (const marker of ['rail-left', 'rail-right', 'fitting-engine-select', 'image-profile-modal', 'btn-render-outfit', 'right-season-bar', 'btn-equip-toggle-select', 'btn-equip-batch-delete', 'btn-fitting-preset-batch-delete']) {
     assert.ok(wHtml.includes(marker), `wardrobe.html 必须包含 ${marker}`);
   }
-  for (const jsMarker of ['/api/image-profiles', 'mountSplatViewer', 'model-viewer', 'hero_combo_render', 'hair_acc', 'tights', 'socks', 'full_outfit', "'dress'", "'bottom'"]) {
+  for (const jsMarker of ['/api/image-profiles', 'mountSplatViewer', 'model-viewer', 'hero_combo_render', 'hair_acc', 'tights', 'socks', 'full_outfit', "'dress'", "'bottom'", '/api/wardrobe/catalog/presets/batch-delete', '/wardrobe/batch-delete']) {
     assert.ok(wJs.includes(jsMarker), `wardrobe.js 必须包含 ${jsMarker}`);
   }
   assert.ok(dHtml.includes('/app/wardrobe.html') && dHtml.includes('link-wardrobe-room'), 'dashboard.html 必须保留直达赛博试衣间的入口');
@@ -265,6 +265,34 @@ try {
   assert.equal(dbMod.getWardrobeItem(1, velvetDress.id).status, 'owned', '穿整套穿搭应脱下连衣裙');
   assert.equal(dbMod.getWardrobeItem(1, layerItems.outerMain.id).status, 'owned', '穿整套穿搭应脱下外套');
   assert.equal(dbMod.getWardrobeItem(1, pin4.id).status, 'owned', '穿整套穿搭应清空旧全身在穿件');
+
+  // ── 8. 预设删后按前缀同步重写 R2 catalog/*.json 契约 ──
+  const poseLib = await import('../src/pose_outfit_library.mjs');
+  dbMod.createCustomOutfitPreset({ id: 'fs_keep_1', slot: 'top', category: '上衣', name: '保留秋冬上衣', visualPrompt: 'cream sweater', imageRef: 'r2://presets/fashionstylist/top/fs_keep_1.png' });
+  dbMod.createCustomOutfitPreset({ id: 'fs_del_1', slot: 'top', category: '上衣', name: '待删秋冬上衣', visualPrompt: 'blue shirt', imageRef: 'r2://presets/fashionstylist/top/fs_del_1.png' });
+  dbMod.createCustomOutfitPreset({ id: 'pv_keep_1', slot: 'dress', category: '连衣裙', name: '保留春夏裙', visualPrompt: 'floral summer dress', imageRef: 'r2://presets/polyvore_ss/dress/pv_keep_1.png' });
+  dbMod.createCustomOutfitPreset({ id: 'pw_cos_keep_1', slot: 'full_outfit', category: '整套穿搭', name: '保留套装', visualPrompt: 'full outfit', imageRef: 'r2://presets/posewear/costumes/keep.webp' });
+  dbMod.deleteCustomOutfitPreset('fs_del_1');
+
+  const uploadedCatalogs = new Map();
+  const syncRes = await poseLib.syncR2PresetCatalogsForIds(
+    ['fs_del_1', 'pv_del_9', 'pw_cos_del_2'],
+    {
+      isR2Configured: () => true,
+      getR2Config: () => ({ configured: true, bucket: 'test-bucket', publicUrl: 'https://assets.example.com' }),
+      r2PutObject: async (key, buf) => {
+        uploadedCatalogs.set(key, JSON.parse(buf.toString('utf8')));
+        return { key, storageRef: `r2://${key}` };
+      },
+    },
+  );
+  assert.deepEqual(
+    syncRes.syncedKeys.sort(),
+    ['catalog/fashionstylist_presets.json', 'catalog/polyvore_spring_summer_presets.json', 'catalog/posewear_costumes.json'],
+  );
+  assert.deepEqual(uploadedCatalogs.get('catalog/fashionstylist_presets.json').items.map(i => i.id), ['fs_keep_1']);
+  assert.deepEqual(uploadedCatalogs.get('catalog/polyvore_spring_summer_presets.json').items.map(i => i.id), ['pv_keep_1']);
+  assert.deepEqual(uploadedCatalogs.get('catalog/posewear_costumes.json').items.map(i => i.id), ['pw_cos_keep_1']);
 
   console.log('cyber_fitting_room_v22_check: all assertions passed');
 } finally {

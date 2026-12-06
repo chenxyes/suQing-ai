@@ -4176,18 +4176,68 @@ router.patch('/companions/:id/wardrobe/:itemId', requireAuth, async (req, res) =
   return ok(res, { item: updated });
 });
 
+async function removeCompanionWardrobeItemWithAssets(companionId, itemId, deps = {}) {
+  const existing = getWardrobeItem(companionId, itemId);
+  if (!existing) return null;
+  const deleted = deleteWardrobeItem(companionId, itemId);
+  if (!deleted) return null;
+
+  const { cleanupItem3dAssetsQuietly } = deps.wardrobe3d || await import('./wardrobe_3d.mjs');
+  cleanupItem3dAssetsQuietly(companionId, existing);
+
+  const { r2DeleteObject, isR2Configured } = deps.storage || await import('./storage.mjs');
+  if (isR2Configured()) {
+    const ownedPrefix = `companions/${companionId}/wardrobe/`;
+    const r2Keys = new Set();
+    for (const rawUrl of [existing.tryon_public_url, existing.source_public_url]) {
+      if (typeof rawUrl !== 'string' || !rawUrl.trim()) continue;
+      const idx = rawUrl.indexOf(ownedPrefix);
+      if (idx < 0) continue;
+      const rawKey = rawUrl.slice(idx).split(/[?#]/)[0];
+      try {
+        const cleanKey = decodeURIComponent(rawKey);
+        if (cleanKey.startsWith(ownedPrefix)) r2Keys.add(cleanKey);
+      } catch {
+        if (rawKey.startsWith(ownedPrefix)) r2Keys.add(rawKey);
+      }
+    }
+    for (const key of r2Keys) {
+      await r2DeleteObject(key).catch(() => false);
+    }
+  }
+  return existing;
+}
+
 // DELETE /api/companions/:id/wardrobe/:itemId
 router.delete('/companions/:id/wardrobe/:itemId', requireAuth, async (req, res) => {
   const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
   const itemId = intId(req.params.itemId); if (!itemId) return err(res, 'itemId 无效');
   const c = requireOwnedCompanion(req, res, id); if (!c) return;
-  const existing = getWardrobeItem(id, itemId);
-  if (!existing) return err(res, '衣橱单品不存在', 404);
-  const deleted = deleteWardrobeItem(id, itemId);
-  if (!deleted) return err(res, '衣橱单品不存在', 404);
-  const { cleanupItem3dAssetsQuietly } = await import('./wardrobe_3d.mjs');
-  cleanupItem3dAssetsQuietly(id, existing);
+  const removed = await removeCompanionWardrobeItemWithAssets(id, itemId);
+  if (!removed) return err(res, '衣橱单品不存在', 404);
   return ok(res, { deleted: true, item_id: itemId });
+});
+
+// POST /api/companions/:id/wardrobe/batch-delete — 批量删除伴侣个人衣橱单品
+router.post('/companions/:id/wardrobe/batch-delete', requireAuth, async (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  const rawIds = Array.isArray(req.body?.item_ids) ? req.body.item_ids : [];
+  const itemIds = [...new Set(rawIds.map(x => intId(x)).filter(Boolean))].slice(0, 200);
+  if (!itemIds.length) {
+    return err(res, '请至少选择 1 件单品再删除', 400);
+  }
+  const deps = {
+    wardrobe3d: await import('./wardrobe_3d.mjs'),
+    storage: await import('./storage.mjs'),
+  };
+  const deletedIds = [];
+  for (const itemId of itemIds) {
+    const removed = await removeCompanionWardrobeItemWithAssets(id, itemId, deps);
+    if (removed) deletedIds.push(itemId);
+  }
+  log('info', `[API] wardrobe batch delete companion=${id} deleted=${deletedIds.length}`);
+  return ok(res, { deleted_count: deletedIds.length, deleted_ids: deletedIds });
 });
 
 function decodeCatalogDataUrl(raw) {
@@ -4495,17 +4545,70 @@ router.post('/wardrobe/catalog/extract-save', requireAuth, async (req, res) => {
   }
 });
 
-// DELETE /api/wardrobe/catalog/presets/:presetId — 删除自定义服装预设（同步清理 R2/本地）
+async function deletePresetAssetsPool(removedRows = [], concurrency = 6) {
+  if (!removedRows.length) return 0;
+  const { deleteAsset } = await import('./storage.mjs');
+  let cursor = 0;
+  let assetDeletedCount = 0;
+  const workers = Array.from({ length: Math.min(concurrency, removedRows.length) }, async () => {
+    while (cursor < removedRows.length) {
+      const idx = cursor++;
+      const row = removedRows[idx];
+      if (!row?.imageRef) continue;
+      const okDel = await deleteAsset(row.imageRef).catch(() => false);
+      if (okDel) assetDeletedCount++;
+    }
+  });
+  await Promise.all(workers);
+  return assetDeletedCount;
+}
+
+// DELETE /api/wardrobe/catalog/presets/:presetId — 删除自定义服装预设（同步清理 R2 原图与 catalog JSON）
 router.delete('/wardrobe/catalog/presets/:presetId', requireAuth, async (req, res) => {
   const presetId = String(req.params.presetId || '').trim();
   const { deleteCustomOutfitPreset } = await import('./db.mjs');
   const removed = deleteCustomOutfitPreset(presetId);
   if (!removed) return err(res, '自定义服装预设不存在', 404);
-  if (removed.imageRef) {
-    const { deleteAsset } = await import('./storage.mjs');
-    deleteAsset(removed.imageRef).catch(() => {});
+  const { deleteAsset } = await import('./storage.mjs');
+  const assetDeleted = removed.imageRef
+    ? await deleteAsset(removed.imageRef).catch(() => false)
+    : false;
+  const { syncR2PresetCatalogsForIds } = await import('./pose_outfit_library.mjs');
+  const catalogSync = await syncR2PresetCatalogsForIds([removed.id]);
+  return ok(res, {
+    deleted: true,
+    id: removed.id,
+    asset_deleted: Boolean(assetDeleted),
+    catalog_synced: catalogSync.syncedKeys,
+  });
+});
+
+// POST /api/wardrobe/catalog/presets/batch-delete — 批量删除自定义服装预设（同步清理 R2 原图与 catalog JSON）
+router.post('/wardrobe/catalog/presets/batch-delete', requireAuth, async (req, res) => {
+  const rawIds = Array.isArray(req.body?.preset_ids) ? req.body.preset_ids : [];
+  const presetIds = [...new Set(rawIds.map(x => String(x || '').trim()).filter(Boolean))].slice(0, 250);
+  if (!presetIds.length) {
+    return err(res, '请至少选择 1 件灵感单品再删除', 400);
   }
-  return ok(res, { deleted: true, id: removed.id });
+  const { deleteCustomOutfitPreset } = await import('./db.mjs');
+  const removedRows = [];
+  const skippedIds = [];
+  for (const pid of presetIds) {
+    const removed = deleteCustomOutfitPreset(pid);
+    if (removed) removedRows.push(removed);
+    else skippedIds.push(pid);
+  }
+  const assetDeletedCount = await deletePresetAssetsPool(removedRows, 6);
+  const { syncR2PresetCatalogsForIds } = await import('./pose_outfit_library.mjs');
+  const catalogSync = await syncR2PresetCatalogsForIds(removedRows.map(r => r.id));
+  log('info', `[API] catalog presets batch delete deleted=${removedRows.length} assets=${assetDeletedCount} synced=${catalogSync.syncedKeys.join(',') || 'none'}`);
+  return ok(res, {
+    deleted_count: removedRows.length,
+    deleted_ids: removedRows.map(r => r.id),
+    skipped_ids: skippedIds,
+    asset_deleted_count: assetDeletedCount,
+    catalog_synced: catalogSync.syncedKeys,
+  });
 });
 
 // POST /api/companions/:id/wardrobe/preset — 从精选服装灵感库一键加入展示柜（自定义实图预设自动携带商品原图）
