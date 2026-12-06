@@ -242,14 +242,22 @@ function pickFallbackOutfitAndPose({ wardrobeItems, presets, poses, expressions 
   let chosenPresetId = null;
 
   if (ownedPool.length >= 2) {
-    // 优先选不同槽位且最少穿过的 1-2 件叠穿（若是整套穿搭则单选它）
+    // 优先选不同槽位且最少穿过的 1-2 件叠穿（若是整套穿搭则单选它；连衣裙不与上衣/下装混搭）
     const sorted = [...ownedPool].sort((a, b) => (Number(a.wear_count || 0) - Number(b.wear_count || 0)));
     const first = sorted[0];
     if (isFullOutfitItem(first)) {
       chosenWardrobeIds = [first.id];
     } else {
       chosenWardrobeIds = [first.id];
-      const second = sorted.find(x => x.id !== first.id && x.slot !== first.slot && !isFullOutfitItem(x));
+      const firstSlot = normalizeWardrobeSlot(first.slot, first.category, first.name);
+      const second = sorted.find((x) => {
+        if (x.id === first.id || isFullOutfitItem(x)) return false;
+        const xSlot = normalizeWardrobeSlot(x.slot, x.category, x.name);
+        if (xSlot === firstSlot) return false;
+        if (firstSlot === 'dress' && (xSlot === 'top' || xSlot === 'bottom')) return false;
+        if ((firstSlot === 'top' || firstSlot === 'bottom') && xSlot === 'dress') return false;
+        return true;
+      });
       if (second) chosenWardrobeIds.push(second.id);
     }
   } else if (presets.length > 0) {
@@ -272,6 +280,34 @@ function pickFallbackOutfitAndPose({ wardrobeItems, presets, poses, expressions 
   return { chosenWardrobeIds, chosenPresetId, poseId: chosenPose?.id || null, expressionId: pickedExpr?.id || null, note };
 }
 
+function pickBalancedPresetPool(allPresets = [], season = '', limit = 20) {
+  const isSeasonal = p => p.color === season || (p.styleTags || []).includes(season);
+  const seasonal = allPresets.filter(isSeasonal);
+  const rest = allPresets.filter(p => !isSeasonal(p));
+  const ordered = [...seasonal, ...rest];
+  const slotCaps = {
+    top: 3, outerwear: 3, bottom: 3, dress: 3, shoes: 2, bag: 2, accessory: 2, full_outfit: 4,
+  };
+  const slotCounts = new Map();
+  const picked = [];
+  const pickedIds = new Set();
+  for (const p of ordered) {
+    const cap = slotCaps[p.slot] ?? 2;
+    const cnt = slotCounts.get(p.slot) || 0;
+    if (cnt >= cap) continue;
+    picked.push(p);
+    pickedIds.add(p.id);
+    slotCounts.set(p.slot, cnt + 1);
+    if (picked.length >= limit) return picked;
+  }
+  for (const p of ordered) {
+    if (pickedIds.has(p.id)) continue;
+    picked.push(p);
+    pickedIds.add(p.id);
+    if (picked.length >= limit) break;
+  }
+  return picked;
+}
 function parseStylistJson(raw) {
   if (!raw || typeof raw !== 'string') return null;
   const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
@@ -299,8 +335,7 @@ export async function decideSuQingOutfitAndPose(companion, {
   const allPoses = listPoses({ kind: 'solo' });
 
   // 采样候选控制上下文体积；姿势优先筛选自然日常站姿/坐姿全身构图，避开躺卧/后仰/鸭子坐/剧烈扭转等高畸变姿势
-  const seasonalPresets = allPresets.filter(p => p.color === season || (p.styleTags || []).includes(season));
-  const presetPool = [...seasonalPresets.slice(0, 14), ...allPresets.filter(p => !seasonalPresets.includes(p)).slice(0, 10)].slice(0, 20);
+  const presetPool = pickBalancedPresetPool(allPresets, season, 20);
   const posePool = pickBalancedNaturalPoses(allPoses, 24);
   const exprPool = listPhotogenicExpressionsForMood(mood, 16);
 
@@ -430,7 +465,19 @@ export async function decideSuQingOutfitAndPose(companion, {
       const found = wardrobeItems.find(w => w.id === wid);
       if (found) bySlot.set(normalizeWardrobeSlot(found.slot, found.category, found.name), found);
     }
-    const picked = [...bySlot.values()].slice(0, 3);
+    const rawPicked = [...bySlot.values()];
+    const fullPick = rawPicked.find(isFullOutfitItem);
+    let picked;
+    if (fullPick) {
+      picked = [fullPick];
+    } else if (bySlot.has('dress')) {
+      picked = rawPicked.filter((it) => {
+        const s = normalizeWardrobeSlot(it.slot, it.category, it.name);
+        return s !== 'top' && s !== 'bottom';
+      }).slice(0, 3);
+    } else {
+      picked = rawPicked.slice(0, 3);
+    }
     for (let i = 0; i < picked.length; i++) {
       const worn = wearWardrobeItem(companion.id, picked[i].id, {
         replaceAllWearing: i === 0, // 第一件先脱下旧穿搭，后续件叠加在上面

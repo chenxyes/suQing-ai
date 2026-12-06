@@ -45,9 +45,11 @@ const DEFAULT_VISUAL_ROOT = path.resolve(
 );
 
 const SLOT_LABELS = Object.freeze({
+  full_outfit: '整套穿搭',
   outerwear: '外套',
   top: '上衣',
-  bottom_or_dress: '下装/裙子',
+  bottom: '下装',
+  dress: '连衣裙',
   shoes: '鞋袜',
   bag: '包包',
   accessory: '配饰',
@@ -82,8 +84,10 @@ export function normalizeWardrobeSlot(rawSlot, category = '', name = '') {
   const s = String(rawSlot || '').trim().toLowerCase();
   if (WARDROBE_SLOTS.includes(s)) return s;
   const text = `${rawSlot || ''} ${category || ''} ${name || ''}`;
+  if (s === 'full_outfit' || /整套|套装|全身穿搭/u.test(text)) return 'full_outfit';
   if (/外套|大衣|羽绒服|风衣|夹克|棉服|西装|开衫|冲锋衣/u.test(text)) return 'outerwear';
-  if (/裙|裤|连衣裙|半身裙|百褶裙|牛仔裤|短裤/u.test(text)) return 'bottom_or_dress';
+  if (/连衣裙|茶歇裙|礼服|旗袍|背带裙|吊带裙|汉服|one-?piece|\bdress\b|\bgown\b|\bjumpsuit\b|\bromper\b/iu.test(text)) return 'dress';
+  if (/半身裙|百褶裙|短裙|A字裙|伞裙|鱼尾裙|裙|牛仔裤|裤|短裤|\bskirt\b|\bpants\b|\bjeans\b|\btrousers\b|\bshorts\b/iu.test(text)) return 'bottom';
   if (/鞋|靴|袜|拖鞋|凉鞋|乐福|帆布|板鞋/u.test(text)) return 'shoes';
   if (/包|挎包|手提|双肩|背包|托特|腋下/u.test(text)) return 'bag';
   if (/围巾|帽|耳环|耳钉|项链|手链|戒指|发卡|发夹|发圈|眼镜|墨镜|胸针|手表/u.test(text)) return 'accessory';
@@ -125,8 +129,8 @@ const WARDROBE_VISION_PROMPT = `你是时尚穿搭单品解析助手。查看这
 {
   "is_fashion_item": true,
   "is_full_outfit": true,
-  "slot": "outerwear|top|bottom_or_dress|shoes|bag|accessory",
-  "category": "整套穿搭|外套|上衣|裙子|裤子|鞋子|袜子|包包|配饰",
+  "slot": "full_outfit|outerwear|top|bottom|dress|shoes|bag|accessory",
+  "category": "整套穿搭|外套|上衣|下装|半身裙|裤子|连衣裙|鞋子|袜子|包包|配饰",
   "name": "主单品名，或整套合并名（如 蓝白拼色棒球服 + 灰粉百褶短裙 + 过膝袜）",
   "color": "主色调中文",
   "material": "材质中文，看不清留空",
@@ -135,8 +139,8 @@ const WARDROBE_VISION_PROMPT = `你是时尚穿搭单品解析助手。查看这
   "reaction_detail": "1句中文亮点描述，方便女孩夸奖细节",
   "items": [
     {
-      "slot": "outerwear|top|bottom_or_dress|shoes|bag|accessory",
-      "category": "外套|上衣|裙子|裤子|袜子|鞋子|包包|配饰",
+      "slot": "outerwear|top|bottom|dress|shoes|bag|accessory",
+      "category": "外套|上衣|下装|半身裙|裤子|连衣裙|袜子|鞋子|包包|配饰",
       "name": "单品中文名（4-14字）",
       "visual_prompt": "English garment description ONLY (no person/background)"
     }
@@ -195,10 +199,13 @@ export async function analyzeWardrobeItem(buffer, mime = 'image/jpeg', userText 
         || /\+|整套|套装/.test(String(parsed.name || '')),
       );
 
-      const primarySlot = pieces.find(p => p.slot === 'outerwear')?.slot
-        || pieces.find(p => p.slot === 'top')?.slot
-        || pieces.find(p => p.slot === 'bottom_or_dress')?.slot
-        || normalizeWardrobeSlot(parsed.slot, parsed.category, parsed.name);
+      const primarySlot = isFullOutfit
+        ? 'full_outfit'
+        : (pieces.find(p => p.slot === 'outerwear')?.slot
+          || pieces.find(p => p.slot === 'top')?.slot
+          || pieces.find(p => p.slot === 'dress')?.slot
+          || pieces.find(p => p.slot === 'bottom')?.slot
+          || normalizeWardrobeSlot(parsed.slot, parsed.category, parsed.name));
 
       const combinedName = pieces.length >= 2
         ? pieces.map(p => p.name).filter(Boolean).slice(0, 3).join(' + ')
@@ -228,8 +235,8 @@ export async function analyzeWardrobeItem(buffer, mime = 'image/jpeg', userText 
     const prose = String(raw || '').trim();
     const combined = `${prose} ${rawUserText}`;
     if (!FASHION_WORDS_RE.test(combined)) return { isFashionItem: false };
-    const slot = normalizeWardrobeSlot('', '', combined);
     const isFullOutfit = userSaysFullSet || (/(外套|棒球服|卫衣|衬衫|上衣)/.test(combined) && /(裙|裤)/.test(combined));
+    const slot = isFullOutfit ? 'full_outfit' : normalizeWardrobeSlot('', '', combined);
     return {
       isFashionItem: true,
       isFullOutfit,
@@ -246,7 +253,7 @@ export async function analyzeWardrobeItem(buffer, mime = 'image/jpeg', userText 
   } catch (e) {
     log('warn', `[Wardrobe] Vision 解析失败，走文本兜底: ${e.message}`);
     if (!FASHION_WORDS_RE.test(rawUserText)) return { isFashionItem: false };
-    const slot = normalizeWardrobeSlot('', '', rawUserText);
+    const slot = userSaysFullSet ? 'full_outfit' : normalizeWardrobeSlot('', '', rawUserText);
     return {
       isFashionItem: true,
       isFullOutfit: userSaysFullSet,
@@ -741,10 +748,12 @@ async function persistGeneratedImage(urlOrDataUrl, companionId, filePrefix, visu
   return { filePath: outPath, publicUrl: mirrored?.publicUrl || null };
 }
 
-const SLOT_ORDER = ['top', 'bottom_or_dress', 'outerwear', 'shoes', 'bag', 'accessory'];
+const SLOT_ORDER = ['full_outfit', 'top', 'bottom', 'dress', 'outerwear', 'shoes', 'bag', 'accessory'];
 const SLOT_LAYER_ROLE = {
+  full_outfit: 'COMPLETE OUTFIT SET (full head-to-toe coordinated look)',
   top: 'INNER TOP / UPPER GARMENT (worn close to the body as the base top layer)',
-  bottom_or_dress: 'BOTTOM / SKIRT / DRESS (worn on the lower body or full dress base)',
+  bottom: 'BOTTOM / SKIRT / PANTS (worn on the lower body)',
+  dress: 'ONE-PIECE DRESS (full upper-to-lower dress base, worn without a separate inner top or pants)',
   outerwear: 'OUTERWEAR / JACKET / CARDIGAN (layered OVER the inner top so both layers are clearly visible)',
   shoes: 'FOOTWEAR / SHOES / SOCKS (worn on both feet, clearly visible)',
   bag: 'BAG / HANDBAG (carried naturally on her shoulder or in hand)',
@@ -752,9 +761,10 @@ const SLOT_LAYER_ROLE = {
 };
 
 /**
- * 判断单品是否为整套穿搭（如 posewear 四季全身搭配、含“+”的组合套装、或连衣裙/礼服）。
+ * 判断单品是否为整套穿搭（如 full_outfit 槽位、posewear 四季全身搭配、含“+”的组合套装）。
  */
 export function isFullOutfitItem(item = {}) {
+  if (String(item?.slot || '') === 'full_outfit') return true;
   const id = String(item?.id || '');
   const name = String(item?.name || '');
   const category = String(item?.category || '');
@@ -769,7 +779,7 @@ export function isFullOutfitItem(item = {}) {
 
 function pickLayeredFraming(items) {
   const slots = new Set(items.map(it => normalizeWardrobeSlot(it.slot, it.category, it.name)));
-  if (items.some(isFullOutfitItem) || slots.has('shoes') || (slots.has('bottom_or_dress') && slots.size >= 2)) {
+  if (items.some(isFullOutfitItem) || slots.has('full_outfit') || slots.has('dress') || slots.has('shoes') || (slots.has('bottom') && slots.size >= 2)) {
     return {
       shotMode: 'FULL_BODY_MIRROR',
       framing: 'Full-body standing mirror selfie in a cozy sunlit bedroom, head-to-toe framing so her face, entire layered outfit, and shoes/legs are all clearly visible.',

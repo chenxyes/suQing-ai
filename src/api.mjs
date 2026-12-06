@@ -4284,11 +4284,11 @@ router.post('/companions/:id/wardrobe/preset', requireAuth, async (req, res) => 
   const status = ['wearing', 'owned', 'tryon_only'].includes(req.body?.status) ? req.body.status : 'wearing';
 
   const { isFullOutfitItem } = await import('./wardrobe.mjs');
-  const isFullOutfit = isFullOutfitItem(preset);
-  const isDress = /连衣裙|茶歇裙|礼服/.test(String(preset.name || ''));
+  const isFullOutfit = preset.slot === 'full_outfit' || isFullOutfitItem(preset);
+  const isDress = preset.slot === 'dress' || /连衣裙|茶歇裙|礼服/.test(String(preset.name || ''));
   const replaceAllWearing = status === 'wearing' && (req.body?.replace_wearing === true || isFullOutfit);
   const replaceSlots = status === 'wearing' && !replaceAllWearing && isDress
-    ? ['bottom_or_dress', 'top']
+    ? ['dress', 'top', 'bottom', 'full_outfit']
     : null;
 
   // 幂等去重：展柜里已有同一预设单品时不重复建档；点「立即穿上」则直接穿上已有单品

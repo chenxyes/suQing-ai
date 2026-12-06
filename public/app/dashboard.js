@@ -1873,17 +1873,21 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     archived: '已收起',
   };
   const SLOT_TEXT = {
+    full_outfit: '整套穿搭',
     outerwear: '外套',
     top: '上衣',
-    bottom_or_dress: '裙装/下装',
+    bottom: '下装/半身裙',
+    dress: '连衣裙',
     shoes: '鞋袜',
     bag: '包包',
     accessory: '配饰',
   };
   const SLOT_EMOJI = {
+    full_outfit: '✨',
     outerwear: '🧥',
     top: '👚',
-    bottom_or_dress: '👗',
+    bottom: '👖',
+    dress: '👗',
     shoes: '👟',
     bag: '👜',
     accessory: '🎀',
@@ -1891,8 +1895,10 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
   const SHELVES = [
     { key: 'all', label: '全部藏品', match: () => true },
     { key: 'wearing', label: '✨ 今日在穿', match: it => it.status === 'wearing' },
+    { key: 'full_outfit', label: '✨ 整套穿搭', match: it => it.slot === 'full_outfit' },
     { key: 'tops', label: '🧥 上衣外套', match: it => it.slot === 'top' || it.slot === 'outerwear' },
-    { key: 'dress', label: '👗 裙装下装', match: it => it.slot === 'bottom_or_dress' },
+    { key: 'bottom', label: '👖 下装', match: it => it.slot === 'bottom' },
+    { key: 'dress', label: '👗 连衣裙', match: it => it.slot === 'dress' },
     { key: 'shoes', label: '👟 鞋袜', match: it => it.slot === 'shoes' },
     { key: 'bag', label: '👜 包包', match: it => it.slot === 'bag' },
     { key: 'accessory', label: '🎀 配饰', match: it => it.slot === 'accessory' },
@@ -2786,14 +2792,20 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
         : '💾 本地存储（配置 R2 即可自动上云）';
     }
     const presets = catalogCache.outfitPresets;
+    const countBySlot = {};
+    for (const p of presets) {
+      countBySlot[p.slot] = (countBySlot[p.slot] || 0) + 1;
+    }
     const filterTabs = [
       { key: 'all', label: '全部 (' + presets.length + ')' },
-      { key: 'top', label: '👚 上衣' },
-      { key: 'outerwear', label: '🧥 外套' },
-      { key: 'bottom_or_dress', label: '👗 裙装/下装' },
-      { key: 'shoes', label: '👟 鞋袜' },
-      { key: 'bag', label: '👜 包包' },
-      { key: 'accessory', label: '🎀 配饰' },
+      { key: 'full_outfit', label: '✨ 整套穿搭 (' + (countBySlot.full_outfit || 0) + ')' },
+      { key: 'top', label: '👚 上衣 (' + (countBySlot.top || 0) + ')' },
+      { key: 'outerwear', label: '🧥 外套 (' + (countBySlot.outerwear || 0) + ')' },
+      { key: 'bottom', label: '👖 下装 (' + (countBySlot.bottom || 0) + ')' },
+      { key: 'dress', label: '👗 连衣裙 (' + (countBySlot.dress || 0) + ')' },
+      { key: 'shoes', label: '👟 鞋袜 (' + (countBySlot.shoes || 0) + ')' },
+      { key: 'bag', label: '👜 包包 (' + (countBySlot.bag || 0) + ')' },
+      { key: 'accessory', label: '🎀 配饰 (' + (countBySlot.accessory || 0) + ')' },
     ];
     presetFiltersEl.innerHTML = '';
     for (const tab of filterTabs) {

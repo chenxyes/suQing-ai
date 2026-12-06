@@ -230,7 +230,7 @@ try {
     assert.ok(item.descZh && item.swatch, `服装预设 ${item.id} 必须提供中文款式说明与色块预览`);
   }
   const coveredSlots = new Set(catalog.outfitPresets.map(p => p.slot));
-  for (const s of ['top', 'outerwear', 'bottom_or_dress', 'shoes', 'bag', 'accessory']) {
+  for (const s of ['top', 'outerwear', 'bottom', 'dress', 'shoes', 'bag', 'accessory']) {
     assert.ok(coveredSlots.has(s), `精选服装预设库必须覆盖槽位 ${s}`);
   }
   assert.ok(!JSON.stringify(catalog).includes('用户'), '姿势库与服装预设库严禁出现禁用称谓');
@@ -298,8 +298,8 @@ try {
   // 先穿一件红丝绒短款连衣裙，模拟用户截图里的旧穿搭
   const oldDress = database.createWardrobeItem({
     companionId: 1,
-    slot: 'bottom_or_dress',
-    category: '裙子',
+    slot: 'dress',
+    category: '连衣裙',
     name: '短款连衣裙',
     visualPrompt: 'red velvet mini dress',
     status: 'wearing',
@@ -322,7 +322,7 @@ try {
     recognize: async () => JSON.stringify({
       is_fashion_item: true,
       is_full_outfit: true,
-      slot: 'outerwear',
+      slot: 'full_outfit',
       category: '整套穿搭',
       name: '浅蓝白拼色棒球服 + 灰粉百褶短裙 + 过膝袜',
       color: '浅蓝白',
@@ -332,7 +332,7 @@ try {
       reaction_detail: '蓝白拼色棒球服配百褶裙和过膝袜超有反差萌',
       items: [
         { slot: 'outerwear', category: '外套', name: '浅蓝白拼色棒球服', visual_prompt: 'light blue and white varsity jacket' },
-        { slot: 'bottom_or_dress', category: '裙子', name: '灰粉百褶短裙', visual_prompt: 'grey and pink pleated mini skirt' },
+        { slot: 'bottom', category: '半身裙', name: '灰粉百褶短裙', visual_prompt: 'grey and pink pleated mini skirt' },
         { slot: 'shoes', category: '袜子', name: '白色过膝袜', visual_prompt: 'white over-knee socks' },
       ],
     }),
@@ -498,7 +498,7 @@ try {
   const fiveItems = [
     database.createWardrobeItem({ companionId: 1, slot: 'top', category: '上衣', name: '白衬衫', visualPrompt: 'white shirt', sourceImagePath: itemImgFile, status: 'wearing' }),
     database.createWardrobeItem({ companionId: 1, slot: 'outerwear', category: '外套', name: '驼色大衣', visualPrompt: 'camel coat', sourceImagePath: itemImgFile, status: 'wearing' }),
-    database.createWardrobeItem({ companionId: 1, slot: 'bottom_or_dress', category: '裙子', name: '格纹裙', visualPrompt: 'plaid skirt', sourceImagePath: itemImgFile, status: 'wearing' }),
+    database.createWardrobeItem({ companionId: 1, slot: 'bottom', category: '半身裙', name: '格纹裙', visualPrompt: 'plaid skirt', sourceImagePath: itemImgFile, status: 'wearing' }),
     database.createWardrobeItem({ companionId: 1, slot: 'shoes', category: '鞋子', name: '小白鞋', visualPrompt: 'white sneakers', sourceImagePath: itemImgFile, status: 'wearing' }),
     database.createWardrobeItem({ companionId: 1, slot: 'bag', category: '包包', name: '腋下包', visualPrompt: 'leather shoulder bag', sourceImagePath: itemImgFile, status: 'wearing' }),
   ];
@@ -549,6 +549,107 @@ try {
 
   database.deleteCustomPose(customPose8.id);
   database.deleteCustomExpression(customExpr8.id);
+
+  // ── 14. 8槽位架构验证：dress/top/bottom/full_outfit 互斥 + 历史数据迁移 + CSV解析 ──
+  const { execFileSync } = await import('node:child_process');
+  const Database = (await import('better-sqlite3')).default;
+  const legacyDbPath = join(tmpDir, 'legacy_migration.db');
+  execFileSync(process.execPath, [
+    '--input-type=module',
+    '-e',
+    "import { getDb } from './src/db.mjs'; getDb();",
+  ], { env: { ...process.env, DB_PATH: legacyDbPath, LOG_LEVEL: 'error' } });
+  const preDb = new Database(legacyDbPath);
+  preDb.pragma('foreign_keys = OFF');
+  preDb.prepare("INSERT INTO users (id, wechat_user_id) VALUES (1, 'u_mig')").run();
+  preDb.prepare("INSERT INTO companions (id, user_id, bot_id, name) VALUES (1, 1, 'b1', '苏晴')").run();
+  preDb.prepare("INSERT INTO custom_outfit_presets (id, slot, category, name, visual_prompt, image_ref) VALUES (?, ?, ?, ?, ?, ?)").run('pw_cos_spring_01', 'top', '上衣', '春季针织套装', 'spring outfit knitwear and skirt', 'r2://test1.webp');
+  preDb.prepare("INSERT INTO custom_outfit_presets (id, slot, category, name, visual_prompt, image_ref) VALUES (?, ?, ?, ?, ?, ?)").run('legacy_skirt', 'bottom_or_dress', '裙装', '藏青百褶半身裙', 'navy pleated skirt', 'r2://test2.webp');
+  preDb.prepare("INSERT INTO custom_outfit_presets (id, slot, category, name, visual_prompt, image_ref) VALUES (?, ?, ?, ?, ?, ?)").run('legacy_dress', 'bottom_or_dress', '裙子', '奶杏法式茶歇连衣裙', 'cream floral midi dress', 'r2://test3.webp');
+  preDb.prepare("INSERT INTO companion_wardrobe (companion_id, slot, category, name, visual_prompt, preset_id, gifted_note) VALUES (?, ?, ?, ?, ?, ?, ?)").run(1, 'outerwear', '外套', '春季大衣套装', 'spring outfit coat', 'pw_cos_spring_01', '精选服装库 · 整套穿搭 · 春季大衣套装');
+  preDb.prepare("INSERT INTO companion_wardrobe (companion_id, slot, category, name, visual_prompt) VALUES (?, ?, ?, ?, ?)").run(1, 'bottom_or_dress', '裤子', '直筒牛仔裤', 'straight denim jeans');
+  preDb.prepare("INSERT INTO companion_wardrobe (companion_id, slot, category, name, visual_prompt) VALUES (?, ?, ?, ?, ?)").run(1, 'bottom_or_dress', '裙子', '碎花连衣裙', 'floral summer dress');
+  preDb.close();
+
+  const migratedSummary = JSON.parse(execFileSync(process.execPath, [
+    '--input-type=module',
+    '-e',
+    `
+      import { getDb } from './src/db.mjs';
+      const d = getDb();
+      const presets = d.prepare('SELECT id, slot, category FROM custom_outfit_presets ORDER BY id').all();
+      const items = d.prepare('SELECT name, slot, category FROM companion_wardrobe ORDER BY id').all();
+      console.log(JSON.stringify({ presets, items }));
+    `,
+  ], { env: { ...process.env, DB_PATH: legacyDbPath, LOG_LEVEL: 'error' } }).toString('utf8'));
+  const presetMap = new Map(migratedSummary.presets.map(p => [p.id, p]));
+  assert.equal(presetMap.get('pw_cos_spring_01')?.slot, 'full_outfit', '历史 PoseWear 预设必须迁入 full_outfit 槽位');
+  assert.equal(presetMap.get('legacy_skirt')?.slot, 'bottom', '历史半身裙预设必须迁入 bottom 槽位');
+  assert.equal(presetMap.get('legacy_dress')?.slot, 'dress', '历史连衣裙预设必须迁入 dress 槽位');
+  assert.equal(migratedSummary.items[0].slot, 'full_outfit', '历史 PoseWear 衣橱藏品必须迁入 full_outfit 槽位');
+  assert.equal(migratedSummary.items[1].slot, 'bottom', '历史裤装必须迁入 bottom 槽位');
+  assert.equal(migratedSummary.items[2].slot, 'dress', '历史连衣裙必须迁入 dress 槽位');
+
+  // 8槽位互斥测试：dress vs (top + bottom)，同时保留 outerwear/shoes/bag/accessory
+  const sTop = database.createWardrobeItem({ companionId: 1, slot: 'top', category: '上衣', name: '测试衬衫', visualPrompt: 'white shirt', status: 'wearing', replaceAllWearing: true });
+  const sBottom = database.createWardrobeItem({ companionId: 1, slot: 'bottom', category: '半身裙', name: '测试半身裙', visualPrompt: 'pleated skirt', status: 'wearing' });
+  const sOuter = database.createWardrobeItem({ companionId: 1, slot: 'outerwear', category: '外套', name: '测试开衫', visualPrompt: 'knit cardigan', status: 'wearing' });
+  const sShoes = database.createWardrobeItem({ companionId: 1, slot: 'shoes', category: '鞋子', name: '测试板鞋', visualPrompt: 'white sneakers', status: 'wearing' });
+  const sBag = database.createWardrobeItem({ companionId: 1, slot: 'bag', category: '包包', name: '测试腋下包', visualPrompt: 'black bag', status: 'wearing' });
+  const sAcc = database.createWardrobeItem({ companionId: 1, slot: 'accessory', category: '配饰', name: '测试发夹', visualPrompt: 'hairpin', status: 'wearing' });
+  const sDress = database.createWardrobeItem({ companionId: 1, slot: 'dress', category: '连衣裙', name: '测试茶歇裙', visualPrompt: 'floral midi dress', status: 'wearing' });
+
+  assert.equal(database.getWardrobeItem(1, sTop.id).status, 'owned', '穿上连衣裙时必须自动脱下上衣');
+  assert.equal(database.getWardrobeItem(1, sBottom.id).status, 'owned', '穿上连衣裙时必须自动脱下下装/半身裙');
+  assert.equal(database.getWardrobeItem(1, sDress.id).status, 'wearing');
+  for (const keep of [sOuter, sShoes, sBag, sAcc]) {
+    assert.equal(database.getWardrobeItem(1, keep.id).status, 'wearing', `穿上连衣裙时必须保留 ${keep.slot} 继续穿戴`);
+  }
+
+  // 穿上 bottom 时应脱下 dress，并保留外套/鞋/包/配饰
+  database.wearWardrobeItem(1, sBottom.id);
+  assert.equal(database.getWardrobeItem(1, sDress.id).status, 'owned', '穿上裤子/半身裙时必须自动脱下连衣裙');
+  assert.equal(database.getWardrobeItem(1, sBottom.id).status, 'wearing');
+  assert.equal(database.getWardrobeItem(1, sOuter.id).status, 'wearing');
+
+  // 穿上 full_outfit 时应自动脱下全身所有单件；再穿单件时应自动脱下 full_outfit
+  const sFull = database.createWardrobeItem({ companionId: 1, slot: 'full_outfit', category: '整套穿搭', name: '春季一套', visualPrompt: 'spring outfit', status: 'wearing' });
+  assert.equal(database.getWardrobeItem(1, sFull.id).status, 'wearing');
+  assert.equal(database.getWardrobeItem(1, sBottom.id).status, 'owned', '穿上整套穿搭必须脱下旧下装');
+  assert.equal(database.getWardrobeItem(1, sOuter.id).status, 'owned', '穿上整套穿搭必须脱下旧外套');
+  assert.equal(database.getWardrobeItem(1, sShoes.id).status, 'owned', '穿上整套穿搭必须脱下旧鞋子');
+  database.wearWardrobeItem(1, sTop.id);
+  assert.equal(database.getWardrobeItem(1, sFull.id).status, 'owned', '从整套穿搭换穿单件上衣时必须自动卸下整套穿搭');
+  assert.equal(database.getWardrobeItem(1, sTop.id).status, 'wearing');
+
+  // 主理人自主搭配时若模型同时返回 dress + top + outerwear，必须只穿 dress + outerwear，不让 top 顶掉 dress
+  const stylistMod = await import('../src/wardrobe_stylist.mjs');
+  const stylistRes = await stylistMod.decideSuQingOutfitAndPose(
+    database.getCompanionById(1),
+    { occasion: '约会出门' },
+    {
+      extractJson: async () => JSON.stringify({
+        source: 'wardrobe',
+        wardrobe_ids: [sDress.id, sTop.id, sOuter.id],
+        pose_id: 'mirror_peace',
+        stylist_note: '今天想穿茶歇裙外搭针织开衫去约会～',
+      }),
+    },
+  );
+  const finalWearingIds = new Set(database.listWardrobeItems(1, { status: 'wearing' }).map(i => i.id));
+  assert.equal(finalWearingIds.has(sDress.id), true, '主理人选连衣裙时连衣裙必须保持 wearing');
+  assert.equal(finalWearingIds.has(sOuter.id), true, '主理人选连衣裙+外套时外套应正常叠穿');
+  assert.equal(finalWearingIds.has(sTop.id), false, '主理人选连衣裙时冲突的上衣不得参与穿戴');
+  assert.equal(stylistRes.items.length, 2);
+
+  // FashionStylist RFC-4180 CSV 解析器校验（BOM + CRLF + 引号内逗号 + 双引号转义）
+  const { parseCsv } = await import('./sync_fashionstylist_r2.mjs');
+  const parsedCsv = parseCsv('\uFEFFitemID,title,detail\r\np1,"白色""羊羔毛""外套","翻领, 单排扣"\r\np4,灰色半身裙,高腰A字');
+  assert.equal(parsedCsv.length, 2);
+  assert.equal(parsedCsv[0].itemID, 'p1');
+  assert.equal(parsedCsv[0].title, '白色"羊羔毛"外套');
+  assert.equal(parsedCsv[0].detail, '翻领, 单排扣');
+  assert.equal(parsedCsv[1].itemID, 'p4');
 
   console.log('wardrobe_tryon_check: all wardrobe, try-on, delivery, face-lock, layering, 8-ref limit and expression-ref assertions passed');
 } finally {

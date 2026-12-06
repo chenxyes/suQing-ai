@@ -246,8 +246,8 @@ export const OUTFIT_PRESETS = Object.freeze([
   },
   {
     id: 'preset_plaid_skirt',
-    slot: 'bottom_or_dress',
-    category: '裙子',
+    slot: 'bottom',
+    category: '半身裙',
     name: '藏青格纹百褶短裙',
     color: '藏青格纹',
     material: 'TR面料',
@@ -311,8 +311,8 @@ export const OUTFIT_PRESETS = Object.freeze([
   },
   {
     id: 'preset_french_dress',
-    slot: 'bottom_or_dress',
-    category: '裙子',
+    slot: 'dress',
+    category: '连衣裙',
     name: '奶杏色法式碎花茶歇裙',
     color: '奶杏色',
     material: '轻盈雪纺',
@@ -324,7 +324,7 @@ export const OUTFIT_PRESETS = Object.freeze([
   },
   {
     id: 'preset_wide_jeans',
-    slot: 'bottom_or_dress',
+    slot: 'bottom',
     category: '裤子',
     name: '复古浅蓝高腰直筒牛仔裤',
     color: '复古浅蓝',
@@ -534,7 +534,11 @@ export function listOutfitPresets({ slot = null } = {}) {
   try {
     custom = listCustomOutfitPresets(slot || null);
   } catch { /* db may not be initialized */ }
-  const builtIn = slot ? OUTFIT_PRESETS.filter(p => p.slot === slot) : [...OUTFIT_PRESETS];
+  const builtIn = slot === 'bottom_or_dress'
+    ? OUTFIT_PRESETS.filter(p => p.slot === 'bottom' || p.slot === 'dress')
+    : slot
+      ? OUTFIT_PRESETS.filter(p => p.slot === slot)
+      : [...OUTFIT_PRESETS];
   return [...custom, ...builtIn];
 }
 

@@ -53,8 +53,8 @@ flowchart TD
 CREATE TABLE IF NOT EXISTS companion_wardrobe (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   companion_id INTEGER NOT NULL REFERENCES companions(id) ON DELETE CASCADE,
-  slot TEXT NOT NULL,                  -- outerwear | top | bottom_or_dress | shoes | bag | accessory
-  category TEXT NOT NULL,              -- 外套 | 上衣 | 裙子 | 裤子 | 鞋子 | 袜子 | 包包 | 配饰
+  slot TEXT NOT NULL,                  -- full_outfit | outerwear | top | bottom | dress | shoes | bag | accessory
+  category TEXT NOT NULL,              -- 整套穿搭 | 外套 | 上衣 | 半身裙 | 裤子 | 连衣裙 | 鞋子 | 袜子 | 包包 | 配饰
   name TEXT NOT NULL,                  -- 如 "奶白色针织开衫"
   color TEXT DEFAULT '',
   material TEXT DEFAULT '',
@@ -104,7 +104,7 @@ stateDiagram-v2
 
 | 槽位 / 品类 | 推荐机位（`shotMode`） | 画幅（`aspect`） | 构图重点 |
 |---|---|---|---|
-| `outerwear` / `top` / `bottom_or_dress` | `MIRROR_SELFIE` | `3:4` | 宿舍/试衣间自然光对镜全身或半身试穿自拍 |
+| `full_outfit` / `outerwear` / `top` / `bottom` / `dress` | `MIRROR_SELFIE` | `3:4` | 宿舍/试衣间自然光对镜全身或半身试穿自拍 |
 | `shoes` / 袜子 / 靴子 | `FULL_BODY_LOW_MIRROR` | `3:4` | 低机位对镜全身或镜前展示脚部穿搭，保证鞋袜完整入镜 |
 | `bag` | `SIDE_CARRY_HALF_BODY` | `3:4` | 半身侧身斜挎/手拎角度，包包位于视觉中心 |
 | `accessory`（帽子/围巾/饰品） | `CLOSE_SELFIE` | `3:4` | 自然近景日常自拍，突出配饰细节 |

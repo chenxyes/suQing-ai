@@ -163,7 +163,7 @@ await test('validateSplatBuffer & validate3dModelBuffer validate 32-byte .splat 
 await test('companion_wardrobe 3D columns persist & allow explicit null clear', () => {
   const item = createWardrobeItem({
     companionId: comp.id,
-    slot: 'bottom_or_dress',
+    slot: 'dress',
     category: '连衣裙',
     name: '酒红丝绒短裙',
     visualPrompt: 'burgundy velvet mini dress',

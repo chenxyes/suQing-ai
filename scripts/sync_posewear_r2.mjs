@@ -110,14 +110,7 @@ async function loadPosewearCatalogs() {
 }
 
 function guessSlotFromCostume(item) {
-  const text = `${item.ti || ''} ${item.zh || ''} ${item.en || ''}`.toLowerCase();
-  if (/大衣|风衣|夹克|外套|开衫|羽绒|棉服|西装|斗篷|披肩|皮衣|马甲|\b(coat|jacket|cardigan|trench|blazer|puffer|parka|cape|vest)\b/.test(text)) {
-    return { slot: 'outerwear', category: '外套' };
-  }
-  if (/连衣裙|礼服|长裙|短裙|半身裙|百褶裙|茶歇裙|牛仔裤|长裤|短裤|背带裤|\b(dress|gown|skirt|jeans|trousers|pants|shorts)\b/.test(text)) {
-    return { slot: 'bottom_or_dress', category: /裤|jeans|trousers|pants|shorts/.test(text) ? '下装' : '裙装' };
-  }
-  return { slot: 'top', category: '上衣' };
+  return { slot: 'full_outfit', category: '整套穿搭', sourceTag: String(item?.cat || '').trim() };
 }
 
 function guessSwatchFromCostume(item) {

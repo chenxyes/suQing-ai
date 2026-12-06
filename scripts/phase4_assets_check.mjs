@@ -202,6 +202,15 @@ try {
   const centerIdx = (16 * w + 16) * 4;
   assert.equal(outRgba[centerIdx + 3], 255, '被深色衣领包围的内部白色衬衫必须保持完全不透明');
 
+  const standalonePrompt = extractor.buildStandaloneFlatlayPrompt({ slot: 'bottom', name: '灰色高腰半身裙', visualPrompt: 'gray preppy A-line mini skirt' });
+  assert.ok(standalonePrompt.includes('E-COMMERCE FLAT-LAY') && standalonePrompt.includes('Strictly ONE single fashion item only'), '单品直出平铺 Prompt 必须约束单一单品与纯白底无模特');
+  const standaloneOut = await extractor.generateStandaloneFlatlayImage(
+    { slot: 'bottom', name: '灰色高腰半身裙', visualPrompt: 'gray preppy A-line mini skirt' },
+    { generateImage: async () => `data:image/png;base64,${syntheticWhitePng.toString('base64')}` },
+  );
+  assert.equal(standaloneOut.transparent, true, '文本直出单品平铺图应自动抠成真透明 PNG');
+  assert.ok(standaloneOut.buffer.length > 0);
+
   // ── 4c. 衣橱主理人自主搭配（SuQing Stylist Autonomy）校验 ──────────────────
   const stylist = await import('../src/wardrobe_stylist.mjs');
   assert.equal(stylist.detectAutonomousStyleRequest('今天穿什么你自己决定吧，拍一张给我看')?.wantPhoto, true);
@@ -219,7 +228,7 @@ try {
     companionId: 99, slot: 'outerwear', category: '外套', name: '奶白开衫', visualPrompt: 'cream cardigan', status: 'owned',
   });
   const ownedC = database.createWardrobeItem({
-    companionId: 99, slot: 'bottom_or_dress', category: '裙子', name: '藏青百褶裙', visualPrompt: 'navy pleated skirt', status: 'owned',
+    companionId: 99, slot: 'bottom', category: '半身裙', name: '藏青百褶裙', visualPrompt: 'navy pleated skirt', status: 'owned',
   });
   const picked = await stylist.decideSuQingOutfitAndPose(comp99, { occasion: '校园日常' }, {
     extractJson: async () => JSON.stringify({
@@ -377,18 +386,18 @@ try {
   // 验证精选预设入柜去重匹配（有 preset_id 严格按 id；旧数据按 slot+name+visual_prompt 精确匹配，同名不同款绝不误撞）
   const presetOwned = database.createWardrobeItem({
     companionId: 99,
-    slot: 'bottom_or_dress',
-    category: '裙子',
+    slot: 'dress',
+    category: '连衣裙',
     name: '短款连衣裙',
     visualPrompt: 'red velvet mini dress with black tights',
     presetId: 'preset_red_mini_dress',
     status: 'wearing',
   });
   assert.equal(database.findWardrobeItemByPreset(99, {
-    id: 'preset_red_mini_dress', slot: 'bottom_or_dress', name: '短款连衣裙', visualPrompt: 'red velvet mini dress with black tights',
+    id: 'preset_red_mini_dress', slot: 'dress', name: '短款连衣裙', visualPrompt: 'red velvet mini dress with black tights',
   })?.id, presetOwned.id);
   assert.equal(database.findWardrobeItemByPreset(99, {
-    id: 'preset_black_mini_dress', slot: 'bottom_or_dress', name: '短款连衣裙', visualPrompt: 'black mini dress with green heels',
+    id: 'preset_black_mini_dress', slot: 'dress', name: '短款连衣裙', visualPrompt: 'black mini dress with green heels',
   }), null, '同名不同款（不同 preset_id）绝不能误匹配为同一件');
   assert.equal(database.findWardrobeItemByPreset(99, {
     id: 'legacy_preset_id', slot: 'outerwear', name: '奶白开衫', visualPrompt: 'cream cardigan',
@@ -398,7 +407,7 @@ try {
   }), null, '迁移前旧数据同名但 visual_prompt 不同绝不误匹配');
   database.deleteWardrobeItem(99, presetOwned.id);
   assert.equal(database.findWardrobeItemByPreset(99, {
-    id: 'preset_red_mini_dress', slot: 'bottom_or_dress', name: '短款连衣裙', visualPrompt: 'red velvet mini dress with black tights',
+    id: 'preset_red_mini_dress', slot: 'dress', name: '短款连衣裙', visualPrompt: 'red velvet mini dress with black tights',
   }), null, '移出展柜后应恢复可再次收入');
 
   // ── 5. 实图姿势参考编号绑定与防串脸校验 ─────────────────────────────────────
