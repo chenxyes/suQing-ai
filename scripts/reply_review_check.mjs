@@ -18,7 +18,7 @@ old.exec(`CREATE TABLE ai_usage_events(id INTEGER PRIMARY KEY AUTOINCREMENT,acco
 old.close();
 let db;
 try {
-  const { reviewGroundedReply: review } = await import('../src/reply_review.mjs');
+  const { reviewGroundedReply: review, findRevisedDuplicate } = await import('../src/reply_review.mjs');
   const { CHAT_FALLBACK } = await import('../src/chat_response.mjs');
   const context = {
     version: 1, current: { id: 'current', role: 'user', text: '味道还不错' },
@@ -154,6 +154,51 @@ try {
   const start = Date.now();
   assert.equal((await review({ ...input, probe: true }, () => new Promise(() => {}))).status, 'fallback');
   assert.ok(Date.now() - start < 11000, 'a stuck provider cannot hold the reply indefinitely');
+
+  // Anti-repetition check: catches production-like revised duplicate, allows genuine follow-up, skips ack/exact repeat
+  const dupContext = {
+    version: 1,
+    current: { id: 'current', role: 'user', text: '还在外面干嘛呢' },
+    history: [
+      { id: 'turn:1', role: 'user', text: '回家了吗\n我回家咯', at: '2026-12-06 12:40:03' },
+      { id: 'turn:2', role: 'assistant', text: '我还在外面呢，本来打算八点回家开王者等你上线的～你到家就歇着吧😊', at: '2026-12-06 12:40:03' },
+    ],
+    facts: [],
+    events: [],
+    unknown: [],
+  };
+  const dupHit = findRevisedDuplicate('还在外面呢，本来打算八点回家开王者等你上线的～你到家就歇着吧😊', dupContext);
+  assert.ok(dupHit && dupHit.matchedText.includes('我还在外面呢'), 'findRevisedDuplicate must catch production duplicate');
+  assert.equal(
+    findRevisedDuplicate('刚才在外面随便逛了会儿，正准备往回走呢，你先歇着～', dupContext),
+    null,
+    'genuine follow-up reply should not be flagged as duplicate',
+  );
+  assert.equal(
+    findRevisedDuplicate('我还在外面呢，本来打算八点回家开王者等你上线的～你到家就歇着吧😊', {
+      ...dupContext,
+      current: { id: 'current', role: 'user', text: '好的' },
+    }),
+    null,
+    'pure ack user turn must skip duplicate check',
+  );
+  assert.equal(
+    findRevisedDuplicate('我还在外面呢，本来打算八点回家开王者等你上线的～你到家就歇着吧😊', {
+      ...dupContext,
+      current: { id: 'current', role: 'user', text: '回家了吗\n我回家咯' },
+    }),
+    null,
+    'exact repeated user turn must skip duplicate check',
+  );
+  let rubricSawLastScene = false;
+  let rubricSawNoRepeat = false;
+  await review({ ...input, probe: true }, async request => {
+    rubricSawLastScene = request.system.includes('lastScene');
+    rubricSawNoRepeat = request.system.includes('严禁照搬或高度复述');
+    return keep();
+  });
+  assert.ok(rubricSawLastScene && rubricSawNoRepeat, 'RUBRIC must document lastScene and anti-repetition rules');
+
   console.log('reply review: grounded protocol, bounded review, exact bypass, fail-closed, migration, accounting and probe isolation passed');
 } finally {
   db?.close();

@@ -96,4 +96,83 @@ await generateGroundedReply({ ...options, companion: { ...companion, memory_enab
 });
 process.env.BEHAVIOR_ENABLED = 'false';
 assert.equal(usesGroundedReplies(companion), false);
+
+// Production regression: cross-window follow-up where review rewrites back to Turn 1 assistant reply
+process.env.BEHAVIOR_ENABLED = 'true';
+{
+  const prodCompanion = {
+    ...companion,
+    current_scene: '奶茶店',
+    scene_recorded_at: '2026-12-06 09:17:24',
+  };
+  const dailySchedule = {
+    date_key: '2026-12-06',
+    items: [{ time: '20:00', activity: '开王者，等他上线双排打两把' }],
+  };
+  const turn1Reply = '我还在外面呢，本来打算八点回家开王者等你上线的～你到家就歇着吧😊';
+  const revisedDupReply = '还在外面呢，本来打算八点回家开王者等你上线的～你到家就歇着吧😊';
+  const freshReply = '刚才在奶茶店那片随便转了转，这会儿正准备回去呢～';
+  let regGenCalls = 0;
+  let regRevCalls = 0;
+  const regResult = await generateGroundedReply({
+    companion: prodCompanion,
+    dailySchedule,
+    now: new Date('2026-12-06T12:40:40Z'),
+    history: [
+      { id: 8002, role: 'user', content: '回家了吗\n我回家咯', created_at: '2026-12-06 12:40:03' },
+      { id: 8004, role: 'assistant', content: turn1Reply, created_at: '2026-12-06 12:40:03' },
+    ],
+    userText: '还在外面干嘛呢',
+    events: [],
+  }, {
+    search: async () => '',
+    generate: async (system) => {
+      regGenCalls++;
+      assert.ok(system.includes('lastScene') && system.includes('奶茶店'), 'prompt must preserve same-day lastScene');
+      if (regGenCalls === 1) return '刚才在外面散步买东西了，马上回去呀。';
+      assert.ok(system.includes('防复读重生成要求'), 'retry prompt must include anti-duplicate instruction');
+      assert.ok(system.includes('unsupported_fact'), 'retry prompt must include review reasons');
+      assert.ok(system.includes(turn1Reply.slice(0, 20)), 'retry prompt must include matched previous reply');
+      return freshReply;
+    },
+    review: async ({ draft }) => {
+      regRevCalls++;
+      if (regRevCalls === 1) {
+        return { reply: revisedDupReply, status: 'revised', reasons: ['unsupported_fact'] };
+      }
+      return { reply: draft, status: 'kept', reasons: [] };
+    },
+  });
+  assert.equal(regGenCalls, 2, 'duplicate revised reply must trigger 1 regeneration');
+  assert.equal(regRevCalls, 2, 'regenerated reply must be reviewed once');
+  assert.equal(regResult.reply, freshReply, 'pipeline must return non-duplicate reply');
+  assert.equal(regResult.review.status, 'kept');
+
+  // Boundedness: even if 2nd review still emits a duplicate revised reply, stop at 2 calls total
+  let boundedGenCalls = 0;
+  let boundedRevCalls = 0;
+  const boundedRes = await generateGroundedReply({
+    companion: prodCompanion,
+    dailySchedule,
+    now: new Date('2026-12-06T12:40:40Z'),
+    history: [
+      { id: 8002, role: 'user', content: '回家了吗\n我回家咯', created_at: '2026-12-06 12:40:03' },
+      { id: 8004, role: 'assistant', content: turn1Reply, created_at: '2026-12-06 12:40:03' },
+    ],
+    userText: '还在外面干嘛呢',
+    events: [],
+  }, {
+    search: async () => '',
+    generate: async () => { boundedGenCalls++; return '还在外面晃悠呢。'; },
+    review: async () => {
+      boundedRevCalls++;
+      return { reply: revisedDupReply, status: 'revised', reasons: ['unsupported_fact'] };
+    },
+  });
+  assert.equal(boundedGenCalls, 2, 'retry regeneration must be bounded to 1 retry (2 calls total)');
+  assert.equal(boundedRevCalls, 2, 'review must be bounded to 2 calls total');
+  assert.equal(boundedRes.reply, revisedDupReply);
+}
+process.env.BEHAVIOR_ENABLED = 'false';
+
 console.log('reply pipeline: one evidence packet, bounded generation/review, persona, source separation, followup and fail-closed passed');

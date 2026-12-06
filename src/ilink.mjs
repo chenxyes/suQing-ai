@@ -12,7 +12,7 @@
  */
 
 import { createHash, randomBytes } from 'crypto';
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, readFileSync, statSync } from 'fs';
 import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import fetch from 'node-fetch';
@@ -210,6 +210,7 @@ export async function requestIlink(ctx, path, body = {}, options = {}) {
   if (requireAuth && !ctx.token) {
     const err = new Error(`iLink ${label} failed: token EMPTY`);
     err.httpStatus = null;
+    err.configError = true;
     err.data = {};
     throw err;
   }
@@ -231,7 +232,8 @@ export async function requestIlink(ctx, path, body = {}, options = {}) {
     raw = await response.text();
     data = raw ? JSON.parse(raw) : {};
   } catch (err) {
-    log('warn', `[iLink] ${label} failed network=${err.name || 'Error'} message=${err.message}`);
+    const causeInfo = err.cause?.code || err.cause?.message || '';
+    log('warn', `[iLink] ${label} failed network=${err.name || 'Error'} code=${err.code || 'none'} errno=${err.errno ?? 'none'} type=${err.type || 'none'}${causeInfo ? ` cause=${causeInfo}` : ''} message=${err.message}`);
     err.httpStatus = response?.status ?? null;
     err.data = data;
     throw err;
@@ -371,6 +373,29 @@ export async function getUpdates(ctx, buf, abortSignal) {
   }
 }
 
+const SEND_NETWORK_RETRY_DELAYS_MS = [600, 1500];
+
+function isTransientNetworkError(err) {
+  return Boolean(err && err.httpStatus == null && !err.sessionExpired && !err.configError);
+}
+
+async function withSendNetworkRetry(fn, { label, botId, clientId, retryDelaysMs = SEND_NETWORK_RETRY_DELAYS_MS }) {
+  const delays = Array.isArray(retryDelaysMs) ? retryDelaysMs : SEND_NETWORK_RETRY_DELAYS_MS;
+  let lastErr;
+  for (let attemptIdx = 0; attemptIdx <= delays.length; attemptIdx++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientNetworkError(err) || attemptIdx >= delays.length) throw err;
+      const delayMs = delays[attemptIdx];
+      log('warn', `[iLink] ${label} transient network error, retrying #${attemptIdx + 1}/${delays.length} in ${delayMs}ms bot=${shortBot(botId)} clientId=${clientId} code=${err.code || 'none'}`);
+      if (delayMs > 0) await new Promise(r => setTimeout(r, delayMs));
+    }
+  }
+  throw lastErr;
+}
+
 export async function sendMessage(ctx, msg, text, opts = {}) {
   const contextToken = msg?.context_token ?? msg?.contextToken ?? null;
   const toUserId = msg?.to_user_id ?? msg?.toUserId ?? msg?.from_user_id ?? msg?.fromUser ?? null;
@@ -421,7 +446,10 @@ export async function sendMessage(ctx, msg, text, opts = {}) {
   }
 
   try {
-    const result = await attempt(useToken);
+    const result = await withSendNetworkRetry(
+      () => attempt(useToken),
+      { label: 'sendMessage', botId: ctx.botId, clientId, retryDelaysMs: opts._retryDelaysMs },
+    );
     setLastStatus(ctx.botId, 'sendMessage', { ok: true, ...result });
     log('info', `[iLink] sendMessage success bot=${shortBot(ctx.botId)} HTTP=${result.httpStatus} ret=${result.ret ?? 'null'} clientId=${clientId}`);
     return true;
@@ -526,18 +554,21 @@ export async function sendMessageItem(ctx, toUserId, item, contextToken, opts = 
   const clientId = generateClientId();
   const itemKind = item?.type === 3 ? 'sendVoice' : 'sendImage';
   try {
-    const result = await requestIlink(ctx, 'ilink/bot/sendmessage', {
-      msg: {
-        from_user_id: ctx.botId || '',
-        to_user_id: toUserId,
-        client_id: clientId,
-        message_type: MessageType.BOT,
-        message_state: MessageState.FINISH,
-        item_list: [item],
-        context_token: useToken ?? undefined,
-      },
-      base_info: BASE_INFO,
-    }, { timeoutMs: 20_000, label: `${itemKind}[${shortBot(ctx.botId)}]` });
+    const result = await withSendNetworkRetry(
+      () => requestIlink(ctx, 'ilink/bot/sendmessage', {
+        msg: {
+          from_user_id: ctx.botId || '',
+          to_user_id: toUserId,
+          client_id: clientId,
+          message_type: MessageType.BOT,
+          message_state: MessageState.FINISH,
+          item_list: [item],
+          context_token: useToken ?? undefined,
+        },
+        base_info: BASE_INFO,
+      }, { timeoutMs: 20_000, label: `${itemKind}[${shortBot(ctx.botId)}]` }),
+      { label: itemKind, botId: ctx.botId, clientId, retryDelaysMs: opts._retryDelaysMs },
+    );
     setLastStatus(ctx.botId, itemKind, { ok: true, ...result });
     log('info', `[iLink] ${itemKind} success bot=${shortBot(ctx.botId)} HTTP=${result.httpStatus} clientId=${clientId} type=${item.type}`);
     return true;
@@ -629,10 +660,11 @@ export function parseMessage(msg, defaultBotId = null) {
 // 兼容两种字段命名（旧版 dashboard / 新版 ilink_login.mjs）：
 //   { botToken, botId, userId, baseUrl, savedAt|loginAt|createdAt }
 //   { bot_token, ilink_bot_id, ilink_user_id, baseurl, created_at }
-export function readLegacyCredentials() {
-  if (!existsSync(CREDENTIALS_PATH)) return null;
+export function readLegacyCredentials(credPath = CREDENTIALS_PATH) {
+  if (!existsSync(credPath)) return null;
   try {
-    const raw = JSON.parse(readFileSync(CREDENTIALS_PATH, 'utf-8'));
+    if (!statSync(credPath).isFile()) return null;
+    const raw = JSON.parse(readFileSync(credPath, 'utf-8'));
     if (!raw || typeof raw !== 'object') return null;
     const token = raw.bot_token || raw.botToken || raw.token;
     const botId = raw.ilink_bot_id || raw.botId;
