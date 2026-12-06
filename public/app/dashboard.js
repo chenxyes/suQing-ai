@@ -1900,6 +1900,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     archived: '已收起',
   };
   const SLOT_TEXT = {
+    full_outfit: '整套穿搭',
     headwear: '帽子/头饰',
     hair_acc: '发卡/发饰',
     eyewear: '眼镜/墨镜',
@@ -1909,7 +1910,8 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     outerwear: '外套',
     inner_bottom: '底裤',
     safety_shorts: '安全裤',
-    bottom_or_dress: '裙装/下装',
+    bottom: '下装/半身裙',
+    dress: '连衣裙',
     tights: '丝袜/打底',
     socks: '袜子/运动袜',
     shoes: '鞋子',
@@ -1919,6 +1921,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     accessory: '配饰',
   };
   const SLOT_EMOJI = {
+    full_outfit: '✨',
     headwear: '🎩',
     hair_acc: '🎀',
     eyewear: '🕶️',
@@ -1928,7 +1931,8 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     outerwear: '🧥',
     inner_bottom: '🩲',
     safety_shorts: '🩳',
-    bottom_or_dress: '👗',
+    bottom: '👖',
+    dress: '👗',
     tights: '🦵',
     socks: '🧦',
     shoes: '👟',
@@ -1965,7 +1969,9 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     { key: 'outerwear', label: '🧥 外套', match: it => it.slot === 'outerwear' },
     { key: 'top', label: '👚 上衣', match: it => it.slot === 'top' },
     { key: 'inner_top', label: '🩱 内搭', match: it => it.slot === 'inner_top' },
-    { key: 'bottom_or_dress', label: '👗 裙裤', match: it => it.slot === 'bottom_or_dress' },
+    { key: 'bottom', label: '👖 下装', match: it => it.slot === 'bottom' },
+    { key: 'dress', label: '👗 连衣裙', match: it => it.slot === 'dress' },
+    { key: 'full_outfit', label: '✨ 整套', match: it => it.slot === 'full_outfit' },
     { key: 'safety_shorts', label: '🩳 安全裤', match: it => it.slot === 'safety_shorts' || it.slot === 'inner_bottom' },
     { key: 'tights', label: '🦵 丝袜', match: it => it.slot === 'tights' },
     { key: 'socks', label: '🧦 袜子', match: it => it.slot === 'socks' },
@@ -2967,9 +2973,11 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
 
     const filterTabs = [
       { key: 'all', label: '全部 (' + seasonPresets.length + ')' },
-      { key: 'top', label: '👚 上衣 (' + seasonPresets.filter(p => p.slot === 'top').length + ')' },
+      { key: 'full_outfit', label: '✨ 整套 (' + seasonPresets.filter(p => p.slot === 'full_outfit').length + ')' },
       { key: 'outerwear', label: '🧥 外套 (' + seasonPresets.filter(p => p.slot === 'outerwear').length + ')' },
-      { key: 'bottom_or_dress', label: '👗 裙装/下装 (' + seasonPresets.filter(p => p.slot === 'bottom_or_dress').length + ')' },
+      { key: 'top', label: '👚 上衣 (' + seasonPresets.filter(p => p.slot === 'top').length + ')' },
+      { key: 'bottom', label: '👖 下装 (' + seasonPresets.filter(p => p.slot === 'bottom').length + ')' },
+      { key: 'dress', label: '👗 连衣裙 (' + seasonPresets.filter(p => p.slot === 'dress').length + ')' },
       { key: 'shoes', label: '👟 鞋袜 (' + seasonPresets.filter(p => p.slot === 'shoes').length + ')' },
       { key: 'bag', label: '👜 包包 (' + seasonPresets.filter(p => p.slot === 'bag').length + ')' },
       { key: 'accessory', label: '🎀 配饰 (' + seasonPresets.filter(p => p.slot === 'accessory').length + ')' },

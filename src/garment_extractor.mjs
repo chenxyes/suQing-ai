@@ -35,10 +35,10 @@ const SCREENSHOT_DECOMPOSE_PROMPT = [
   '{',
   '  "items": [',
   '    {',
-  '      "slot": "top|outerwear|bottom_or_dress|shoes|bag|accessory",',
+  '      "slot": "top|outerwear|bottom|dress|shoes|bag|accessory",',
   '      "season_group": "spring|summer|autumn|winter|all_season",',
   '      "occasion": "daily|home|formal",',
-  '      "category": "中文短分类，如 外套/上衣/裙子/裤子/鞋子/包包/配饰",',
+  '      "category": "中文短分类，如 外套/上衣/半身裙/裤子/连衣裙/鞋子/包包/配饰",',
   '      "name": "简短好记的中文款式名（6-16字，如 焦糖双排扣毛呢大衣）",',
   '      "color": "主色调中文（2-6字）",',
   '      "material": "面料或材质（2-8字）",',
@@ -49,7 +49,7 @@ const SCREENSHOT_DECOMPOSE_PROMPT = [
   '    }',
   '  ]',
   '}',
-  '要求：外套和内搭请分成 outerwear 和 top 两个条目；裙装或裤装归入 bottom_or_dress；同一槽位只保留最显眼的一件；绝不输出任何人物面部或无关文字。',
+  '要求：外套和内搭请分成 outerwear 和 top 两个条目；半身裙或裤装归入 bottom，连衣裙归入 dress；同一槽位只保留最显眼的一件；绝不输出任何人物面部或无关文字。',
 ].join('\n');
 
 const POSE_ANALYZE_PROMPT = (kind = 'solo') => [
@@ -107,7 +107,7 @@ export async function detectOutfitsInScreenshot(buffer, mime = 'image/jpeg', dep
     const slot = normalizeWardrobeSlot(it.slot, it.category, it.name);
     if (bySlot.has(slot)) continue;
     const category = String(it.category || '').trim().slice(0, 12) || (
-      slot === 'outerwear' ? '外套' : slot === 'top' ? '上衣' : slot === 'bottom_or_dress' ? '裙装' : slot === 'shoes' ? '鞋子' : slot === 'bag' ? '包包' : '配饰'
+      slot === 'full_outfit' ? '整套穿搭' : slot === 'outerwear' ? '外套' : slot === 'top' ? '上衣' : slot === 'bottom' ? '下装' : slot === 'dress' ? '连衣裙' : slot === 'shoes' ? '鞋子' : slot === 'bag' ? '包包' : '配饰'
     );
     const name = String(it.name || '').trim().slice(0, 40) || `精选${category}`;
     const color = String(it.color || '').trim().slice(0, 16);
@@ -344,6 +344,58 @@ export async function extractGarmentFlatlayImage(buffer, mime = 'image/jpeg', it
     return { buffer: transparentPng, contentType: 'image/png', ext: 'png', modelUsed: extractModel || 'default', transparent: true };
   } catch {
     return { buffer: decoded.buffer, contentType: decoded.contentType || 'image/png', ext: 'png', modelUsed: extractModel || 'default', transparent: false };
+  }
+}
+
+export function buildStandaloneFlatlayPrompt(itemSpec = {}) {
+  const slot = String(itemSpec.slot || 'top');
+  const desc = String(itemSpec.visualPrompt || itemSpec.visual_prompt || itemSpec.name || 'women fashion garment').trim();
+  const itemNoun = slot === 'shoes'
+    ? 'pair of women footwear / shoes'
+    : slot === 'bag'
+      ? 'women handbag / bag'
+      : slot === 'accessory'
+        ? 'women fashion accessory'
+        : slot === 'dress'
+          ? 'women one-piece dress'
+          : slot === 'bottom'
+            ? 'women bottom garment (skirt or trousers)'
+            : slot === 'outerwear'
+              ? 'women outerwear garment'
+              : 'women upper-body top garment';
+  const needsSleeveProportions = slot === 'top' || slot === 'outerwear' || slot === 'dress';
+  return [
+    `E-COMMERCE FLAT-LAY PRODUCT PHOTOGRAPHY: Render a single isolated ${itemNoun} described as "${desc}".`,
+    'STRICT ISOLATION RULES: Strictly ONE single fashion item only. NO human model, NO mannequin, NO invisible ghost torso neck/hands, NO hanger, NO body parts, NO extra paired clothing items, NO text, NO labels, NO price tags, NO watermark, NO collage.',
+    ...(needsSleeveProportions
+      ? ['PROPORTIONS & TAILORING: Strictly balanced commercial e-commerce catalog proportions — natural shoulder-to-waist torso length and proportional sleeve length so both sleeve cuffs end approximately level with the bottom hem line (NEVER dangling noticeably below the bottom hem; never draw an overly short torso with elongated ape-like sleeves). Symmetrical collar, shoulders, sleeves, and hem, centered neatly with generous clean white margin on all four sides.']
+      : []),
+    'COMPOSITION & BACKGROUND: Neatly laid flat centered in the frame with generous clean margin on a solid pure-white studio background (#FFFFFF). Soft, even, shadowless commercial studio lighting.',
+    'DETAIL FIDELITY: Sharp high-resolution fabric texture, crisp stitching, collar/hem tailoring, buttons/zippers/hardware, and true-to-description color and silhouette.',
+  ].join('\n');
+}
+
+/**
+ * 文本直出电商纯白/透明底单品平铺图（供 FashionStylist 等纯文字词库生成高清平铺图）。
+ */
+export async function generateStandaloneFlatlayImage(itemSpec = {}, deps = {}) {
+  const gen = deps.generateImage || imageGenerate;
+  const extractModel = readProviderSetting('GARMENT_EXTRACT_MODEL').trim() || undefined;
+  const prompt = buildStandaloneFlatlayPrompt(itemSpec);
+
+  const rawUrl = await gen(prompt, {
+    size: '1024x1024',
+    model: extractModel,
+    background: 'transparent',
+    skipBeautify: true,
+  });
+
+  const decoded = await decodeGeneratedToBuffer(rawUrl);
+  try {
+    const transparentPng = await removeWhiteBackgroundToTransparentPng(decoded.buffer);
+    return { buffer: transparentPng, contentType: 'image/png', ext: 'png', modelUsed: extractModel || 'default', transparent: true, prompt };
+  } catch {
+    return { buffer: decoded.buffer, contentType: decoded.contentType || 'image/png', ext: 'png', modelUsed: extractModel || 'default', transparent: false, prompt };
   }
 }
 

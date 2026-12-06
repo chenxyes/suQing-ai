@@ -417,7 +417,7 @@ function pickFallbackOutfitAndPose({ wardrobeItems, presets, savedSets = [], pos
   const preferredSeasons = weather?.preferredSeasons?.length ? weather.preferredSeasons : [season];
   const suitablePresets = presets.filter(p => isGarmentSuitableForWeather(p, { weather, season, occasion, targetOccasion }));
   const winterMainPresets = suitablePresets.filter(p =>
-    ['outerwear', 'top', 'bottom_or_dress'].includes(normalizeWardrobeSlot(p.slot, p.category, p.name))
+    ['outerwear', 'top', 'bottom', 'dress', 'full_outfit'].includes(normalizeWardrobeSlot(p.slot, p.category, p.name))
     && (presetMatchesPreferredSeasons(p, ['冬季']) || classifyGarmentWarmth(p) === 'winter'),
   );
   const winterPresets = winterMainPresets.length
@@ -449,7 +449,15 @@ function pickFallbackOutfitAndPose({ wardrobeItems, presets, savedSets = [], pos
       chosenWardrobeIds = [first.id];
     } else {
       chosenWardrobeIds = [first.id];
-      const second = sorted.find(x => x.id !== first.id && x.slot !== first.slot && !isFullOutfitItem(x));
+      const firstSlot = normalizeWardrobeSlot(first.slot, first.category, first.name);
+      const second = sorted.find((x) => {
+        if (x.id === first.id || isFullOutfitItem(x)) return false;
+        const xSlot = normalizeWardrobeSlot(x.slot, x.category, x.name);
+        if (xSlot === firstSlot) return false;
+        if (firstSlot === 'dress' && (xSlot === 'top' || xSlot === 'bottom')) return false;
+        if ((firstSlot === 'top' || firstSlot === 'bottom') && xSlot === 'dress') return false;
+        return true;
+      });
       if (second) chosenWardrobeIds.push(second.id);
     }
   } else if (presets.length > 0) {
@@ -484,6 +492,31 @@ function pickFallbackOutfitAndPose({ wardrobeItems, presets, savedSets = [], pos
   return { chosenSetId, chosenWardrobeIds, chosenPresetId, poseId: chosenPose?.id || null, expressionId: pickedExpr?.id || null, note };
 }
 
+function pickBalancedPresetPool(seasonalPresets = [], fallbackPresets = [], limit = 20) {
+  const ordered = [...seasonalPresets, ...fallbackPresets];
+  const slotCaps = {
+    top: 3, outerwear: 3, bottom: 3, dress: 3, shoes: 2, bag: 2, accessory: 2, full_outfit: 4,
+  };
+  const slotCounts = new Map();
+  const picked = [];
+  const pickedIds = new Set();
+  for (const p of ordered) {
+    const cap = slotCaps[p.slot] ?? 2;
+    const cnt = slotCounts.get(p.slot) || 0;
+    if (cnt >= cap) continue;
+    picked.push(p);
+    pickedIds.add(p.id);
+    slotCounts.set(p.slot, cnt + 1);
+    if (picked.length >= limit) return picked;
+  }
+  for (const p of ordered) {
+    if (pickedIds.has(p.id)) continue;
+    picked.push(p);
+    pickedIds.add(p.id);
+    if (picked.length >= limit) break;
+  }
+  return picked;
+}
 function parseStylistJson(raw) {
   if (!raw || typeof raw !== 'string') return null;
   const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
@@ -535,7 +568,7 @@ export async function decideSuQingOutfitAndPose(companion, {
   const presetBasePool = suitablePresets.length ? suitablePresets : allPresets;
   const seasonalPresets = presetBasePool.filter(p => presetMatchesPreferredSeasons(p, preferredSeasons));
   const otherSuitablePresets = presetBasePool.filter(p => !seasonalPresets.includes(p));
-  const presetPool = [...seasonalPresets.slice(0, 16), ...otherSuitablePresets].slice(0, 20);
+  const presetPool = pickBalancedPresetPool(seasonalPresets, otherSuitablePresets, 20);
   const closetLacksWinter = targetOccasion !== 'home' && tier === 'cold' && presetPool.length > 0 && !suitableWardrobe.some(it => classifyGarmentWarmth(it) === 'winter');
   const posePool = pickBalancedNaturalPoses(allPoses, 24);
   const exprPool = listPhotogenicExpressionsForMood(mood, 16);
@@ -705,7 +738,19 @@ export async function decideSuQingOutfitAndPose(companion, {
       const found = wardrobeItems.find(w => w.id === wid);
       if (found) bySlot.set(normalizeWardrobeSlot(found.slot, found.category, found.name), found);
     }
-    const picked = [...bySlot.values()].slice(0, 3);
+    const rawPicked = [...bySlot.values()];
+    const fullPick = rawPicked.find(isFullOutfitItem);
+    let picked;
+    if (fullPick) {
+      picked = [fullPick];
+    } else if (bySlot.has('dress')) {
+      picked = rawPicked.filter((it) => {
+        const s = normalizeWardrobeSlot(it.slot, it.category, it.name);
+        return s !== 'top' && s !== 'bottom';
+      }).slice(0, 3);
+    } else {
+      picked = rawPicked.slice(0, 3);
+    }
     for (let i = 0; i < picked.length; i++) {
       const worn = wearWardrobeItem(companion.id, picked[i].id, {
         replaceAllWearing: i === 0, // 第一件先脱下旧穿搭，后续件叠加在上面

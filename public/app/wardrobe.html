@@ -193,6 +193,17 @@
 
           <!-- 模式 1：按槽位搭配 -->
           <div id="panel-equip" class="space-y-3">
+            <div id="equip-batch-toolbar" class="preset-batch-toolbar">
+              <div class="flex items-center gap-2 flex-wrap">
+                <button id="btn-equip-toggle-select" type="button" class="fitting-ghost-btn text-[11px] px-2.5 py-1">☑️ 多选</button>
+                <span id="fitting-equip-batch-count" class="text-[11px] font-medium text-mute">点选「多选」可批量管理或删除衣柜单品</span>
+              </div>
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <button id="btn-equip-select-all" type="button" class="fitting-link-btn hidden">全选当前</button>
+                <button id="btn-equip-clear" type="button" class="fitting-link-btn hidden">清空</button>
+                <button id="btn-equip-batch-delete" type="button" disabled class="fitting-danger-btn hidden text-[11px] px-2.5 py-1">🗑 批量删除</button>
+              </div>
+            </div>
             <div id="right-slot-pills" class="slot-pill-strip" role="tablist" aria-label="细分装备槽位"></div>
             <div id="right-item-grid" class="item-grid"></div>
           </div>
@@ -205,12 +216,13 @@
           <!-- 模式 3：精选服装灵感库 -->
           <div id="panel-presets" class="hidden space-y-3">
             <div id="preset-batch-toolbar" class="preset-batch-toolbar">
-              <span id="fitting-preset-batch-count" class="text-[11px] font-medium text-mute">点选卡片左上角可多选批量入柜</span>
+              <span id="fitting-preset-batch-count" class="text-[11px] font-medium text-mute">点选卡片左上角可多选批量入柜或删除</span>
               <div class="flex items-center gap-1.5 flex-wrap">
                 <button id="btn-fitting-preset-select-all" type="button" class="fitting-link-btn">全选当前</button>
                 <button id="btn-fitting-preset-clear" type="button" class="fitting-link-btn hidden">清空</button>
                 <button id="btn-fitting-preset-batch-owned" type="button" disabled class="fitting-ghost-btn text-[11px] px-2.5 py-1">💎 批量入衣柜</button>
                 <button id="btn-fitting-preset-batch-set" type="button" disabled class="fitting-primary-btn text-[11px] px-2.5 py-1">🧩 入柜并存为套装</button>
+                <button id="btn-fitting-preset-batch-delete" type="button" disabled class="fitting-danger-btn text-[11px] px-2.5 py-1">🗑 批量删除</button>
               </div>
             </div>
             <div id="fitting-preset-slot-bar" class="slot-pill-strip"></div>

@@ -1,9 +1,10 @@
-/* 溪语 AI · 赛博试衣间主逻辑（17细分槽位 · 自动2-Pass · 多生图引擎 · 360°/3D舞台） */
+/* 溪语 AI · 赛博试衣间主逻辑（19细分槽位 · 自动2-Pass · 多生图引擎 · 360°/3D舞台） */
 (function () {
   'use strict';
 
   const SLOT_META = [
-    // 左列：头部 & 配饰（8）
+    // 左列：整套 + 头部 & 配饰（9）
+    { key: 'full_outfit', side: 'left', emoji: '✨', label: '整套穿搭', short: '整套', cap: 1 },
     { key: 'headwear', side: 'left', emoji: '🎩', label: '帽子/头饰', short: '帽子', cap: 1 },
     { key: 'hair_acc', side: 'left', emoji: '🎀', label: '发卡/发饰', short: '发饰', cap: 3 },
     { key: 'eyewear', side: 'left', emoji: '🕶️', label: '眼镜/墨镜', short: '眼镜', cap: 1 },
@@ -11,12 +12,13 @@
     { key: 'neckwear', side: 'left', emoji: '🧣', label: '颈饰/围巾', short: '颈饰', cap: 2 },
     { key: 'hand_acc', side: 'left', emoji: '🧤', label: '手饰/手套', short: '手饰', cap: 3 },
     { key: 'bag', side: 'left', emoji: '👜', label: '包包', short: '包包', cap: 1 },
-    { key: 'accessory', side: 'left', emoji: '🪅', label: '其他配饰', short: '配饰', cap: 3, optionalRail: true },
-    // 右列：上装3层 + 下装3层 + 足部3层（9）
+    { key: 'accessory', side: 'left', emoji: '🪅', label: '其他配饰', short: '配饰', cap: 3 },
+    // 右列：上装3层 + 连衣裙 + 下装3层 + 足部3层（10）
     { key: 'outerwear', side: 'right', emoji: '🧥', label: '外套', short: '外套', cap: 1 },
     { key: 'top', side: 'right', emoji: '👚', label: '上衣', short: '上衣', cap: 1 },
     { key: 'inner_top', side: 'right', emoji: '🩱', label: '内衣/内搭', short: '内搭', cap: 1, inner: true },
-    { key: 'bottom_or_dress', side: 'right', emoji: '👗', label: '裙裤/礼服', short: '裙裤', cap: 1 },
+    { key: 'dress', side: 'right', emoji: '👗', label: '连衣裙/礼服', short: '连衣裙', cap: 1 },
+    { key: 'bottom', side: 'right', emoji: '👖', label: '下装/半身裙', short: '下装', cap: 1 },
     { key: 'safety_shorts', side: 'right', emoji: '🩳', label: '安全裤', short: '安全裤', cap: 1, inner: true },
     { key: 'inner_bottom', side: 'right', emoji: '🩲', label: '贴身底裤', short: '底裤', cap: 1, inner: true },
     { key: 'tights', side: 'right', emoji: '🦵', label: '丝袜/打底', short: '丝袜', cap: 1 },
@@ -67,6 +69,9 @@
   let activeOccasion = 'all';
   let activeSlot = 'all';
   let onlyWearing = false;
+  let equipSelectMode = false;
+  const selectedEquipIds = new Set();
+  let lastVisibleEquipIds = [];
   let activePresetSlot = 'all';
   const selectedPresetIds = new Set();
   let lastVisiblePresetIds = [];
@@ -327,8 +332,8 @@
 
   function computeVisibleWithImagesCount(wearing) {
     const slots = new Set(wearing.map(it => it.slot));
-    const hasUpperOuter = slots.has('top') || slots.has('outerwear') || slots.has('bottom_or_dress');
-    const hasLowerOuter = slots.has('bottom_or_dress');
+    const hasUpperOuter = slots.has('top') || slots.has('outerwear') || slots.has('dress') || slots.has('full_outfit');
+    const hasLowerOuter = slots.has('bottom') || slots.has('dress') || slots.has('full_outfit');
     return wearing.filter(it => {
       if (INNER_SLOTS.has(it.slot) && !it.is_inner_visible) {
         if (it.slot === 'inner_top' && hasUpperOuter) return false;
@@ -629,6 +634,32 @@
     return true;
   }
 
+  function updateEquipToolbar() {
+    const validIds = new Set(cachedItems.map(it => it.id));
+    for (const id of Array.from(selectedEquipIds)) {
+      if (!validIds.has(id)) selectedEquipIds.delete(id);
+    }
+    const count = selectedEquipIds.size;
+    const toggleBtn = $('btn-equip-toggle-select');
+    if (toggleBtn) {
+      toggleBtn.classList.toggle('is-active', equipSelectMode);
+      toggleBtn.textContent = equipSelectMode ? '✓ 退出多选' : '☑️ 多选';
+    }
+    if ($('fitting-equip-batch-count')) {
+      $('fitting-equip-batch-count').textContent = equipSelectMode
+        ? (count > 0 ? `已选 ${count} 件装备` : '点击卡片勾选要删除的单品')
+        : '点选「多选」可批量管理或删除衣柜单品';
+    }
+    $('btn-equip-select-all')?.classList.toggle('hidden', !equipSelectMode);
+    $('btn-equip-clear')?.classList.toggle('hidden', !equipSelectMode || count === 0);
+    const delBtn = $('btn-equip-batch-delete');
+    if (delBtn) {
+      delBtn.classList.toggle('hidden', !equipSelectMode);
+      delBtn.disabled = count === 0;
+      delBtn.textContent = count > 0 ? `🗑 批量删除 (${count})` : '🗑 批量删除';
+    }
+  }
+
   function renderEquipPanel() {
     const pillsEl = $('right-slot-pills');
     const gridEl = $('right-item-grid');
@@ -665,6 +696,8 @@
     const visible = activeSlot === 'all'
       ? taxFiltered
       : taxFiltered.filter(it => it.slot === activeSlot);
+    lastVisibleEquipIds = visible.map(it => it.id);
+    updateEquipToolbar();
 
     gridEl.innerHTML = '';
     if (!visible.length) {
@@ -674,20 +707,25 @@
 
     for (const it of visible) {
       const isWearing = it.status === 'wearing';
+      const isPicked = equipSelectMode && selectedEquipIds.has(it.id);
       const hasTryon = Boolean(it.tryon_public_url || it.tryon_image_path);
       const hasSource = Boolean(it.source_public_url || it.source_image_path);
       const mode = cardModeMap.get(it.id) || (hasTryon ? 'tryon' : 'source');
       const card = document.createElement('div');
-      card.className = 'fitting-item-card' + (isWearing ? ' is-wearing' : '');
+      card.className = 'fitting-item-card' + (isWearing ? ' is-wearing' : '') + (isPicked ? ' is-selected' : '');
       const slotOptHtml = SLOT_META.map(m => `<option value="${m.key}"${it.slot === m.key ? ' selected' : ''}>${m.emoji} ${escHtml(m.short)}</option>`).join('');
       const seasonOptHtml = Object.entries(SEASON_TEXT).map(([k, l]) => `<option value="${k}"${(it.season_group || 'all_season') === k ? ' selected' : ''}>${l}</option>`).join('');
       const occOptHtml = Object.entries(OCCASION_TEXT).map(([k, l]) => `<option value="${k}"${(it.occasion || 'daily') === k ? ' selected' : ''}>${l}</option>`).join('');
       const innerToggleHtml = INNER_SLOTS.has(it.slot)
         ? `<label class="inline-flex items-center gap-1 text-[10px] text-mute cursor-pointer"><input type="checkbox" data-act="inner-vis"${it.is_inner_visible ? ' checked' : ''} /><span>外露参与生图</span></label>`
         : '';
+      const pickDotHtml = equipSelectMode
+        ? `<button type="button" data-act="pick-equip" class="preset-pick-dot" title="勾选单品">${isPicked ? '✓' : ''}</button>`
+        : '';
 
       card.innerHTML = `
         <div class="fitting-item-stage" data-act="preview">
+          ${pickDotHtml}
           <span class="fitting-item-pill ${isWearing ? 'is-wearing' : ''}">${isWearing ? '✨ 在穿' : '💎 珍藏'}</span>
           ${(hasTryon && hasSource) ? `<button type="button" data-act="swap-img" class="fitting-item-mode">${mode === 'tryon' ? '试穿照 ⇄' : '商品图 ⇄'}</button>` : ''}
           <img data-role="card-img" class="hidden" alt="${escHtml(it.name)}" />
@@ -720,12 +758,25 @@
         });
       }
 
+      const toggleEquipPick = () => {
+        if (selectedEquipIds.has(it.id)) selectedEquipIds.delete(it.id);
+        else selectedEquipIds.add(it.id);
+        renderEquipPanel();
+      };
+      card.querySelector('[data-act="pick-equip"]')?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        toggleEquipPick();
+      });
       card.querySelector('[data-act="swap-img"]')?.addEventListener('click', (ev) => {
         ev.stopPropagation();
         cardModeMap.set(it.id, mode === 'tryon' ? 'source' : 'tryon');
         renderEquipPanel();
       });
       card.querySelector('[data-act="preview"]')?.addEventListener('click', async () => {
+        if (equipSelectMode) {
+          toggleEquipPick();
+          return;
+        }
         const previewUrl = await fetchImgBlobUrl(itemImageUrl(it, mode) || itemImageUrl(it, hasTryon ? 'tryon' : 'source'));
         if (!previewUrl) return;
         $('media-modal-title').textContent = it.name;
@@ -840,15 +891,25 @@
   }
 
   function updatePresetToolbar() {
+    const validMap = new Map((catalogCache?.outfitPresets || []).map(p => [p.id, p]));
+    for (const id of Array.from(selectedPresetIds)) {
+      if (!validMap.has(id)) selectedPresetIds.delete(id);
+    }
     const count = selectedPresetIds.size;
+    const customCount = Array.from(selectedPresetIds).filter(id => validMap.get(id)?.isCustom).length;
     if ($('fitting-preset-batch-count')) {
       $('fitting-preset-batch-count').textContent = count > 0
         ? `已选 ${count} 件灵感单品`
-        : '点选卡片左上角可多选批量入柜';
+        : '点选卡片左上角可多选批量入柜或删除';
     }
     $('btn-fitting-preset-clear')?.classList.toggle('hidden', count === 0);
     if ($('btn-fitting-preset-batch-owned')) $('btn-fitting-preset-batch-owned').disabled = count === 0;
     if ($('btn-fitting-preset-batch-set')) $('btn-fitting-preset-batch-set').disabled = count === 0;
+    const batchDelBtn = $('btn-fitting-preset-batch-delete');
+    if (batchDelBtn) {
+      batchDelBtn.disabled = customCount === 0;
+      batchDelBtn.textContent = customCount > 0 ? `🗑 批量删除 (${customCount})` : '🗑 批量删除';
+    }
   }
 
   function renderPresetsPanel() {
@@ -859,12 +920,14 @@
     const taxFiltered = catalogCache.outfitPresets.filter(filterByTaxonomy);
     const tabs = [
       { key: 'all', label: `全部 ${taxFiltered.length}` },
-      { key: 'outerwear', label: '🧥 外套' },
-      { key: 'top', label: '👚 上衣' },
-      { key: 'bottom_or_dress', label: '👗 裙裤' },
-      { key: 'shoes', label: '👟 鞋袜' },
-      { key: 'bag', label: '👜 包包' },
-      { key: 'accessory', label: '🎀 配饰' },
+      { key: 'full_outfit', label: `✨ 整套 ${taxFiltered.filter(p => p.slot === 'full_outfit').length}` },
+      { key: 'outerwear', label: `🧥 外套 ${taxFiltered.filter(p => p.slot === 'outerwear').length}` },
+      { key: 'top', label: `👚 上衣 ${taxFiltered.filter(p => p.slot === 'top').length}` },
+      { key: 'bottom', label: `👖 下装 ${taxFiltered.filter(p => p.slot === 'bottom').length}` },
+      { key: 'dress', label: `👗 连衣裙 ${taxFiltered.filter(p => p.slot === 'dress').length}` },
+      { key: 'shoes', label: `👟 鞋袜 ${taxFiltered.filter(p => p.slot === 'shoes').length}` },
+      { key: 'bag', label: `👜 包包 ${taxFiltered.filter(p => p.slot === 'bag').length}` },
+      { key: 'accessory', label: `🎀 配饰 ${taxFiltered.filter(p => p.slot === 'accessory').length}` },
     ];
     barEl.innerHTML = '';
     for (const t of tabs) {
@@ -909,6 +972,7 @@
           <div class="flex items-center gap-1 mt-auto pt-1">
             <button type="button" data-act="preset-wear" class="flex-1 fitting-primary-btn text-[11px] py-1 px-2">👗 穿上</button>
             <button type="button" data-act="preset-own" class="fitting-ghost-btn text-[11px] py-1 px-2">💎 入柜</button>
+            ${p.isCustom ? '<button type="button" data-act="preset-del" class="fitting-danger-btn text-[11px] py-1 px-2" title="永久删除预设与 R2 图片">🗑</button>' : ''}
           </div>
         </div>
       `;
@@ -918,11 +982,17 @@
           if (res && imgEl) { imgEl.src = res; imgEl.classList.remove('hidden'); }
         });
       }
-      card.querySelector('[data-act="pick-preset"]')?.addEventListener('click', (ev) => {
-        ev.stopPropagation();
+      const togglePresetPick = () => {
         if (selectedPresetIds.has(p.id)) selectedPresetIds.delete(p.id);
         else selectedPresetIds.add(p.id);
         renderPresetsPanel();
+      };
+      card.querySelector('[data-act="pick-preset"]')?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        togglePresetPick();
+      });
+      card.querySelector('.fitting-item-stage')?.addEventListener('click', () => {
+        togglePresetPick();
       });
       const addSingle = async (status) => {
         setStatus(status === 'wearing' ? `正在换上「${p.name}」…` : `正在将「${p.name}」收入衣柜…`);
@@ -938,6 +1008,20 @@
       };
       card.querySelector('[data-act="preset-wear"]')?.addEventListener('click', () => addSingle('wearing'));
       card.querySelector('[data-act="preset-own"]')?.addEventListener('click', () => addSingle('owned'));
+      card.querySelector('[data-act="preset-del"]')?.addEventListener('click', async () => {
+        if (!window.confirm(`确定永久删除灵感预设「${p.name}」？\n将同步删除数据库记录、R2 原图文件与目录清单，无法恢复。`)) return;
+        setStatus(`正在永久删除「${p.name}」并同步 R2…`);
+        const r = await apiFetch('/api/wardrobe/catalog/presets/' + encodeURIComponent(p.id), { method: 'DELETE' });
+        const out = await r.json().catch(() => ({}));
+        if (r.ok && out.ok) {
+          selectedPresetIds.delete(p.id);
+          await loadCatalog();
+          renderRightPanel();
+          setStatus(`✓ 已永久删除「${p.name}」并同步更新 R2 目录`);
+        } else {
+          setStatus('删除失败：' + (out.error || '未知错误'), true);
+        }
+      });
       gridEl.appendChild(card);
     }
     updatePresetToolbar();
@@ -1265,6 +1349,45 @@
       }
     });
 
+    // Batch Equip (衣柜多选批量删除)
+    $('btn-equip-toggle-select')?.addEventListener('click', () => {
+      equipSelectMode = !equipSelectMode;
+      if (!equipSelectMode) selectedEquipIds.clear();
+      renderEquipPanel();
+    });
+    $('btn-equip-select-all')?.addEventListener('click', () => {
+      for (const id of lastVisibleEquipIds) selectedEquipIds.add(id);
+      renderEquipPanel();
+    });
+    $('btn-equip-clear')?.addEventListener('click', () => {
+      selectedEquipIds.clear();
+      renderEquipPanel();
+    });
+    $('btn-equip-batch-delete')?.addEventListener('click', async () => {
+      const itemIds = Array.from(selectedEquipIds);
+      if (!itemIds.length) return;
+      if (!window.confirm(`确定从衣柜中删除选中的 ${itemIds.length} 件单品吗？`)) return;
+      const btn = $('btn-equip-batch-delete');
+      if (btn) { btn.disabled = true; btn.textContent = '删除中…'; }
+      setStatus(`正在批量删除 ${itemIds.length} 件衣柜单品…`);
+      try {
+        const r = await apiFetch('/api/companions/' + companionId + '/wardrobe/batch-delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ item_ids: itemIds }),
+        });
+        const out = await r.json().catch(() => ({}));
+        if (!r.ok || !out.ok) throw new Error(out.error || '批量删除失败');
+        selectedEquipIds.clear();
+        equipSelectMode = false;
+        await loadWardrobe();
+        setStatus(`✓ 已从衣柜删除 ${out.data?.deleted_count || 0} 件单品`);
+      } catch (e) {
+        setStatus('批量删除失败：' + e.message, true);
+        updateEquipToolbar();
+      }
+    });
+
     // Batch Presets
     $('btn-fitting-preset-select-all')?.addEventListener('click', () => {
       for (const id of lastVisiblePresetIds) selectedPresetIds.add(id);
@@ -1299,6 +1422,34 @@
     };
     $('btn-fitting-preset-batch-owned')?.addEventListener('click', () => runBatch(false));
     $('btn-fitting-preset-batch-set')?.addEventListener('click', () => runBatch(true));
+    $('btn-fitting-preset-batch-delete')?.addEventListener('click', async () => {
+      const presetById = new Map((catalogCache?.outfitPresets || []).map(p => [p.id, p]));
+      const customIds = Array.from(selectedPresetIds).filter(id => presetById.get(id)?.isCustom);
+      if (!customIds.length) {
+        setStatus('代码内置预设不支持删除，请勾选自定义或导入的单品', true);
+        return;
+      }
+      if (!window.confirm(`确定永久删除选中的 ${customIds.length} 件灵感预设？\n将同步删除数据库记录、R2 原图文件与目录 JSON，无法撤销。`)) return;
+      const btn = $('btn-fitting-preset-batch-delete');
+      if (btn) { btn.disabled = true; btn.textContent = '删除并同步 R2 中…'; }
+      setStatus(`正在永久删除 ${customIds.length} 件预设并清理 R2 原图…`);
+      try {
+        const r = await apiFetch('/api/wardrobe/catalog/presets/batch-delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ preset_ids: customIds }),
+        });
+        const out = await r.json().catch(() => ({}));
+        if (!r.ok || !out.ok) throw new Error(out.error || '批量删除失败');
+        for (const id of customIds) selectedPresetIds.delete(id);
+        await loadCatalog();
+        renderRightPanel();
+        setStatus(`✓ 已永久删除 ${out.data?.deleted_count || 0} 件预设（同步清理 R2 原图 ${out.data?.asset_deleted_count || 0} 张）`);
+      } catch (e) {
+        setStatus('批量删除失败：' + e.message, true);
+        updatePresetToolbar();
+      }
+    });
 
     // Reference portrait upload
     $('input-fitting-ref-portrait')?.addEventListener('change', (ev) => {
@@ -1434,6 +1585,18 @@
     });
   }
 
+  async function loadCatalog() {
+    try {
+      const r = await apiFetch('/api/wardrobe/catalog');
+      const d = await r.json().catch(() => ({}));
+      if (r.ok && d?.ok && d.data) {
+        catalogCache = d.data;
+        renderPoseAndExprSelects();
+        if (panelTab === 'presets') renderPresetsPanel();
+      }
+    } catch { /* ignore */ }
+  }
+
   async function init() {
     populateStaticSlotSelects();
     wireStaticListeners();
@@ -1446,12 +1609,7 @@
     $('fitting-workspace')?.classList.remove('hidden');
     await Promise.all([
       loadRefStatus(),
-      apiFetch('/api/wardrobe/catalog').then(r => r.json()).then(d => {
-        if (d?.ok && d.data) {
-          catalogCache = d.data;
-          renderPoseAndExprSelects();
-        }
-      }).catch(() => {}),
+      loadCatalog(),
       loadWardrobe(),
     ]);
   }

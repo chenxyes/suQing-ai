@@ -421,6 +421,37 @@ html[data-theme="dark"] .fitting-ghost-btn {
   color: #FFB6D9;
 }
 .fitting-ghost-btn:disabled { opacity: 0.48; cursor: not-allowed; }
+.fitting-ghost-btn.is-active {
+  background: linear-gradient(135deg, #8B5CF6, #E0578A);
+  border-color: transparent;
+  color: #fff;
+}
+.fitting-danger-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 12px;
+  border: 1px solid rgba(239, 68, 68, 0.42);
+  background: rgba(254, 242, 242, 0.9);
+  color: #DC2626;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+html[data-theme="dark"] .fitting-danger-btn {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(248, 113, 113, 0.4);
+  color: #FCA5A5;
+}
+.fitting-danger-btn:hover:not(:disabled) {
+  background: rgba(254, 226, 226, 0.95);
+  border-color: rgba(220, 38, 38, 0.65);
+}
+html[data-theme="dark"] .fitting-danger-btn:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.25);
+}
+.fitting-danger-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .fitting-link-btn {
   font-size: 11px;
   font-weight: 600;

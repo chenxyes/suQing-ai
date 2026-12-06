@@ -55,6 +55,7 @@ export function getDb() {
     migrateWardrobePresetId();
     migrateWardrobeV2();
     migrateWardrobeV22();
+    migrateWardrobeSplitSlots();
     migrateDiary();
     migrateReminderPush();
     migrateProactiveDailyTarget();
@@ -1608,6 +1609,66 @@ function migrateWardrobeV22() {
       }
     });
     tx();
+  } catch { /* non-blocking migration */ }
+}
+
+function migrateWardrobeSplitSlots() {
+  try {
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE custom_outfit_presets
+        SET slot = 'full_outfit', category = '整套穿搭'
+        WHERE id LIKE 'pw_cos_%' AND slot != 'full_outfit'
+      `).run();
+
+      const legacyPresets = db.prepare(`
+        SELECT id, name, category, visual_prompt
+        FROM custom_outfit_presets
+        WHERE slot = 'bottom_or_dress'
+      `).all();
+      const updPreset = db.prepare('UPDATE custom_outfit_presets SET slot = ?, category = ? WHERE id = ?');
+      for (const row of legacyPresets) {
+        const sig = `${row.name || ''} ${row.category || ''} ${row.visual_prompt || ''}`;
+        const nextSlot = ONE_PIECE_DRESS_RE.test(sig) ? 'dress' : 'bottom';
+        const nextCat = nextSlot === 'dress'
+          ? '连衣裙'
+          : (row.category && row.category !== '裙装/下装' ? row.category : '下装');
+        updPreset.run(nextSlot, nextCat, row.id);
+      }
+
+      const legacyWardrobe = db.prepare(`
+        SELECT id, slot, category, name, visual_prompt, preset_id, is_full_outfit
+        FROM companion_wardrobe
+        WHERE slot = 'bottom_or_dress'
+           OR (
+             slot != 'full_outfit'
+             AND (
+               COALESCE(preset_id, '') LIKE 'pw_cos_%'
+               OR category LIKE '%整套%'
+               OR category LIKE '%套装%'
+               OR name LIKE '%+%'
+               OR name LIKE '%套装%'
+               OR name LIKE '%整套%'
+             )
+           )
+      `).all();
+      const updItem = db.prepare('UPDATE companion_wardrobe SET slot = ?, is_full_outfit = ? WHERE id = ?');
+      for (const row of legacyWardrobe) {
+        const pid = String(row.preset_id || '');
+        const isSetRow = pid.startsWith('pw_cos_')
+          || /整套|套装/.test(String(row.category || ''))
+          || /\+|套装|整套/.test(String(row.name || ''));
+        if (isSetRow) {
+          updItem.run('full_outfit', 1, row.id);
+          continue;
+        }
+        if (row.slot === 'bottom_or_dress') {
+          const sig = `${row.name || ''} ${row.category || ''} ${row.visual_prompt || ''}`;
+          const nextSlot = ONE_PIECE_DRESS_RE.test(sig) ? 'dress' : 'bottom';
+          updItem.run(nextSlot, row.is_full_outfit ? 1 : 0, row.id);
+        }
+      }
+    })();
   } catch { /* non-blocking migration */ }
 }
 
@@ -4686,6 +4747,7 @@ export function getCompanionGifts(companionId, limit = 50) {
 
 // ─── digital wardrobe (clothes / bags / shoes / accessories) ─────────────────
 export const WARDROBE_SLOTS = Object.freeze([
+  'full_outfit',
   'headwear',
   'hair_acc',
   'eyewear',
@@ -4695,7 +4757,8 @@ export const WARDROBE_SLOTS = Object.freeze([
   'outerwear',
   'inner_bottom',
   'safety_shorts',
-  'bottom_or_dress',
+  'bottom',
+  'dress',
   'tights',
   'socks',
   'shoes',
@@ -4776,7 +4839,8 @@ export function inferWardrobeTaxonomy(item = {}) {
   }
 
   const isFullOutfit = (
-    presetId.startsWith('pw_cos_')
+    slot === 'full_outfit'
+    || presetId.startsWith('pw_cos_')
     || /\+|套装|整套|礼服/.test(name)
     || /整套穿搭|套装/.test(category)
     || /\b(spring|summer|autumn|winter|party)\s+outfit\b|complete\s+coordinated\s+outfit/i.test(visualPrompt)
@@ -4784,6 +4848,35 @@ export function inferWardrobeTaxonomy(item = {}) {
   ) ? 1 : 0;
 
   return { seasonGroup, occasion, isFullOutfit };
+}
+
+const ONE_PIECE_DRESS_RE = /连衣裙|长裙|礼服|旗袍|背带裙|汉服|吊带裙|one-?piece|\bdress\b|\bgown\b/i;
+
+function resolveWardrobeSlotInput(rawSlot, { name = '', category = '', visualPrompt = '' } = {}) {
+  const s = String(rawSlot || '').trim().toLowerCase();
+  if (WARDROBE_SLOTS.includes(s)) return s;
+  if (s === 'bottom_or_dress') {
+    const sig = `${name || ''} ${category || ''} ${visualPrompt || ''}`;
+    return ONE_PIECE_DRESS_RE.test(sig) ? 'dress' : 'bottom';
+  }
+  return 'top';
+}
+
+function getDefaultExclusiveConflictSlots(slot) {
+  if (slot === 'dress') return ['top', 'bottom', 'full_outfit'];
+  if (slot === 'top' || slot === 'bottom') return ['dress', 'full_outfit'];
+  if (slot !== 'full_outfit') return ['full_outfit'];
+  return [];
+}
+
+function normalizeReplaceSlotsList(rawSlots, activeSlot) {
+  const expanded = [];
+  for (const s of rawSlots) {
+    if (s === 'bottom_or_dress') expanded.push('bottom', 'dress');
+    else expanded.push(s);
+  }
+  if (activeSlot !== 'full_outfit') expanded.push('full_outfit');
+  return [...new Set(expanded)].filter(s => WARDROBE_SLOTS.includes(s));
 }
 
 function parseWardrobeRow(row) {
@@ -4840,7 +4933,7 @@ export function createWardrobeItem({
   replaceSlots = null,
 } = {}) {
   const db = getDb();
-  const safeSlot = WARDROBE_SLOTS.includes(slot) ? slot : 'top';
+  const safeSlot = resolveWardrobeSlotInput(slot, { name, category, visualPrompt });
   const safeStatus = WARDROBE_STATUSES.includes(status) ? status : 'owned';
   const safeName = String(name || category || '新单品').trim().slice(0, 80);
   const safeCat = String(category || '衣服').trim().slice(0, 30);
@@ -4866,23 +4959,31 @@ export function createWardrobeItem({
 
   const tx = db.transaction(() => {
     if (safeStatus === 'wearing') {
-      if (replaceAllWearing) {
+      if (replaceAllWearing || safeSlot === 'full_outfit') {
         db.prepare(`
           UPDATE companion_wardrobe
           SET status = 'owned', updated_at = CURRENT_TIMESTAMP
           WHERE companion_id = ? AND status = 'wearing'
         `).run(companionId);
       } else if (Array.isArray(replaceSlots) && replaceSlots.length) {
-        const validSlots = replaceSlots.filter(s => WARDROBE_SLOTS.includes(s));
-        if (validSlots.length) {
+        const slotsToClear = normalizeReplaceSlotsList(replaceSlots, safeSlot);
+        if (slotsToClear.length) {
           db.prepare(`
             UPDATE companion_wardrobe
             SET status = 'owned', updated_at = CURRENT_TIMESTAMP
-            WHERE companion_id = ? AND slot IN (${validSlots.map(() => '?').join(',')}) AND status = 'wearing'
-          `).run(companionId, ...validSlots);
+            WHERE companion_id = ? AND slot IN (${slotsToClear.map(() => '?').join(',')}) AND status = 'wearing'
+          `).run(companionId, ...slotsToClear);
         }
       } else {
         clearExcessSlotItems(db, companionId, safeSlot);
+        const conflicts = getDefaultExclusiveConflictSlots(safeSlot);
+        if (conflicts.length) {
+          db.prepare(`
+            UPDATE companion_wardrobe
+            SET status = 'owned', updated_at = CURRENT_TIMESTAMP
+            WHERE companion_id = ? AND slot IN (${conflicts.map(() => '?').join(',')}) AND status = 'wearing'
+          `).run(companionId, ...conflicts);
+        }
       }
     }
     const info = db.prepare(`
@@ -4981,7 +5082,9 @@ export function listWardrobeItems(companionId, { status = null, slot = null, sea
       params.push(status);
     }
   }
-  if (slot && WARDROBE_SLOTS.includes(slot)) {
+  if (slot === 'bottom_or_dress') {
+    where.push("slot IN ('bottom', 'dress')");
+  } else if (slot && WARDROBE_SLOTS.includes(slot)) {
     where.push('slot = ?');
     params.push(slot);
   }
@@ -5003,8 +5106,6 @@ export function listWardrobeItems(companionId, { status = null, slot = null, sea
     LIMIT ?
   `).all(...params).map(parseWardrobeRow);
 }
-
-const ONE_PIECE_DRESS_RE = /连衣裙|长裙|礼服|旗袍|背带裙|汉服|吊带裙|one-piece|\bdress\b/i;
 
 function clearExcessSlotItems(db, companionId, slot, excludeItemId = null) {
   const cap = WARDROBE_MULTI_EQUIP_LIMITS[slot] || 1;
@@ -5037,54 +5138,47 @@ export function wearWardrobeItem(companionId, itemId, { replaceAllWearing = fals
   const tx = db.transaction(() => {
     const item = db.prepare('SELECT * FROM companion_wardrobe WHERE companion_id = ? AND id = ?').get(companionId, itemId);
     if (!item) return null;
-    if (replaceAllWearing) {
+    const effectiveSlot = resolveWardrobeSlotInput(item.slot, {
+      name: item.name,
+      category: item.category,
+      visualPrompt: item.visual_prompt,
+    });
+    if (replaceAllWearing || effectiveSlot === 'full_outfit') {
       db.prepare(`
         UPDATE companion_wardrobe
         SET status = 'owned', updated_at = CURRENT_TIMESTAMP
         WHERE companion_id = ? AND status = 'wearing' AND id != ?
       `).run(companionId, itemId);
     } else if (Array.isArray(replaceSlots) && replaceSlots.length) {
-      const validSlots = replaceSlots.filter(s => WARDROBE_SLOTS.includes(s));
-      if (validSlots.length) {
+      const slotsToClear = normalizeReplaceSlotsList(replaceSlots, effectiveSlot);
+      if (slotsToClear.length) {
         db.prepare(`
           UPDATE companion_wardrobe
           SET status = 'owned', updated_at = CURRENT_TIMESTAMP
-          WHERE companion_id = ? AND slot IN (${validSlots.map(() => '?').join(',')}) AND status = 'wearing' AND id != ?
-        `).run(companionId, ...validSlots, itemId);
+          WHERE companion_id = ? AND slot IN (${slotsToClear.map(() => '?').join(',')}) AND status = 'wearing' AND id != ?
+        `).run(companionId, ...slotsToClear, itemId);
       }
     } else {
-      clearExcessSlotItems(db, companionId, item.slot, itemId);
-      const itemSig = `${item.name || ''} ${item.category || ''} ${item.visual_prompt || ''}`;
-      // 穿上连衣裙/礼服时，同步脱下现有主上衣，避免“主上衣+连衣裙”冲突（内搭内衣与安全裤可保留）
-      if (item.slot === 'bottom_or_dress' && ONE_PIECE_DRESS_RE.test(itemSig)) {
+      clearExcessSlotItems(db, companionId, effectiveSlot, itemId);
+      const conflicts = getDefaultExclusiveConflictSlots(effectiveSlot);
+      if (conflicts.length) {
         db.prepare(`
           UPDATE companion_wardrobe
           SET status = 'owned', updated_at = CURRENT_TIMESTAMP
-          WHERE companion_id = ? AND slot = 'top' AND status = 'wearing' AND id != ?
-        `).run(companionId, itemId);
-      }
-      // 穿上普通主上衣时，若当前穿着一体式连衣裙/礼服，同步脱下该连衣裙（外搭外套与内层打底除外）
-      if (item.slot === 'top') {
-        const curBottoms = db.prepare(`
-          SELECT id, name, category, visual_prompt FROM companion_wardrobe
-          WHERE companion_id = ? AND slot = 'bottom_or_dress' AND status = 'wearing' AND id != ?
-        `).all(companionId, itemId);
-        for (const b of curBottoms) {
-          if (ONE_PIECE_DRESS_RE.test(`${b.name || ''} ${b.category || ''} ${b.visual_prompt || ''}`)) {
-            db.prepare("UPDATE companion_wardrobe SET status = 'owned', updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(b.id);
-          }
-        }
+          WHERE companion_id = ? AND slot IN (${conflicts.map(() => '?').join(',')}) AND status = 'wearing' AND id != ?
+        `).run(companionId, ...conflicts, itemId);
       }
     }
     db.prepare(`
       UPDATE companion_wardrobe
-      SET status = 'wearing',
+      SET slot = ?,
+          status = 'wearing',
           wear_count = COALESCE(wear_count, 0) + 1,
           last_worn_at = CURRENT_TIMESTAMP,
           eta_at = NULL,
           updated_at = CURRENT_TIMESTAMP
       WHERE companion_id = ? AND id = ?
-    `).run(companionId, itemId);
+    `).run(effectiveSlot, companionId, itemId);
     return parseWardrobeRow(db.prepare('SELECT * FROM companion_wardrobe WHERE id = ?').get(itemId));
   });
   return tx();
@@ -5096,9 +5190,18 @@ export function updateWardrobeItem(companionId, itemId, fields = {}) {
   if (!current) return null;
   const sets = [];
   const params = [];
+  let nextSlot = current.slot;
   if (fields.name !== undefined) { sets.push('name = ?'); params.push(String(fields.name).trim().slice(0, 80)); }
   if (fields.category !== undefined) { sets.push('category = ?'); params.push(String(fields.category).trim().slice(0, 30)); }
-  if (fields.slot !== undefined && WARDROBE_SLOTS.includes(fields.slot)) { sets.push('slot = ?'); params.push(fields.slot); }
+  if (fields.slot !== undefined) {
+    nextSlot = resolveWardrobeSlotInput(fields.slot, {
+      name: fields.name ?? current.name,
+      category: fields.category ?? current.category,
+      visualPrompt: fields.visualPrompt ?? current.visual_prompt,
+    });
+    sets.push('slot = ?');
+    params.push(nextSlot);
+  }
   if (fields.color !== undefined) { sets.push('color = ?'); params.push(String(fields.color).trim().slice(0, 30)); }
   if (fields.material !== undefined) { sets.push('material = ?'); params.push(String(fields.material).trim().slice(0, 40)); }
   if (fields.visualPrompt !== undefined) { sets.push('visual_prompt = ?'); params.push(String(fields.visualPrompt).trim().slice(0, 500)); }
@@ -5136,7 +5239,7 @@ export function updateWardrobeItem(companionId, itemId, fields = {}) {
   if (fields.status === 'wearing') {
     wearWardrobeItem(companionId, itemId);
   } else if (fields.slot !== undefined && current.status === 'wearing' && fields.status === undefined) {
-    clearExcessSlotItems(db, companionId, fields.slot, itemId);
+    clearExcessSlotItems(db, companionId, nextSlot, itemId);
   }
   return parseWardrobeRow(db.prepare('SELECT * FROM companion_wardrobe WHERE id = ?').get(itemId));
 }
@@ -5533,9 +5636,10 @@ function parseCustomOutfitPresetRow(row) {
     if (Array.isArray(arr)) styleTags = arr;
   } catch { /* ignore */ }
   const slotEmoji = {
+    full_outfit: '✨',
     headwear: '🎩', hair_acc: '🎀', eyewear: '🕶️', earrings: '✨',
     inner_top: '🩱', top: '👚', outerwear: '🧥',
-    inner_bottom: '🩲', safety_shorts: '🩳', bottom_or_dress: '👗',
+    inner_bottom: '🩲', safety_shorts: '🩳', bottom: '👖', dress: '👗',
     tights: '🦵', socks: '🧦', shoes: '👟',
     neckwear: '🧣', hand_acc: '🧤', bag: '👜', accessory: '🎀',
   };
@@ -5561,7 +5665,11 @@ function parseCustomOutfitPresetRow(row) {
 
 export function createCustomOutfitPreset(data = {}) {
   const id = String(data.id || `coutfit_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
-  const slot = WARDROBE_SLOTS.includes(data.slot) ? data.slot : 'top';
+  const slot = resolveWardrobeSlotInput(data.slot, {
+    name: data.name,
+    category: data.category,
+    visualPrompt: data.visualPrompt,
+  });
   const tags = Array.isArray(data.styleTags)
     ? data.styleTags.map(t => String(t || '').trim()).filter(Boolean).slice(0, 6)
     : [];
@@ -5589,9 +5697,11 @@ export function createCustomOutfitPreset(data = {}) {
 
 export function listCustomOutfitPresets(slot = null) {
   const db = getDb();
-  const rows = slot && WARDROBE_SLOTS.includes(slot)
-    ? db.prepare('SELECT * FROM custom_outfit_presets WHERE slot = ? ORDER BY created_at DESC, rowid DESC').all(slot)
-    : db.prepare('SELECT * FROM custom_outfit_presets ORDER BY created_at DESC, rowid DESC').all();
+  const rows = slot === 'bottom_or_dress'
+    ? db.prepare("SELECT * FROM custom_outfit_presets WHERE slot IN ('bottom', 'dress') ORDER BY created_at DESC, rowid DESC").all()
+    : slot && WARDROBE_SLOTS.includes(slot)
+      ? db.prepare('SELECT * FROM custom_outfit_presets WHERE slot = ? ORDER BY created_at DESC, rowid DESC').all(slot)
+      : db.prepare('SELECT * FROM custom_outfit_presets ORDER BY created_at DESC, rowid DESC').all();
   return rows.map(parseCustomOutfitPresetRow);
 }
 
