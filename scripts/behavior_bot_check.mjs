@@ -84,7 +84,12 @@ for (const test of ['sent', 'failed', 'partial', 'throw', 'fallback', 'discard',
   const run = vm.runInNewContext(`${sender}\n${pipeline}\nprocessUserTurn`, context);
   const turn = { companion: { ...companion, safe_mode: test === 'safe' ? 1 : 0 }, binding: {}, ctx: {}, botId: 'b', fromUser: 'fixture', userText: '工作搞砸了，我特别委屈，10分钟后再问我', contextToken: 'fixture' };
   await run(turn);
-  assert.deepEqual(seen.errors, [], `${test}: production pipeline must reach delivery, not silently catch a wiring error`);
+  if (test === 'failed') {
+    assert.equal(seen.errors.length, 1, 'failed: expected exactly one delivery failure error log');
+    assert.ok(seen.errors[0].includes('[Bot] 回复发送失败（全部未送达）'), 'failed: error log must report undelivered reply');
+  } else {
+    assert.deepEqual(seen.errors, [], `${test}: production pipeline must reach delivery, not silently catch a wiring error`);
+  }
   if (test === 'failed' || test === 'fallback' || test === 'review_failed') {
     assert.equal(seen.plans.length, 0, test);
     assert.equal(seen.turns.filter(t => t.role === 'assistant').length, 0, test);

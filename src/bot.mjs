@@ -1211,6 +1211,7 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     }
 
     const deliveredSegments = [];
+    let failedSegmentIndex = -1;
     for (let i = 0; i < segments.length; i++) {
       const segment = segments[i];
       const { text: textOnly, stickers, missingTags } = parseStickerMarkers(segment);
@@ -1234,7 +1235,10 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
         let delivered = false;
         try { delivered = await sendAndRecord(ctx, msg.fromUser, textOnly, msg.contextToken, grounded || behaviorPlan ? { _allowQueue: false } : {}); }
         catch (e) { log('warn', '[Bot] segment delivery failed: ' + e.message); }
-        if (!delivered) break;
+        if (!delivered) {
+          failedSegmentIndex = i;
+          break;
+        }
         deliveredSegments.push(textOnly);
       }
       for (const { picked } of stickers) {
@@ -1253,7 +1257,10 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     // Only delivered text may become memory or an executed behavior. A failed
     // later segment must not discard evidence of the earlier delivered segment.
     reply = deliveredSegments.join(' || ');
-    if (!reply) return;
+    if (!reply) {
+      log('error', `[Bot] 回复发送失败（全部未送达） companion=${companion.id} from=${msg.fromUser} failedSegment=${failedSegmentIndex >= 0 ? failedSegmentIndex : 0}/${segments.length}`);
+      return;
+    }
     if (confession === 'accepted' || confession === 'established') {
       try { markUserConfessed(companion.id); } catch (e) { log('warn', '[Bot] 保存表白状态失败: ' + e.message); }
     }

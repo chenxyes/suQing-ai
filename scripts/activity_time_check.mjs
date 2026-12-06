@@ -32,13 +32,19 @@ for (const [iso, expected] of [
     generate: async (system, turns) => {
       generation = true;
       if (expected) assert.ok(system.includes(expected));
-      assert.ok(!system.includes('早读背单词') && !system.includes('第一节英语课'));
+      assert.ok(!system.includes('早读背单词'));
+      if (iso === '2026-11-18T16:01:00Z') assert.ok(!system.includes('第一节英语课'));
       if (expected !== '食堂吃午饭') assert.ok(!system.includes('食堂吃午饭'));
       assert.equal(turns[0].created_at, history[0].created_at);
       return '在呢。';
     },
     review: async ({context, persona, draft}) => {
       review = true;
+      assert.equal(context.state.activity.scene, null);
+      assert.deepEqual(
+        context.state.activity.lastScene,
+        iso === '2026-11-18T16:01:00Z' ? undefined : { text: '第一节英语课', at: '2026-11-18 08:05' },
+      );
       const payload = JSON.stringify([context.state, persona]);
       if (expected) assert.ok(payload.includes(expected));
       assert.ok(!payload.includes('早读背单词'));
@@ -68,6 +74,38 @@ const recent = [{role:'user',content:'我在等快递',created_at:'2026-11-18 10
 assert.equal(await review('还没到啊？', '快递进度我也不清楚。', {}, recent), '快递进度我也不清楚。');
 for (const query of ['你现在在干嘛？顺便帮我看看作业。','中午原本安排了什么？','你觉得我现在该做什么？','做什么？']) {
   assert.equal(await review(query, '可以聊聊。'), '可以聊聊。');
+}
+
+// Same-day cross-window lastScene retention & cross-day eviction checks
+{
+  const sceneSchedule = { date_key: '2026-12-06', items: [{ time: '20:00', activity: '开王者，等他上线双排打两把' }] };
+  const milkTeaComp = { id: 1, name: '苏晴', current_scene: '奶茶店', scene_recorded_at: '2026-12-06 09:17:24' };
+  const sameDayCrossWindow = activityAt(milkTeaComp, sceneSchedule, new Date('2026-12-06T12:40:00Z'), '还在外面干嘛呢');
+  assert.equal(sameDayCrossWindow.scene, null);
+  assert.deepEqual(sameDayCrossWindow.lastScene, { text: '奶茶店', at: '2026-12-06 17:17' });
+
+  const nextDayCross = activityAt(milkTeaComp, { date_key: '2026-12-07', items: [] }, new Date('2026-12-07T01:00:00Z'), '在干嘛');
+  assert.equal(nextDayCross.scene, null);
+  assert.equal(nextDayCross.lastScene, undefined);
+
+  const sameWindow = activityAt(
+    { id: 1, name: '苏晴', current_scene: '奶茶店', scene_recorded_at: '2026-12-06 12:10:00' },
+    sceneSchedule,
+    new Date('2026-12-06T12:40:00Z'),
+    '在干嘛',
+  );
+  assert.deepEqual(sameWindow.scene, { text: '奶茶店', at: '2026-12-06 20:10' });
+  assert.equal(sameWindow.lastScene, undefined);
+
+  for (const extra of [
+    { current_scene: '日常', scene_recorded_at: '2026-12-06 09:17:24' },
+    { current_scene: '奶茶店', scene_recorded_at: 'bad-timestamp' },
+    { current_scene: '奶茶店', scene_recorded_at: '2026-12-06 13:00:00' },
+  ]) {
+    const invalidRes = activityAt({ id: 1, name: '苏晴', ...extra }, sceneSchedule, new Date('2026-12-06T12:40:00Z'), '在干嘛');
+    assert.equal(invalidRes.scene, null);
+    assert.equal(invalidRes.lastScene, undefined);
+  }
 }
 
 console.log('Activity time: dated history, schedule, scenes, generation and review passed.');

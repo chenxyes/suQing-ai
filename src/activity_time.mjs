@@ -47,8 +47,18 @@ export function activityAt(companion, schedule, now, userText = '') {
   const recorded = shanghaiMessageTime(companion?.scene_recorded_at);
   const scene = companion?.current_scene;
   const clock = { localTime, period, scheduled: slot };
+  const hasValidScene = Boolean(scene && scene !== '日常');
   const fresh = inActivityWindow(recorded, clock);
+  const sameDayEarlier = Boolean(
+    !fresh && hasValidScene && recorded
+    && recorded <= localTime
+    && recorded.slice(0, 10) === localTime.slice(0, 10),
+  );
   const asksForPlan = /日程|课表|时间表|安排|计划|(?:早上|上午|中午|午后|下午|傍晚|晚上|刚才|今天|待会儿?|接下来).{0,10}(?:干嘛|做什么|做了什么|在做啥|干了啥|忙什么|吃什么|吃了什么|要做|打算)|(?:几点|什么时候).{0,8}(?:课|吃|去|开始|结束)/u.test(userText);
-  return { ...clock, scene: fresh && scene && scene !== '日常' ? { text: scene, at: recorded } : null,
-    ...(asksForPlan && items.length ? { dayPlan: items.slice(0, 24) } : {}) };
+  return {
+    ...clock,
+    scene: fresh && hasValidScene ? { text: scene, at: recorded } : null,
+    ...(sameDayEarlier ? { lastScene: { text: scene, at: recorded } } : {}),
+    ...(asksForPlan && items.length ? { dayPlan: items.slice(0, 24) } : {}),
+  };
 }
