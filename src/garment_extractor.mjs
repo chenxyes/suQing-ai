@@ -11,6 +11,7 @@ import { recognizeImage } from './ai.mjs';
 import { imageGenerate } from './providers/image.mjs';
 import { readProviderSetting } from './providers/custom.mjs';
 import { normalizeWardrobeSlot } from './wardrobe.mjs';
+import { WARDROBE_SEASONS, WARDROBE_OCCASIONS, inferWardrobeTaxonomy } from './db.mjs';
 import { log } from './logger.mjs';
 
 function parseLooseJson(raw) {
@@ -35,6 +36,8 @@ const SCREENSHOT_DECOMPOSE_PROMPT = [
   '  "items": [',
   '    {',
   '      "slot": "top|outerwear|bottom|dress|shoes|bag|accessory",',
+  '      "season_group": "spring|summer|autumn|winter|all_season",',
+  '      "occasion": "daily|home|formal",',
   '      "category": "中文短分类，如 外套/上衣/半身裙/裤子/连衣裙/鞋子/包包/配饰",',
   '      "name": "简短好记的中文款式名（6-16字，如 焦糖双排扣毛呢大衣）",',
   '      "color": "主色调中文（2-6字）",',
@@ -115,8 +118,21 @@ export async function detectOutfitsInScreenshot(buffer, mime = 'image/jpeg', dep
     const styleTags = Array.isArray(it.style_tags)
       ? it.style_tags.map(t => String(t || '').trim().slice(0, 12)).filter(Boolean).slice(0, 4)
       : [];
+    const inferredTax = inferWardrobeTaxonomy({
+      slot,
+      category,
+      name,
+      color,
+      material,
+      styleTags,
+      visualPrompt,
+    });
+    const rawSeason = String(it.season_group || '').trim().toLowerCase();
+    const rawOcc = String(it.occasion || '').trim().toLowerCase();
     bySlot.set(slot, {
       slot,
+      seasonGroup: WARDROBE_SEASONS.includes(rawSeason) ? rawSeason : inferredTax.seasonGroup,
+      occasion: WARDROBE_OCCASIONS.includes(rawOcc) ? rawOcc : inferredTax.occasion,
       category,
       name,
       color,
@@ -131,6 +147,8 @@ export async function detectOutfitsInScreenshot(buffer, mime = 'image/jpeg', dep
   if (bySlot.size === 0) {
     bySlot.set('top', {
       slot: 'top',
+      seasonGroup: 'all_season',
+      occasion: 'daily',
       category: '穿搭单品',
       name: '截图收藏穿搭',
       color: '',

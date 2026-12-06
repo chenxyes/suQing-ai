@@ -15,6 +15,7 @@ import { pickNonRepeatingExpression } from './pose_outfit_library.mjs';
 import { moonFactLine } from './utils/moon_phase.mjs';   // v1.21.5 PR-C 月相锚定
 import { sunsetFactLine } from './utils/sun_times.mjs';  // v1.21.6 PR-C 晚霞窗口锚定
 import { realityDateFacts } from './utils/reality_facts.mjs';   // v1.21.4 PR-W3 节气/节日历法事实
+import { getLiveWeather, getCachedLiveWeather, formatWeatherPhotoGuidance } from './utils/weather.mjs';
 
 const DEFAULT_PLAN = Object.freeze({
   shouldSendPhoto: false,
@@ -378,15 +379,48 @@ function normalizePlan(raw, { trigger, gate, shotMode = '', sceneText = '' }) {
 }
 
 // v1.10.21: 把当前上海小时映射成「光线 + 合理场景」，让 imagePrompt 别再凌晨画奶茶店白天。
-function dayPartHint(h) {
-  if (h < 5)  return { id: 'late_night', label: '深夜', light: 'dim warm bedside lamp, mostly dark room, sleepy late-night vibe', scenes: 'in bed, pillow view, pajamas, dim bedroom, mirror selfie at home, brushing teeth' };
-  if (h < 9)  return { id: 'early_morning', label: '清晨', light: 'soft warm sunrise light through curtains', scenes: 'just-woke-up bed, kitchen making breakfast, brushing hair, window with morning sky' };
-  if (h < 12) return { id: 'morning', label: '上午', light: 'clean bright daylight', scenes: 'desk study, library, classroom, cafe, on the way outside' };
-  if (h < 14) return { id: 'noon', label: '中午', light: 'bright midday light', scenes: 'lunch table, cafeteria, sunny outdoor walk' };
-  if (h < 17) return { id: 'afternoon', label: '下午', light: 'warm slanted afternoon light', scenes: 'cafe with notebook, sunny window, park bench, study desk' };
-  if (h < 19) return { id: 'dusk', label: '傍晚', light: 'golden hour fading into blue hour, a warm orange sunset glow low on the horizon under a deep blue twilight sky, moody atmospheric ambient light', scenes: 'seaside boardwalk, riverside walk, walking home, balcony with the evening sky, city street as the lights come on, sky over the sea, palm-lined promenade' };
-  if (h < 22) return { id: 'evening', label: '晚上', light: 'cozy indoor warm artificial light, lamps, screens', scenes: 'sofa with tea, study desk lamp, watching show, late dinner' };
-  return         { id: 'night', label: '夜晚', light: 'low warm bedside lamp, dark room, near sleep', scenes: 'in bed scrolling phone, pajamas, pillow, dim bedroom' };
+function dayPartHint(h, weather = null) {
+  let base;
+  if (h < 5) base = { id: 'late_night', label: '深夜', light: 'dim warm bedside lamp, mostly dark room, sleepy late-night vibe', scenes: 'in bed, pillow view, pajamas, dim bedroom, mirror selfie at home, brushing teeth' };
+  else if (h < 9) base = { id: 'early_morning', label: '清晨', light: 'soft warm sunrise light through curtains', scenes: 'just-woke-up bed, kitchen making breakfast, brushing hair, window with morning sky' };
+  else if (h < 12) base = { id: 'morning', label: '上午', light: 'clean bright daylight', scenes: 'desk study, library, classroom, cafe, on the way outside' };
+  else if (h < 14) base = { id: 'noon', label: '中午', light: 'bright midday light', scenes: 'lunch table, cafeteria, sunny outdoor walk' };
+  else if (h < 17) base = { id: 'afternoon', label: '下午', light: 'warm slanted afternoon light', scenes: 'cafe with notebook, sunny window, park bench, study desk' };
+  else if (h < 19) base = { id: 'dusk', label: '傍晚', light: 'golden hour fading into blue hour, a warm orange sunset glow low on the horizon under a deep blue twilight sky, moody atmospheric ambient light', scenes: 'seaside boardwalk, riverside walk, walking home, balcony with the evening sky, city street as the lights come on, sky over the sea, palm-lined promenade' };
+  else if (h < 22) base = { id: 'evening', label: '晚上', light: 'cozy indoor warm artificial light, lamps, screens', scenes: 'sofa with tea, study desk lamp, watching show, late dinner' };
+  else base = { id: 'night', label: '夜晚', light: 'low warm bedside lamp, dark room, near sleep', scenes: 'in bed scrolling phone, pajamas, pillow, dim bedroom' };
+
+  if (h >= 5 && h < 19 && weather) {
+    if (weather.isSnowy) {
+      return {
+        ...base,
+        light: 'soft cool overcast snowy-day light',
+        scenes: 'warm indoor cafe by frosty window, cozy desk, snowy street walk in winter coat',
+      };
+    }
+    if (weather.isRainy) {
+      return {
+        ...base,
+        light: 'soft diffused overcast rainy-day daylight',
+        scenes: 'cozy cafe by a rain-streaked window, warm indoor study desk, holding umbrella on wet street',
+      };
+    }
+    if (weather.isFoggy) {
+      return {
+        ...base,
+        light: 'soft hazy diffused daylight',
+        scenes: 'warm indoor cafe by window, library, misty outdoor street walk, study desk',
+      };
+    }
+    if (weather.isOvercast) {
+      return {
+        ...base,
+        light: 'soft even overcast daylight',
+        scenes: 'cafe by the window, library, overcast street walk, study desk',
+      };
+    }
+  }
+  return base;
 }
 
 // v1.10.21: 把人设外观打平成英文友好的 compact 描述（不暴露具体年龄数字，防 OpenAI 安全过滤）
@@ -466,9 +500,20 @@ function moodToFacialCue(mood, companionId = null) {
   );
 }
 
-// v1.10.34: clothing_style → 英文具体着装关键词
-function clothingStyleToEnglish(style) {
+// v1.10.34: clothing_style → 英文具体着装关键词（结合实时温区避免冷天画短袖/热天画毛衣）
+function clothingStyleToEnglish(style, weather = null) {
+  const tier = weather?.thermalTier || null;
+  if (tier === 'cold') {
+    return 'cozy warm winter outfit, plush puffer jacket or wool coat layered over a soft knit sweater and warm trousers';
+  }
+  if (tier === 'warm') {
+    return 'light breathable pastel summer outfit, cute short-sleeve tee or airy summer dress';
+  }
   const s = String(style || '').toLowerCase();
+  if (tier === 'cool') {
+    if (/酷|cool|street/.test(s)) return 'cute casual autumn streetwear, light jacket or oversized hoodie over warm daily layers';
+    return 'cozy cool-weather girly outfit, soft pastel knit cardigan or light coat layered over a comfy top';
+  }
   // v1.17.x: 整体偏可爱风（cute / sweet / pastel / girly），更贴"邻家小女友"的甜软感
   if (/甜美|sweet|cute|可爱/.test(s)) return 'cute girly outfit, soft pastel colors, light hoodie or knit cardigan or a sweet tee, playful youthful vibe';
   if (/清新|elegant|fresh/.test(s)) return 'fresh sweet casual outfit, light blouse or simple tee in soft pastel tone, clean and girly';
@@ -513,7 +558,8 @@ export function decideShotMode({ userText, recentText = '', currentScene = '', t
   return sceneIsScenic ? 'SCENERY' : 'CANDID';
 }
 
-function buildPlannerPrompt({ companion, userText, recentMessages, trigger, proactiveContext, gate, emotionContext, visualContext }) {
+function buildPlannerPrompt({ companion, userText, recentMessages, trigger, proactiveContext, gate, emotionContext, visualContext, weather = null }) {
+  const weatherPhoto = formatWeatherPhotoGuidance(weather);
   const recent = (recentMessages || [])
     .slice(-8)
     .map(m => `${m.direction === 'in' || m.role === 'user' ? 'user' : 'assistant'}: ${safeText(m.content, 120)}`)
@@ -526,7 +572,7 @@ function buildPlannerPrompt({ companion, userText, recentMessages, trigger, proa
   const _testH = Number(process.env.PHOTO_TEST_HOUR);
   const h = Number.isInteger(_testH) && _testH >= 0 && _testH <= 23 ? _testH : (now.getUTCHours() + 8) % 24;
   const mm = String(now.getUTCMinutes()).padStart(2, '0');
-  const dp = dayPartHint(h);
+  const dp = dayPartHint(h, weather);
   const appearance = compactAppearance(companion);
   const facialCue = moodToFacialCue(companion?.current_mood, companion?.id);
   let wearingItems = [];
@@ -537,7 +583,7 @@ function buildPlannerPrompt({ companion, userText, recentMessages, trigger, proa
     .map(it => it.visual_prompt || `${it.color || ''} ${it.name || ''}`.trim())
     .filter(Boolean)
     .join(', ');
-  const clothingEn = wardrobeOutfitDesc || clothingStyleToEnglish(companion?.clothing_style);
+  const clothingEn = wardrobeOutfitDesc || clothingStyleToEnglish(companion?.clothing_style, weather);
   const recentPlain = (recentMessages || [])
     .slice(-8)
     .map(m => safeText(m.content, 120))
@@ -586,7 +632,7 @@ function buildPlannerPrompt({ companion, userText, recentMessages, trigger, proa
   })()}${(() => {
     // v1.21.4 PR-W3：节气/节日真实历法（caption 可自然带，如"中秋拍的月饼"）——月相/日落上面已单管。
     try { const d = realityDateFacts(now); return d ? `\n- ★ 真实历法（caption 可自然带，不编造）：今天是${d}。` : ''; } catch { return ''; }
-  })()}
+  })()}${weatherPhoto ? weatherPhoto.factLine : ''}
 
 - trigger: ${trigger}${sampledCategory ? `
 - ★ 本次主动分享品类（加权采样命中）：「${safeText(sampledCategory.label, 20)}」—— ${safeText(sampledCategory.sceneSeed, 120)}。优先围绕这个品类决定拍什么；**但若此刻她的时段/场景与该品类实在不自洽（如深夜让拍晚霞、在家却要拍货架），宁可 shouldSendPhoto=false 也不要硬凑**。` : ''}${safeModePhoto ? `
@@ -641,7 +687,7 @@ ${recent || '(none)'}
 11. imagePrompt 不要包含隐私、token、手机号、精确地址。
 12. hidden emotion / visual identity context 只作为隐藏参考，不要把内部 JSON 字段或分数写进 imagePrompt 或 caption。
 ★ **真实出版物护栏（V1214 正式解前临时规矩）**：若画面涉及真实出版物（书/杂志/专辑/教材/报纸），**只拍摊开内页、或书脊/封面一角的局部，绝不拍完整正面封面**（生成封面=伪造、复刻=版权，两条都死）；POV 俯拍翻开的跨页或文字段落即可。**例外不受限：她自己的笔记本/手账/便签本封面**（私人物品非出版物，可正常拍）。
-★ **天气护栏（真实天气数据接入前）**：**禁止拍雨/雪/雷暴/大雾等天气依赖场景**（无法核实当天真实天气，瞎拍即假）；晴/阴/室内不受限，晚霞/月亮已有专门锚定（见上面日落/月相事实）。${candidExperiment ? `
+${weatherPhoto ? weatherPhoto.guardLine : '★ **天气护栏（真实天气数据接入前）**：**禁止拍雨/雪/雷暴/大雾等天气依赖场景**（无法核实当天真实天气，瞎拍即假）；晴/阴/室内不受限，晚霞/月亮已有专门锚定（见上面日落/月相事实）。'}${candidExperiment ? `
 ★ **随手抓拍质感（实验）**：imagePrompt 末尾补 "casual unstaged candid phone grab, slightly imperfect off-center framing, natural and relaxed, not posed"——更松弛、别摆拍。` : ''}
 
 caption：
@@ -694,11 +740,20 @@ export async function planPhotoMessage({
   const system = `你是照片发送决策器。你不聊天，只返回合法 JSON。目标是让陪伴对象偶尔像现实世界里的人一样自然分享生活照片。`;
   const emotionContext = buildEmotionPhotoContext(emotionState);
   const visualContext = getVisualContext(companion, imageProviderCapabilities);
+  let liveWeather = null;
+  try {
+    const now = new Date();
+    liveWeather = deps.weather !== undefined
+      ? deps.weather
+      : (deps.getWeather
+        ? await deps.getWeather()
+        : (deps.llm ? getCachedLiveWeather(now) : await getLiveWeather({ now })));
+  } catch { /* fail-open */ }
   // v1.21.6 hotfix（P0 静默断图）：buildPlannerPrompt 自 d22bf73(v1.21.2) 起返回
   // {prompt, shotMode} 对象，但此处一直当字符串接收 → 整个对象被当 message content
   // 传给 LLM（"content should be a string" 400）→ 自 06-11 起所有照片静默失败。
   // 必须解构出字符串 prompt；shotMode 顺带落库到 plan（比例路由）。
-  const { prompt, shotMode } = buildPlannerPrompt({ companion, user, userText, recentMessages, trigger, context, proactiveContext, gate, emotionContext, visualContext });
+  const { prompt, shotMode } = buildPlannerPrompt({ companion, user, userText, recentMessages, trigger, context, proactiveContext, gate, emotionContext, visualContext, weather: liveWeather });
   const sceneText = `${userText || ''} ${companion?.current_scene || ''} ${proactiveContext?.scene || ''}`;
   try {
     const raw = deps.mockResponse != null

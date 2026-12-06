@@ -7,12 +7,13 @@ import { isBehaviorEnabled } from './behavior_runtime.mjs';
 import { buildReplyContext } from './reply_context.mjs';
 import { buildReplyPersona, buildGroundedReplyPrompt } from './reply_prompt.mjs';
 import { reviewGroundedReply } from './reply_review.mjs';
+import { getLiveWeather, getCachedLiveWeather, formatWeatherChatFact } from './utils/weather.mjs';
 
 export function usesGroundedReplies(companion, safetyLevel = 'none') {
   return isBehaviorEnabled() && !!companion && !Number(companion.safe_mode) && safetyLevel === 'none';
 }
 
-export async function generateGroundedReply(options, { generate = generateReply, review = reviewGroundedReply, search = resolveReplySearchContext } = {}) {
+export async function generateGroundedReply(options, { generate = generateReply, review = reviewGroundedReply, search = resolveReplySearchContext, getWeather = null } = {}) {
   const { companion, userText, history = [], memories = [], userProfile = null, events = null,
     behaviorPlan = null, arcState = 'normal', accountId = null, probe = false, channel = 'web',
     personaFacts = [], preferences = null, dailySchedule = null, shapingHint = '', wardrobeHint = '',
@@ -45,10 +46,32 @@ export async function generateGroundedReply(options, { generate = generateReply,
     ...(dateState ? { dateSession: dateState } : {}),
     ...(photoState ? { photoState } : {}),
     shaping: String(shapingHint || '').slice(0, 1600) };
+  let liveWeather = null;
+  try {
+    liveWeather = options.weather !== undefined
+      ? options.weather
+      : (getWeather
+        ? await getWeather()
+        : (generate === generateReply ? await getLiveWeather({ now }) : getCachedLiveWeather(now)));
+  } catch { /* fail-open */ }
+  if (liveWeather) {
+    context.state.weather = {
+      city: liveWeather.city,
+      condition: liveWeather.conditionZh,
+      tempC: liveWeather.tempC,
+      apparentTempC: liveWeather.apparentTempC,
+      tempMinC: liveWeather.tempMinC,
+      tempMaxC: liveWeather.tempMaxC,
+      thermalLabel: liveWeather.thermalLabel,
+      isRainy: Boolean(liveWeather.isRainy),
+      isSnowy: Boolean(liveWeather.isSnowy),
+    };
+  }
+  const weatherHint = formatWeatherChatFact(liveWeather);
   const searchContext = mode === 'followup' ? '' : await search(context.current.text);
   if (searchContext) context.webSearch = searchContext;
   const persona = buildReplyPersona(companion, { personaFacts, preferences });
-  const prompt = buildGroundedReplyPrompt(companion, { context, behaviorPlan, persona, mode, followup, wardrobeHint, presenceHint, dateModeHint });
+  const prompt = buildGroundedReplyPrompt(companion, { context, behaviorPlan, persona, mode, followup, wardrobeHint, presenceHint, dateModeHint, weatherHint });
   const currentInput = mode === 'followup' ? '执行本轮已授权的跟进任务。当前没有新来信。' : context.current.text;
   const draft = await generate(prompt, context.history.map(turn => ({ role: turn.role, content: turn.text, ...(turn.at ? { created_at: turn.at } : {}) })), currentInput, {
     temperature: companion.temperature, max_tokens: companion.max_tokens, top_p: companion.top_p,

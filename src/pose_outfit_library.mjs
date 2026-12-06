@@ -15,6 +15,7 @@ import {
   getCustomOutfitPresetById,
   listCustomExpressions,
   getCustomExpressionById,
+  inferWardrobeTaxonomy,
 } from './db.mjs';
 import { getStorageStatus } from './storage.mjs';
 
@@ -579,6 +580,16 @@ function serializePresetForCatalog(p) {
   const previewUrl = isCustom
     ? (p.publicUrl || `/api/wardrobe/catalog/asset/preset/${encodeURIComponent(p.id)}`)
     : (p.previewUrl || null);
+  const tax = inferWardrobeTaxonomy({
+    slot: p.slot,
+    category: p.category,
+    name: p.name,
+    material: p.material,
+    styleTags: p.styleTags,
+    visualPrompt: p.visualPrompt,
+    seasonGroup: p.seasonGroup || p.season_group || null,
+    occasion: p.occasion || null,
+  });
   return {
     id: p.id,
     slot: p.slot,
@@ -595,6 +606,9 @@ function serializePresetForCatalog(p) {
     authRequired: Boolean(isCustom && !p.publicUrl),
     extractedMode: p.extractedMode || null,
     isCustom,
+    seasonGroup: tax.seasonGroup,
+    occasion: tax.occasion,
+    isFullOutfit: Boolean(tax.isFullOutfit),
   };
 }
 

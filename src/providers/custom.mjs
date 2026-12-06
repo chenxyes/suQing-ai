@@ -57,8 +57,8 @@ export function saveCustomProviderConfig(capability, input) {
   })();
   return { capability, provider: 'custom', base_url_saved: true, model_saved: true, key_saved: Boolean(rawKey) };
 }
-async function post(capability, endpoint, build, { signal, timeoutMs = 30_000 } = {}) {
-  const config = customConfig(capability);
+async function post(capability, endpoint, build, { signal, timeoutMs = 30_000, configOverride = null } = {}) {
+  const config = configOverride ? validateCustomConfig(configOverride) : customConfig(capability);
   const body = build(config);
   const headers = { Authorization: `Bearer ${config.apiKey}` };
   if (!(body instanceof FormData)) headers['Content-Type'] = 'application/json';
@@ -144,10 +144,12 @@ export async function customImage(prompt, size = '1024x1024', optionsOrRef = {})
   const isRefArg = typeof optionsOrRef === 'string' || Array.isArray(optionsOrRef);
   const options = isRefArg ? {} : (optionsOrRef || {});
   const refs = normalizeReferenceImages(isRefArg ? optionsOrRef : options.referenceImage);
-  const editEnabled = String(process.env.IMAGE_EDIT_ENABLED ?? 'true').toLowerCase() !== 'false';
+  const editMode = ['multi', 'single', 'none'].includes(options.editMode) ? options.editMode : 'multi';
+  const editEnabled = editMode !== 'none' && String(process.env.IMAGE_EDIT_ENABLED ?? 'true').toLowerCase() !== 'false';
+  const boundedRefs = editMode === 'single' ? refs.slice(0, 1) : refs;
 
-  if (refs.length > 0 && editEnabled) {
-    const blobs = refs.map((r, i) => dataUrlToBlob(r, `ref_${i + 1}.png`)).filter(Boolean);
+  if (boundedRefs.length > 0 && editEnabled) {
+    const blobs = boundedRefs.map((r, i) => dataUrlToBlob(r, `ref_${i + 1}.png`)).filter(Boolean);
     if (blobs.length > 0) {
       const tryEdit = async ({ withHighFidelity = false, withTransparent = false } = {}) => {
         const editResp = await post('image', '/images/edits', c => {
@@ -164,7 +166,7 @@ export async function customImage(prompt, size = '1024x1024', optionsOrRef = {})
           const fieldName = blobs.length > 1 ? 'image[]' : 'image';
           for (const item of blobs) form.append(fieldName, item.blob, item.filename);
           return form;
-        }, { timeoutMs: 120_000, ...options });
+        }, { timeoutMs: 120_000, configOverride: options.configOverride || null, ...options });
         return extractCustomImageOutput(await readJson(editResp, 'image'));
       };
       const wantFidelity = options.inputFidelity
@@ -190,7 +192,7 @@ export async function customImage(prompt, size = '1024x1024', optionsOrRef = {})
     }
   }
 
-  const response = await post('image', '/images/generations', c => ({ model: options.model || c.model, prompt, size, n: 1 }), { timeoutMs: 90_000, ...options });
+  const response = await post('image', '/images/generations', c => ({ model: options.model || c.model, prompt, size, n: 1 }), { timeoutMs: 90_000, configOverride: options.configOverride || null, ...options });
   const url = extractCustomImageOutput(await readJson(response, 'image'));
   if (url) return url;
   throw new Error('custom image empty or invalid response');
