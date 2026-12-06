@@ -800,7 +800,16 @@ export async function generateDatePhoto(companion, session = null, {
   const outfitBindings = [];
   let outfitRefIndex = null;
   if (refDataUrls.length + reservedTail < maxRefs && wearingItems.length) {
-    const rank = s => (s === 'outerwear' ? 0 : s === 'top' ? 1 : s === 'bottom_or_dress' ? 2 : s === 'shoes' ? 3 : 4);
+    const rank = s => (
+      s === 'full_outfit' ? 0
+        : s === 'outerwear' ? 1
+          : s === 'top' ? 2
+            : s === 'dress' ? 3
+              : s === 'bottom' ? 4
+                : s === 'shoes' ? 5
+                  : s === 'bag' ? 6
+                    : 7
+    );
     const sortedW = [...wearingItems].sort((a, b) => rank(a.slot) - rank(b.slot));
     for (const it of sortedW) {
       if (refDataUrls.length >= maxRefs - reservedTail) break;

@@ -28,7 +28,7 @@ export function buildReplyPersona(companion, { personaFacts = [], preferences = 
   };
 }
 
-export function buildGroundedReplyPrompt(companion, { context, behaviorPlan = null, persona = buildReplyPersona(companion), mode = 'reply', followup = null, wardrobeHint = '', presenceHint = '', dateModeHint = '' } = {}) {
+export function buildGroundedReplyPrompt(companion, { context, behaviorPlan = null, persona = buildReplyPersona(companion), mode = 'reply', followup = null, wardrobeHint = '', presenceHint = '', dateModeHint = '', weatherHint = '' } = {}) {
   const stage = persona.relationship.stage;
   const reserved = ['陌生人', '朋友'].includes(stage) && context.state.relationshipEvent?.confession !== 'accepted';
   const action = buildBehaviorReplyHint(behaviorPlan);
@@ -36,6 +36,7 @@ export function buildGroundedReplyPrompt(companion, { context, behaviorPlan = nu
     SOUL,
     '【角色资料，仅描述你自身】\n' + JSON.stringify(persona),
     presenceHint && typeof presenceHint === 'string' && presenceHint.trim() ? presenceHint.trim() : '',
+    weatherHint && typeof weatherHint === 'string' && weatherHint.trim() ? weatherHint.trim() : '',
     wardrobeHint && typeof wardrobeHint === 'string' && wardrobeHint.trim() ? wardrobeHint.trim() : '',
     dateModeHint && typeof dateModeHint === 'string' && dateModeHint.trim() ? dateModeHint.trim() : '',
     '【当前状态】activity.scheduled 是此时段最近的计划，dayPlan 是应询提供的全天计划，scene 是当前时段场景记录；lastScene（若有）仅代表今天早些时候的去向/活动，不代表此刻仍在原地，可用于自然过渡（如刚在外面逛了会儿/正准备回去）。若 dateSession 非空，说明你们此刻正在约会剧场中，顺着共同约会画面互动，不退回独处日程。问人物在做什么时，若不在约会剧场且只有日程就用“原本打算…”回答；没有新场景记录就不补地点或行程结果。旧计划和旧消息里的“现在”只属于当时。shaping 是对方明确表达的相处偏好。如有 relationshipEvent，按程序本轮实际决定回应表白或阶段变化。\n' + JSON.stringify(context.state),

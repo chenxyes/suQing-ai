@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <script>(function(){try{var p=localStorage.getItem('xiyu_theme')||'auto';var d=p==='dark'||(p==='auto'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.setAttribute('data-theme',d?'dark':'light');}catch(e){}})();</script>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5" />
+  <meta name="color-scheme" content="light dark" />
+  <title>赛博试衣间 · 溪语AI</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+  <link rel="stylesheet" href="/app/tailwind.css?v=36" />
+  <link rel="stylesheet" href="/app/glass.css?v=36" />
+  <link rel="stylesheet" href="/app/wardrobe.css?v=1" />
+  <script src="/app/theme.js" defer></script>
+  <script src="/app/wardrobe.js?v=1" defer></script>
+</head>
+<body class="min-h-screen bg-cloud font-sans text-ink antialiased fitting-body">
+  <!-- 顶部玻璃导航栏（Apple HIG 轻量半透明黏性顶栏） -->
+  <header class="fitting-header sticky top-0 z-30">
+    <div class="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <a href="/app/dashboard.html" class="fitting-back-link">← 返回控制台</a>
+        <span class="text-line">/</span>
+        <h1 class="text-[15px] font-bold tracking-tight truncate">🪞 赛博试衣间</h1>
+        <span id="fitting-companion-name" class="hidden sm:inline-flex fitting-name-pill">苏晴</span>
+      </div>
+
+      <div class="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+        <span id="fitting-weather-pill" class="fitting-weather-pill hidden"></span>
+        <label class="fitting-ref-pill" title="上传或更换人物定妆锁脸参考图">
+          <span id="fitting-ref-dot" class="fitting-ref-dot"></span>
+          <span id="fitting-ref-status">锁脸检测中…</span>
+          <span class="text-sakura-deep font-semibold">更换</span>
+          <input id="input-fitting-ref-portrait" type="file" accept="image/*" class="sr-only" />
+        </label>
+        <button id="btn-open-engine-modal" type="button" class="fitting-top-btn">
+          ⚙️ 生图引擎
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-[1440px] mx-auto px-3 sm:px-6 py-4">
+    <div id="fitting-loading" class="fitting-card p-10 text-center text-sm text-mute">
+      正在点亮赛博试衣间…
+    </div>
+
+    <div id="fitting-empty-companion" class="hidden fitting-card p-10 text-center space-y-3">
+      <div class="text-3xl">🪞</div>
+      <p class="font-bold text-ink">还没有绑定伴侣角色</p>
+      <a href="/app/dashboard.html" class="inline-flex fitting-primary-btn px-5 py-2 text-xs">返回控制台配置</a>
+    </div>
+
+    <div id="fitting-workspace" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+      <!-- 左侧：赛博朋克人形环绕试穿舞台 -->
+      <section class="lg:col-span-5 space-y-3">
+        <div class="fitting-card p-3 sm:p-4 space-y-3">
+          <!-- 舞台视图切换 & 渲染模式提示 -->
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="fitting-seg" role="tablist" aria-label="人物展示模式">
+              <button type="button" data-stage-mode="2d" class="fitting-seg-btn active">🖼️ 2D 试穿</button>
+              <button type="button" data-stage-mode="360" class="fitting-seg-btn">🎬 360° 环拍</button>
+              <button type="button" data-stage-mode="3d" class="fitting-seg-btn">🧊 3D 立体</button>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <span id="fitting-twopass-pill" class="fitting-twopass-pill hidden" title="当前带图单品超出单轮上限，渲染将自动走 2-Pass：主体定妆 → 叠加配饰">⚡ 自动 2-Pass</span>
+              <span id="fitting-wearing-count-pill" class="fitting-count-pill">已穿 0 件</span>
+            </div>
+          </div>
+
+          <!-- 三栏环绕装备界面：左（头面/配饰） · 中（全身舞台） · 右（上/下/足三层） -->
+          <div class="paperdoll-grid">
+            <!-- 左列槽位：头面 & 配饰 -->
+            <div class="slot-rail" id="rail-left" aria-label="头部与配饰槽位"></div>
+
+            <!-- 居中全身人物主舞台 -->
+            <div class="stage-viewport-wrap">
+              <div id="stage-viewport" class="stage-viewport">
+                <span id="stage-hero-badge" class="stage-badge">✨ 今日穿搭</span>
+                <span id="stage-sync-pill" class="stage-sync-pill hidden"></span>
+
+                <!-- 2D 视图 -->
+                <img id="stage-2d-img" class="stage-media" alt="试衣间人物全身形象" />
+
+                <!-- 360° 视频视图 -->
+                <div id="stage-360-wrap" class="stage-layer hidden">
+                  <video id="stage-360-video" class="stage-media" muted loop playsinline preload="metadata"></video>
+                  <div id="stage-360-empty" class="stage-empty hidden">
+                    <div class="text-2xl">🎬</div>
+                    <div class="text-xs font-bold text-ink">当前组合暂无 360° 环拍视频</div>
+                    <div class="text-[11px] text-mute">为当前主穿单品上传 Flow 环拍视频即可左右拖拽 360° 旋转</div>
+                    <button id="btn-stage-upload-360" type="button" class="fitting-ghost-btn text-xs px-3 py-1.5 mt-1">📤 上传 360° MP4/WebM</button>
+                  </div>
+                  <div id="stage-360-hud" class="stage-hud hidden">
+                    <span>↔ 左右拖拽 360° 环视</span>
+                    <button id="btn-stage-360-toggle" type="button" class="stage-hud-btn">⏸ 暂停</button>
+                  </div>
+                </div>
+
+                <!-- 3D (.splat / .glb) 视图 -->
+                <div id="stage-3d-wrap" class="stage-layer hidden">
+                  <div id="stage-3d-slot" class="w-full h-full"></div>
+                  <div id="stage-3d-empty" class="stage-empty hidden">
+                    <div class="text-2xl">🧊</div>
+                    <div class="text-xs font-bold text-ink">当前主单品暂未挂载 3D 模型</div>
+                    <div class="text-[11px] text-mute">支持加载真人高颜值 .splat 点云与单品 .glb 模型</div>
+                    <button id="btn-stage-upload-3d" type="button" class="fitting-ghost-btn text-xs px-3 py-1.5 mt-1">🧊 上传 .splat / .glb</button>
+                  </div>
+                  <div id="stage-3d-hud" class="stage-hud hidden">
+                    <span>🧊 拖拽 360° 旋转 · 滚轮缩放</span>
+                    <div class="flex items-center gap-1">
+                      <button id="btn-stage-3d-rotate" type="button" class="stage-hud-btn">⟳ 自动转</button>
+                      <button id="btn-stage-3d-flipy" type="button" class="stage-hud-btn hidden">↕ 翻转</button>
+                      <button id="btn-stage-3d-reset" type="button" class="stage-hud-btn">⟲ 复位</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="stage-bottom-bar">
+                  <div id="stage-caption" class="text-[11.5px] font-semibold truncate">点击右侧或槽位搭配服装</div>
+                  <div id="stage-active-chips" class="flex flex-wrap gap-1"></div>
+                </div>
+              </div>
+              <input id="input-stage-upload-360" type="file" accept="video/mp4,video/webm,.mp4,.webm" class="hidden" />
+              <input id="input-stage-upload-3d" type="file" accept=".splat,.glb,model/gltf-binary,application/octet-stream" class="hidden" />
+            </div>
+
+            <!-- 右列槽位：上衣三层 / 下装三层 / 足部三层 -->
+            <div class="slot-rail" id="rail-right" aria-label="多层服饰与鞋袜槽位"></div>
+          </div>
+
+          <!-- 底部控制台：引擎切换 + 姿势/表情 + 渲染/保存/AI搭配 -->
+          <div class="dock-box space-y-2.5">
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <label class="dock-field sm:col-span-1">
+                <span class="dock-label">🎨 生图引擎</span>
+                <select id="fitting-engine-select" class="dock-select"></select>
+              </label>
+              <label class="dock-field">
+                <span class="dock-label">✨ 试穿姿势</span>
+                <select id="fitting-pose-select" class="dock-select">
+                  <option value="">随机自然</option>
+                </select>
+              </label>
+              <label class="dock-field">
+                <span class="dock-label">😊 试穿表情</span>
+                <select id="fitting-expr-select" class="dock-select">
+                  <option value="">按心情自动</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="flex items-center gap-2 flex-wrap">
+              <button id="btn-render-outfit" type="button" class="flex-1 min-w-[150px] fitting-primary-btn py-2 px-4 text-xs font-bold">
+                ✨ 渲染当前全身搭配
+              </button>
+              <button id="btn-open-save-set" type="button" class="fitting-ghost-btn py-2 px-3 text-xs font-semibold">
+                💾 保存为套装
+              </button>
+              <button id="btn-fitting-suqing-pick" type="button" class="fitting-ghost-btn py-2 px-3 text-xs font-semibold" title="由苏晴结合杭州天气、季节与场合自己搭一套">
+                👑 苏晴自己搭
+              </button>
+              <button id="btn-open-add-item" type="button" class="fitting-ghost-btn py-2 px-3 text-xs font-semibold">
+                ＋ 添置单品
+              </button>
+            </div>
+
+            <div id="fitting-status-msg" class="text-[11.5px] font-medium text-sakura-deep min-h-[16px]"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 右侧：17槽位单品 / 我的套装 / 精选灵感库 -->
+      <section class="lg:col-span-7 space-y-3">
+        <div class="fitting-card p-3 sm:p-4 space-y-3">
+          <!-- 顶部主视图切换 -->
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="fitting-seg" role="tablist" aria-label="衣橱浏览模式">
+              <button type="button" data-panel-tab="equip" class="fitting-seg-btn active">👗 按槽位搭配</button>
+              <button type="button" data-panel-tab="sets" class="fitting-seg-btn" id="tab-sets-label">🧩 我的套装 0</button>
+              <button type="button" data-panel-tab="presets" class="fitting-seg-btn">✨ 服装灵感库</button>
+            </div>
+            <label id="wrap-only-wearing" class="inline-flex items-center gap-1.5 text-[11.5px] text-mute cursor-pointer">
+              <input id="chk-only-wearing" type="checkbox" />
+              <span>只看当前在穿</span>
+            </label>
+          </div>
+
+          <!-- 常驻 6 季节条 + 场合胶囊 -->
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div id="right-season-bar" class="fitting-seg" role="tablist" aria-label="季节大类筛选"></div>
+            <div id="right-occasion-bar" class="fitting-seg" role="tablist" aria-label="穿戴场合筛选"></div>
+          </div>
+
+          <!-- 模式 1：按槽位搭配 -->
+          <div id="panel-equip" class="space-y-3">
+            <div id="equip-batch-toolbar" class="preset-batch-toolbar">
+              <div class="flex items-center gap-2 flex-wrap">
+                <button id="btn-equip-toggle-select" type="button" class="fitting-ghost-btn text-[11px] px-2.5 py-1">☑️ 多选</button>
+                <span id="fitting-equip-batch-count" class="text-[11px] font-medium text-mute">点选「多选」可批量管理或删除衣柜单品</span>
+              </div>
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <button id="btn-equip-select-all" type="button" class="fitting-link-btn hidden">全选当前</button>
+                <button id="btn-equip-clear" type="button" class="fitting-link-btn hidden">清空</button>
+                <button id="btn-equip-batch-delete" type="button" disabled class="fitting-danger-btn hidden text-[11px] px-2.5 py-1">🗑 批量删除</button>
+              </div>
+            </div>
+            <div id="right-slot-pills" class="slot-pill-strip" role="tablist" aria-label="细分装备槽位"></div>
+            <div id="right-item-grid" class="item-grid"></div>
+          </div>
+
+          <!-- 模式 2：我的套装 -->
+          <div id="panel-sets" class="hidden space-y-3">
+            <div id="right-set-grid" class="item-grid"></div>
+          </div>
+
+          <!-- 模式 3：精选服装灵感库 -->
+          <div id="panel-presets" class="hidden space-y-3">
+            <div id="preset-batch-toolbar" class="preset-batch-toolbar">
+              <span id="fitting-preset-batch-count" class="text-[11px] font-medium text-mute">点选卡片左上角可多选批量入柜或删除</span>
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <button id="btn-fitting-preset-select-all" type="button" class="fitting-link-btn">全选当前</button>
+                <button id="btn-fitting-preset-clear" type="button" class="fitting-link-btn hidden">清空</button>
+                <button id="btn-fitting-preset-batch-owned" type="button" disabled class="fitting-ghost-btn text-[11px] px-2.5 py-1">💎 批量入衣柜</button>
+                <button id="btn-fitting-preset-batch-set" type="button" disabled class="fitting-primary-btn text-[11px] px-2.5 py-1">🧩 入柜并存为套装</button>
+                <button id="btn-fitting-preset-batch-delete" type="button" disabled class="fitting-danger-btn text-[11px] px-2.5 py-1">🗑 批量删除</button>
+              </div>
+            </div>
+            <div id="fitting-preset-slot-bar" class="slot-pill-strip"></div>
+            <div id="fitting-preset-grid" class="item-grid"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- 弹窗 1：多生图引擎管理 Modal -->
+  <div id="image-profile-modal" class="fitting-modal hidden" role="dialog" aria-modal="true" aria-label="多生图引擎配置">
+    <div class="fitting-modal-card max-w-2xl">
+      <div class="flex items-center justify-between gap-2 pb-3 border-b border-line/70">
+        <div>
+          <h2 class="text-sm font-bold text-ink">⚙️ 多生图引擎配置档（GPT / Grok / Gemini / 中转）</h2>
+          <p class="text-[11px] text-mute">可为不同穿搭套装自由切换引擎：日常精细叠穿用 GPT，强氛围质感大片切 Grok</p>
+        </div>
+        <button type="button" data-close-modal="image-profile-modal" class="fitting-close-btn">✕</button>
+      </div>
+
+      <div class="space-y-3 mt-3">
+        <!-- 已有配置档列表 -->
+        <div id="engine-profile-list" class="space-y-2 max-h-[210px] overflow-y-auto pr-1"></div>
+
+        <!-- 快捷模板 -->
+        <div class="flex items-center gap-1.5 flex-wrap pt-1">
+          <span class="text-[11px] font-semibold text-mute">快速填入模板：</span>
+          <button type="button" data-tpl="gpt" class="fitting-tpl-btn">🎨 GPT Image 中转</button>
+          <button type="button" data-tpl="grok" class="fitting-tpl-btn">⚡ xAI Grok Imagine</button>
+          <button type="button" data-tpl="gemini" class="fitting-tpl-btn">🍌 Gemini Image 中转</button>
+        </div>
+
+        <!-- 新增/编辑表单 -->
+        <form id="engine-profile-form" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl border border-line/80 bg-black/[0.02] dark:bg-white/[0.03]">
+          <input type="hidden" id="ep-id" value="" />
+          <label class="block space-y-1">
+            <span class="text-[11px] font-semibold text-mute">配置名称 *</span>
+            <input id="ep-name" type="text" maxlength="40" required placeholder="例：Grok 夜景氛围" class="fitting-input" />
+          </label>
+          <label class="block space-y-1">
+            <span class="text-[11px] font-semibold text-mute">接口类型 *</span>
+            <select id="ep-provider" class="fitting-input">
+              <option value="custom">OpenAI 兼容中转 (custom)</option>
+              <option value="xai">xAI Grok Imagine (xai)</option>
+              <option value="openai">OpenAI 官方 (openai)</option>
+              <option value="openrouter">OpenRouter (openrouter)</option>
+              <option value="302ai">302.ai (302ai)</option>
+              <option value="zhipu">智谱 CogView (zhipu)</option>
+              <option value="doubao">豆包图像 (doubao)</option>
+              <option value="qwen">阿里万相 (qwen)</option>
+              <option value="wenxin">文心一格 (wenxin)</option>
+            </select>
+          </label>
+          <label class="block space-y-1">
+            <span class="text-[11px] font-semibold text-mute">Base URL（custom/中转必填）</span>
+            <input id="ep-base-url" type="url" placeholder="https://api.example.com/v1" class="fitting-input" />
+          </label>
+          <label class="block space-y-1">
+            <span class="text-[11px] font-semibold text-mute">模型 ID *</span>
+            <input id="ep-model" type="text" maxlength="120" required placeholder="gpt-image-2 / grok-2-image" class="fitting-input" />
+          </label>
+          <label class="block space-y-1">
+            <span class="text-[11px] font-semibold text-mute">API Key（编辑留空则沿用原密钥）</span>
+            <input id="ep-api-key" type="password" autocomplete="off" placeholder="sk-..." class="fitting-input" />
+          </label>
+          <label class="block space-y-1">
+            <span class="text-[11px] font-semibold text-mute">参考图能力模式</span>
+            <select id="ep-edit-mode" class="fitting-input">
+              <option value="multi">multi · 多图锁脸叠穿（支持 2-Pass）</option>
+              <option value="single">single · 单参考图融合</option>
+              <option value="none">none · 纯文本风格直出（如 Grok 生图）</option>
+            </select>
+          </label>
+          <label class="block space-y-1 sm:col-span-2">
+            <span class="text-[11px] font-semibold text-mute">风格偏好后缀（可选，自动追加到生图提示）</span>
+            <input id="ep-style-hint" type="text" maxlength="120" placeholder="例：cinematic glossy fashion editorial lighting" class="fitting-input" />
+          </label>
+          <div class="sm:col-span-2 flex items-center justify-between gap-2 pt-1 flex-wrap">
+            <span id="ep-msg" class="text-[11px] font-medium text-sakura-deep"></span>
+            <div class="flex items-center gap-2">
+              <button id="btn-ep-reset" type="button" class="fitting-ghost-btn text-xs px-3 py-1.5">清空重填</button>
+              <button type="submit" class="fitting-primary-btn text-xs px-4 py-1.5">💾 保存引擎</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 2：保存当前搭配为套装 Modal -->
+  <div id="set-save-modal" class="fitting-modal hidden" role="dialog" aria-modal="true" aria-label="保存为套装">
+    <div class="fitting-modal-card max-w-md">
+      <div class="flex items-center justify-between gap-2 pb-2.5 border-b border-line/70">
+        <h2 class="text-sm font-bold text-ink">🧩 保存当前穿搭为套装</h2>
+        <button type="button" data-close-modal="set-save-modal" class="fitting-close-btn">✕</button>
+      </div>
+      <div class="space-y-2.5 mt-3">
+        <div id="set-save-chips" class="flex flex-wrap gap-1"></div>
+        <label class="block space-y-1">
+          <span class="text-[11px] font-semibold text-mute">套装名称</span>
+          <input id="set-modal-name" type="text" maxlength="60" placeholder="例如：西湖早春叠穿" class="fitting-input" />
+        </label>
+        <div class="grid grid-cols-2 gap-2">
+          <label class="block space-y-1">
+            <span class="text-[11px] font-semibold text-mute">季节大类</span>
+            <select id="set-modal-season" class="fitting-input">
+              <option value="spring">🌸 春季</option>
+              <option value="summer">☀️ 夏季</option>
+              <option value="autumn">🍁 秋季</option>
+              <option value="winter">❄️ 冬季</option>
+              <option value="all_season">✨ 四季皆宜</option>
+            </select>
+          </label>
+          <label class="block space-y-1">
+            <span class="text-[11px] font-semibold text-mute">适用场合</span>
+            <select id="set-modal-occasion" class="fitting-input">
+              <option value="daily">🌤 日常出行</option>
+              <option value="home">🛋 居家宅家</option>
+              <option value="formal">🥂 礼服派对</option>
+            </select>
+          </label>
+        </div>
+        <label class="block space-y-1">
+          <span class="text-[11px] font-semibold text-mute">绑定默认生图引擎</span>
+          <select id="set-modal-engine" class="fitting-input"></select>
+        </label>
+        <div class="flex items-center justify-end gap-2 pt-2">
+          <button type="button" data-close-modal="set-save-modal" class="fitting-ghost-btn text-xs px-3 py-1.5">取消</button>
+          <button id="btn-confirm-save-set" type="button" class="fitting-primary-btn text-xs px-4 py-1.5">确认保存套装</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 3：添置新单品 Modal -->
+  <div id="add-item-modal" class="fitting-modal hidden" role="dialog" aria-modal="true" aria-label="添置新单品">
+    <div class="fitting-modal-card max-w-md">
+      <div class="flex items-center justify-between gap-2 pb-2.5 border-b border-line/70">
+        <h2 class="text-sm font-bold text-ink">＋ 添置单品进衣橱</h2>
+        <button type="button" data-close-modal="add-item-modal" class="fitting-close-btn">✕</button>
+      </div>
+      <div class="space-y-2.5 mt-3">
+        <label class="block rounded-xl border border-dashed border-sakura/50 p-3 text-center cursor-pointer hover:border-sakura-deep transition-colors">
+          <span class="text-xs font-semibold text-sakura-deep">🖼️ 选择单品照片（留空名称则自动 Vision 识别）</span>
+          <input id="add-item-file" type="file" accept="image/*" class="sr-only" />
+          <div id="add-item-preview" class="hidden mt-2 flex justify-center">
+            <img id="add-item-preview-img" class="max-h-28 rounded-lg object-contain" alt="单品预览" />
+          </div>
+        </label>
+        <label class="block space-y-1">
+          <span class="text-[11px] font-semibold text-mute">单品名称（传图时可留空自动识别）</span>
+          <input id="add-item-name" type="text" maxlength="60" placeholder="例如：黑色超薄透肉黑丝 / 奶油羊绒贝雷帽" class="fitting-input" />
+        </label>
+        <div class="grid grid-cols-3 gap-2">
+          <label class="block space-y-1">
+            <span class="text-[11px] font-semibold text-mute">细分槽位</span>
+            <select id="add-item-slot" class="fitting-input"></select>
+          </label>
+          <label class="block space-y-1">
+            <span class="text-[11px] font-semibold text-mute">季节</span>
+            <select id="add-item-season" class="fitting-input">
+              <option value="all_season">✨ 四季</option>
+              <option value="spring">🌸 春</option>
+              <option value="summer">☀️ 夏</option>
+              <option value="autumn">🍁 秋</option>
+              <option value="winter">❄️ 冬</option>
+            </select>
+          </label>
+          <label class="block space-y-1">
+            <span class="text-[11px] font-semibold text-mute">场合</span>
+            <select id="add-item-occasion" class="fitting-input">
+              <option value="daily">🌤 日常</option>
+              <option value="home">🛋 居家</option>
+              <option value="formal">🥂 礼服</option>
+            </select>
+          </label>
+        </div>
+        <label class="inline-flex items-center gap-1.5 text-xs text-ink cursor-pointer">
+          <input id="add-item-wear-now" type="checkbox" checked />
+          <span>入柜后立刻装备上身</span>
+        </label>
+        <div class="flex items-center justify-end gap-2 pt-2">
+          <button type="button" data-close-modal="add-item-modal" class="fitting-ghost-btn text-xs px-3 py-1.5">取消</button>
+          <button id="btn-confirm-add-item" type="button" class="fitting-primary-btn text-xs px-4 py-1.5">确认入柜</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 4：单品大图预览 -->
+  <div id="fitting-media-modal" class="fitting-modal hidden" role="dialog" aria-modal="true" aria-label="单品高清预览">
+    <div class="fitting-modal-card max-w-lg">
+      <div class="flex items-center justify-between gap-2 pb-2 border-b border-line/70">
+        <span id="media-modal-title" class="text-sm font-bold text-ink truncate">预览</span>
+        <button type="button" data-close-modal="fitting-media-modal" class="fitting-close-btn">✕</button>
+      </div>
+      <div class="mt-3 rounded-xl overflow-hidden bg-black/5 dark:bg-white/5 flex items-center justify-center max-h-[65vh]">
+        <img id="media-modal-img" class="max-h-[65vh] w-auto object-contain" alt="单品高清图" />
+      </div>
+    </div>
+  </div>
+</body>
+</html>

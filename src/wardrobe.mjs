@@ -12,6 +12,11 @@ import path from 'node:path';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import {
   WARDROBE_SLOTS,
+  WARDROBE_INNER_SLOTS,
+  WARDROBE_MULTI_EQUIP_LIMITS,
+  WARDROBE_SEASONS,
+  WARDROBE_OCCASIONS,
+  inferWardrobeTaxonomy,
   createWardrobeItem,
   getWardrobeItem,
   listWardrobeItems,
@@ -23,7 +28,12 @@ import {
   saveConversationTurn,
   saveMessage,
   getAppSetting,
+  setAppSetting,
+  listWardrobeOutfitSets,
+  updateWardrobeOutfitSet,
+  wearWardrobeOutfitSet,
 } from './db.mjs';
+import { getImageProfileCapabilities } from './providers/image.mjs';
 import { recognizeImage, generateImage } from './ai.mjs';
 import { ensureVisualIdentity, buildIdentityPrompt } from './visual_identity.mjs';
 import { ANTI_COLLAGE_PROMPT } from './photo_sender.mjs';
@@ -37,6 +47,7 @@ import {
   sanitizeExpressionPrompt,
 } from './pose_outfit_library.mjs';
 import { readAssetBuffer, mirrorBufferToR2Quietly } from './storage.mjs';
+import { getCachedLiveWeather } from './utils/weather.mjs';
 import { log } from './logger.mjs';
 
 const DEFAULT_VISUAL_ROOT = path.resolve(
@@ -45,20 +56,34 @@ const DEFAULT_VISUAL_ROOT = path.resolve(
 );
 
 const SLOT_LABELS = Object.freeze({
-  outerwear: '外套',
+  full_outfit: '整套穿搭',
+  headwear: '帽子/头饰',
+  hair_acc: '发卡/发饰',
+  eyewear: '眼镜/墨镜',
+  earrings: '耳环/耳饰',
+  inner_top: '贴身内搭/内衣',
   top: '上衣',
-  bottom_or_dress: '下装/裙子',
-  shoes: '鞋袜',
+  outerwear: '外套',
+  inner_bottom: '贴身底裤',
+  safety_shorts: '安全裤/防走光',
+  bottom: '下装/半身裙',
+  dress: '连衣裙',
+  tights: '丝袜/打底袜',
+  socks: '袜子/运动袜',
+  shoes: '鞋子',
+  neckwear: '围巾/项链',
+  hand_acc: '手饰/手套',
   bag: '包包',
-  accessory: '配饰',
+  accessory: '其他配饰',
 });
 
-const FASHION_WORDS_RE = /衣服|外套|大衣|羽绒服|卫衣|毛衣|针织|开衫|衬衫|上衣|T恤|短袖|连衣裙|半身裙|裙子|百褶裙|牛仔裤|裤子|鞋子?|小白鞋|帆布鞋|运动鞋|板鞋|短靴|长靴|靴子|马丁靴|高跟鞋|乐福鞋|袜子|包包?|斜挎包|腋下包|单肩包|手提包|双肩包|背包|围巾|帽子|发卡|发夹|耳环|耳钉|项链|手链|戒指|眼镜|穿搭/u;
+const FASHION_WORDS_RE = /衣服|外套|大衣|羽绒服|卫衣|毛衣|针织|开衫|衬衫|上衣|T恤|短袖|内衣|文胸|打底|秋衣|连衣裙|半身裙|裙子|百褶裙|牛仔裤|裤子|安全裤|防走光|内裤|鞋子?|小白鞋|帆布鞋|运动鞋|板鞋|短靴|长靴|靴子|马丁靴|高跟鞋|乐福鞋|丝袜|连裤袜|袜子|堆堆袜|运动袜|包包?|斜挎包|腋下包|单肩包|手提包|双肩包|背包|围巾|帽子|贝雷帽|发卡|发夹|发簪|发圈|耳环|耳钉|项链|手链|手套|戒指|眼镜|墨镜|手表|穿搭/u;
 
 const ORDER_DELIVERY_RE = /(?:刚|已经|刚刚)?(?:给你|帮你|替你)?(?:下单|拍了|买好了|寄了|寄过去|发货)|等(?:快递|拿到|收到|到了|到手|寄到|送到)|快递到了|到了(?:再|看看)|几天后到|过两天到|寄给你/u;
 const TRYON_NOW_RE = /试穿|试试看?|穿(?:上|起来|给我)?看看|上身(?:效果)?|搭不搭|配不配|合不合适|合不合身|这件(?:好不好看|怎么样|咋样)|这双(?:好不好看|怎么样|咋样)|这个包(?:好不好看|怎么样|咋样)/u;
-const GIFT_INSTANT_RE = /(?:送你|送给(?:你|小晴|宝贝)|给你买(?:了|的)?|买给你|挑了(?:一件|一双|一个|条)|这是你的新|新(?:衣服|外套|裙子|鞋|靴子|包|围巾|帽子))/u;
-const WEAR_REQUEST_RE = /(?:今天|明天|出门|待会儿?|一会儿?|现在)?(?:穿|换上|换|背|拎|戴)(?:上|着)?(?:我|哥哥)?(?:之前|上次|刚)?(?:送|买)?(?:你|的)?(?:那件|那双|那个|那条|这套|这件|这双|这个)?/u;
+const GIFT_INSTANT_RE = /(?:送你|送给(?:你|小晴|宝贝)|给你买(?:了|的)?|买给你|挑了(?:一件|一双|一个|条)|这是你的新|新(?:衣服|外套|裙子|鞋|靴子|包|围巾|帽子|丝袜|袜子|发卡|眼镜|耳环))/u;
+const WEAR_REQUEST_RE = /(?:今天|明天|出门|待会儿?|一会儿?|现在)?(?:穿|换上|换|背|拎|戴)(?:上|着)?(?:我|哥哥)?(?:之前|上次|刚)?(?:送|买)?(?:你|的)?(?:那件|那双|那个|那条|这套|那套|这件|这双|这个)?/u;
+const SET_WORDS_RE = /(?:套装|那套|这套|搭配|战袍|居家服|睡衣|礼服)/u;
 
 export function detectGiftOrTryonIntent(text, { hasInboundImage = false } = {}) {
   const raw = String(text || '').trim();
@@ -72,7 +97,7 @@ export function detectGiftOrTryonIntent(text, { hasInboundImage = false } = {}) 
     return { kind: null, reason: 'image_without_wardrobe_intent' };
   }
 
-  if (WEAR_REQUEST_RE.test(raw) && FASHION_WORDS_RE.test(raw)) {
+  if (WEAR_REQUEST_RE.test(raw) && (FASHION_WORDS_RE.test(raw) || SET_WORDS_RE.test(raw))) {
     return { kind: 'wear_request', reason: 'text_wear_request' };
   }
   return { kind: null, reason: 'no_match' };
@@ -82,11 +107,24 @@ export function normalizeWardrobeSlot(rawSlot, category = '', name = '') {
   const s = String(rawSlot || '').trim().toLowerCase();
   if (WARDROBE_SLOTS.includes(s)) return s;
   const text = `${rawSlot || ''} ${category || ''} ${name || ''}`;
+  if (s === 'full_outfit' || /整套|套装|全身穿搭/u.test(text)) return 'full_outfit';
+  if (/安全裤|防走光裤|打底短裤|safety shorts/i.test(text)) return 'safety_shorts';
+  if (/内裤|平角裤|三角裤|panties|briefs/i.test(text)) return 'inner_bottom';
+  if (/文胸|胸罩|内衣|秋衣|保暖内衣|打底背心|bra|lingerie|thermal base/i.test(text)) return 'inner_top';
+  if (/丝袜|连裤袜|光腿神器|打底袜|pantyhose|tights|stockings/i.test(text)) return 'tights';
+  if (/袜|过膝袜|堆堆袜|运动袜|中筒袜|船袜|socks/i.test(text) && !/靴|鞋/u.test(text)) return 'socks';
+  if (/发卡|发夹|发簪|发圈|蝴蝶结发|hairpin|hair clip/i.test(text)) return 'hair_acc';
+  if (/帽子|贝雷帽|棒球帽|鸭舌帽|毛线帽|渔夫帽|发箍|头巾|beret|baseball cap|hat|headband/i.test(text)) return 'headwear';
+  if (/眼镜|墨镜|太阳镜|平光镜|eyewear|glasses|sunglasses/i.test(text)) return 'eyewear';
+  if (/耳环|耳钉|耳夹|耳骨夹|earrings|ear cuff/i.test(text)) return 'earrings';
+  if (/围巾|丝巾|项链|锁骨链|领结|领带|choker|scarf|necklace/i.test(text)) return 'neckwear';
+  if (/手套|手链|手镯|手表|戒指|gloves|bracelet|watch|ring/i.test(text) && !/衬衫|上衣|毛衣|卫衣|连衣裙|外套|鞋|靴/u.test(text)) return 'hand_acc';
   if (/外套|大衣|羽绒服|风衣|夹克|棉服|西装|开衫|冲锋衣/u.test(text)) return 'outerwear';
-  if (/裙|裤|连衣裙|半身裙|百褶裙|牛仔裤|短裤/u.test(text)) return 'bottom_or_dress';
-  if (/鞋|靴|袜|拖鞋|凉鞋|乐福|帆布|板鞋/u.test(text)) return 'shoes';
+  if (/连衣裙|茶歇裙|礼服|旗袍|背带裙|吊带裙|汉服|one-?piece|\bdress\b|\bgown\b|\bjumpsuit\b|\bromper\b/iu.test(text)) return 'dress';
+  if (/半身裙|百褶裙|短裙|A字裙|伞裙|鱼尾裙|长裙|裙|牛仔裤|裤|短裤|\bskirt\b|\bpants\b|\bjeans\b|\btrousers\b|\bshorts\b/iu.test(text)) return 'bottom';
+  if (/鞋|靴|拖鞋|凉鞋|乐福|帆布|板鞋/u.test(text)) return 'shoes';
   if (/包|挎包|手提|双肩|背包|托特|腋下/u.test(text)) return 'bag';
-  if (/围巾|帽|耳环|耳钉|项链|手链|戒指|发卡|发夹|发圈|眼镜|墨镜|胸针|手表/u.test(text)) return 'accessory';
+  if (/发饰|饰品|胸针/u.test(text)) return 'accessory';
   return 'top';
 }
 
@@ -119,24 +157,112 @@ export function resolveWardrobeImagePath(companionId, storedPath, visualRoot = D
   return resolved;
 }
 
+const MAX_COMBO_RENDER_CACHE = 30;
+
+/**
+ * 为当前叠穿组合生成排序去重后的稳定组合指纹（例如 "7,12,14"）。
+ */
+export function buildWardrobeComboKey(itemsOrIds = []) {
+  if (!Array.isArray(itemsOrIds) || !itemsOrIds.length) return '';
+  const ids = [...new Set(
+    itemsOrIds
+      .map(x => (typeof x === 'object' && x !== null ? Number(x.id) : Number(x)))
+      .filter(n => Number.isInteger(n) && n > 0),
+  )].sort((a, b) => a - b);
+  return ids.join(',');
+}
+
+function readComboRenderMap(companionId) {
+  const raw = getAppSetting(`wardrobe_combo_renders:${companionId}`);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * 持久化多件搭配（含套装与散搭）的成品图映射，并同步匹配套装的封面图。
+ */
+export function saveWardrobeComboRender(companionId, itemsOrIds, { filePath, publicUrl = null } = {}) {
+  const cid = Number(companionId);
+  const comboKey = buildWardrobeComboKey(itemsOrIds);
+  if (!cid || !comboKey || !filePath) return null;
+
+  const entry = {
+    combo_key: comboKey,
+    item_ids: comboKey.split(',').map(Number),
+    file_name: path.basename(String(filePath)),
+    file_path: String(filePath).slice(0, 300),
+    public_url: publicUrl ? String(publicUrl).trim().slice(0, 500) : null,
+    updated_at: new Date().toISOString(),
+  };
+
+  const map = readComboRenderMap(cid);
+  map[comboKey] = entry;
+  const compacted = {};
+  const newest = Object.values(map)
+    .filter(e => e && typeof e === 'object' && e.combo_key && e.file_path)
+    .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))
+    .slice(0, MAX_COMBO_RENDER_CACHE);
+  for (const item of newest) compacted[item.combo_key] = item;
+  setAppSetting(`wardrobe_combo_renders:${cid}`, JSON.stringify(compacted));
+
+  try {
+    const sets = listWardrobeOutfitSets(cid, { limit: 100 }) || [];
+    for (const s of sets) {
+      if (buildWardrobeComboKey(s.item_ids) === comboKey) {
+        updateWardrobeOutfitSet(cid, s.id, {
+          coverImagePath: entry.file_path,
+          ...(entry.public_url ? { coverPublicUrl: entry.public_url } : {}),
+        });
+      }
+    }
+  } catch { /* non-blocking */ }
+
+  return entry;
+}
+
+/**
+ * 按当前在穿单品集合精准查找已有合拍全身图；若本地文件与公网链接均不可达则返回 null。
+ */
+export function getWardrobeComboRender(companionId, itemsOrIds, visualRoot = DEFAULT_VISUAL_ROOT) {
+  const cid = Number(companionId);
+  const comboKey = buildWardrobeComboKey(itemsOrIds);
+  if (!cid || !comboKey) return null;
+  const map = readComboRenderMap(cid);
+  const entry = map[comboKey];
+  if (!entry || !entry.file_path) return null;
+  const resolvedPath = resolveWardrobeImagePath(cid, entry.file_path, visualRoot);
+  if (!entry.public_url && !resolvedPath) return null;
+  return {
+    ...entry,
+    file_path: resolvedPath || entry.file_path,
+  };
+}
+
 const WARDROBE_VISION_PROMPT = `你是时尚穿搭单品解析助手。查看这张图片，判断图中主要物品是否是可穿戴的服饰、鞋袜、包包或配饰。
 如果画面里是一整套完整穿搭（例如外套/上衣 + 裙子/裤子 + 过膝袜/鞋子等），请把每一件清晰可见的服饰都列进 items 数组，并将 is_full_outfit 设为 true。
 只输出严格 JSON（不要 markdown 代码围栏，不要额外解释）：
 {
   "is_fashion_item": true,
   "is_full_outfit": true,
-  "slot": "outerwear|top|bottom_or_dress|shoes|bag|accessory",
-  "category": "整套穿搭|外套|上衣|裙子|裤子|鞋子|袜子|包包|配饰",
+  "season_group": "spring|summer|autumn|winter|all_season",
+  "occasion": "daily|home|formal",
+  "slot": "full_outfit|headwear|hair_acc|eyewear|earrings|inner_top|top|outerwear|inner_bottom|safety_shorts|bottom|dress|tights|socks|shoes|neckwear|hand_acc|bag|accessory",
+  "category": "整套穿搭|外套|上衣|内搭|半身裙|裤子|连衣裙|安全裤|鞋子|丝袜|袜子|帽子|发饰|眼镜|耳饰|颈饰|手饰|包包|配饰",
   "name": "主单品名，或整套合并名（如 蓝白拼色棒球服 + 灰粉百褶短裙 + 过膝袜）",
   "color": "主色调中文",
   "material": "材质中文，看不清留空",
   "style_tags": ["风格词1", "风格词2"],
-  "visual_prompt": "concise detailed English visual description of the COMPLETE outfit or exact fashion item (every visible piece: jacket/top, skirt/pants, socks/shoes, colors, cut, fabric texture, key details; NO person/model/background)",
+  "visual_prompt": "concise detailed English visual description of the COMPLETE outfit or exact fashion item (every visible piece: jacket/top, skirt/pants, tights/socks/shoes, headwear/accessories, colors, cut, fabric texture; NO person/model/background)",
   "reaction_detail": "1句中文亮点描述，方便女孩夸奖细节",
   "items": [
     {
-      "slot": "outerwear|top|bottom_or_dress|shoes|bag|accessory",
-      "category": "外套|上衣|裙子|裤子|袜子|鞋子|包包|配饰",
+      "slot": "headwear|hair_acc|eyewear|earrings|inner_top|top|outerwear|inner_bottom|safety_shorts|bottom|dress|tights|socks|shoes|neckwear|hand_acc|bag|accessory",
+      "category": "外套|上衣|内搭|半身裙|裤子|连衣裙|丝袜|袜子|鞋子|帽子|发饰|眼镜|耳饰|颈饰|手饰|包包|配饰",
       "name": "单品中文名（4-14字）",
       "visual_prompt": "English garment description ONLY (no person/background)"
     }
@@ -195,14 +321,31 @@ export async function analyzeWardrobeItem(buffer, mime = 'image/jpeg', userText 
         || /\+|整套|套装/.test(String(parsed.name || '')),
       );
 
-      const primarySlot = pieces.find(p => p.slot === 'outerwear')?.slot
-        || pieces.find(p => p.slot === 'top')?.slot
-        || pieces.find(p => p.slot === 'bottom_or_dress')?.slot
-        || normalizeWardrobeSlot(parsed.slot, parsed.category, parsed.name);
+      const primarySlot = isFullOutfit
+        ? 'full_outfit'
+        : (pieces.find(p => p.slot === 'outerwear')?.slot
+          || pieces.find(p => p.slot === 'top')?.slot
+          || pieces.find(p => p.slot === 'dress')?.slot
+          || pieces.find(p => p.slot === 'bottom')?.slot
+          || normalizeWardrobeSlot(parsed.slot, parsed.category, parsed.name));
 
       const combinedName = pieces.length >= 2
         ? pieces.map(p => p.name).filter(Boolean).slice(0, 3).join(' + ')
         : String(parsed.name || fallbackName).trim();
+      const categoryStr = isFullOutfit ? '整套穿搭' : String(parsed.category || SLOT_LABELS[primarySlot] || '衣服').trim().slice(0, 30);
+      const inferredTax = inferWardrobeTaxonomy({
+        slot: primarySlot,
+        category: categoryStr,
+        name: combinedName,
+        color: parsed.color,
+        material: parsed.material,
+        styleTags: parsed.style_tags,
+        visualPrompt: parsed.visual_prompt,
+      });
+      const rawSeasonGroup = String(parsed.season_group || '').trim().toLowerCase();
+      const rawOccasion = String(parsed.occasion || '').trim().toLowerCase();
+      const seasonGroup = WARDROBE_SEASONS.includes(rawSeasonGroup) ? rawSeasonGroup : inferredTax.seasonGroup;
+      const occasion = WARDROBE_OCCASIONS.includes(rawOccasion) ? rawOccasion : inferredTax.occasion;
 
       const combinedPrompt = pieces.length >= 2
         ? `complete coordinated outfit set: ${pieces.map(p => p.visualPrompt || p.name).filter(Boolean).join('; ')}`
@@ -213,9 +356,11 @@ export async function analyzeWardrobeItem(buffer, mime = 'image/jpeg', userText 
       return {
         isFashionItem: true,
         isFullOutfit,
+        seasonGroup,
+        occasion,
         pieces,
         slot: primarySlot,
-        category: isFullOutfit ? '整套穿搭' : String(parsed.category || SLOT_LABELS[primarySlot] || '衣服').trim().slice(0, 30),
+        category: categoryStr,
         name: combinedName.slice(0, 80),
         color: String(parsed.color || '').trim().slice(0, 30),
         material: String(parsed.material || '').trim().slice(0, 40),
@@ -228,14 +373,18 @@ export async function analyzeWardrobeItem(buffer, mime = 'image/jpeg', userText 
     const prose = String(raw || '').trim();
     const combined = `${prose} ${rawUserText}`;
     if (!FASHION_WORDS_RE.test(combined)) return { isFashionItem: false };
-    const slot = normalizeWardrobeSlot('', '', combined);
     const isFullOutfit = userSaysFullSet || (/(外套|棒球服|卫衣|衬衫|上衣)/.test(combined) && /(裙|裤)/.test(combined));
+    const slot = isFullOutfit ? 'full_outfit' : normalizeWardrobeSlot('', '', combined);
+    const categoryStr = isFullOutfit ? '整套穿搭' : (SLOT_LABELS[slot] || '衣服');
+    const inferredTax = inferWardrobeTaxonomy({ slot, category: categoryStr, name: combined, visualPrompt: prose });
     return {
       isFashionItem: true,
       isFullOutfit,
+      seasonGroup: inferredTax.seasonGroup,
+      occasion: inferredTax.occasion,
       pieces: [],
       slot,
-      category: isFullOutfit ? '整套穿搭' : (SLOT_LABELS[slot] || '衣服'),
+      category: categoryStr,
       name: isFullOutfit ? '整套新穿搭' : fallbackName,
       color: '',
       material: '',
@@ -247,12 +396,16 @@ export async function analyzeWardrobeItem(buffer, mime = 'image/jpeg', userText 
     log('warn', `[Wardrobe] Vision 解析失败，走文本兜底: ${e.message}`);
     if (!FASHION_WORDS_RE.test(rawUserText)) return { isFashionItem: false };
     const slot = normalizeWardrobeSlot('', '', rawUserText);
+    const categoryStr = userSaysFullSet ? '整套穿搭' : (SLOT_LABELS[slot] || '衣服');
+    const inferredTax = inferWardrobeTaxonomy({ slot, category: categoryStr, name: fallbackName, giftedNote: rawUserText });
     return {
       isFashionItem: true,
       isFullOutfit: userSaysFullSet,
+      seasonGroup: inferredTax.seasonGroup,
+      occasion: inferredTax.occasion,
       pieces: [],
       slot,
-      category: userSaysFullSet ? '整套穿搭' : (SLOT_LABELS[slot] || '衣服'),
+      category: categoryStr,
       name: fallbackName,
       color: '',
       material: '',
@@ -331,7 +484,21 @@ export function buildWardrobePromptBlock(companionId, { maxChars = 240 } = {}) {
 /**
  * 按礼物部位自动选择最佳拍摄机位与试穿生图 Prompt。
  */
-export function buildTryonPhotoPlan(item, companion = {}) {
+function isMoodyOutdoorWeather(weather) {
+  return Boolean(weather && (weather.isRainy || weather.isSnowy || weather.isOvercast || weather.isFoggy));
+}
+
+function adaptLightingForWeather(text, moodyWeather) {
+  if (!moodyWeather || typeof text !== 'string') return text;
+  return text
+    .replace(/\bcozy sunlit\b/gi, 'cozy warmly lit')
+    .replace(/\bsunlit\b/gi, 'softly overcast-lit')
+    .replace(/\bsunny window\b/gi, 'overcast window');
+}
+
+export function buildTryonPhotoPlan(item, companion = {}, options = {}) {
+  const liveWeather = options.weather !== undefined ? options.weather : getCachedLiveWeather();
+  const moodyWeather = isMoodyOutdoorWeather(liveWeather);
   const slot = normalizeWardrobeSlot(item?.slot, item?.category, item?.name);
   const itemDesc = String(item?.visual_prompt || item?.name || 'casual fashion item').trim();
   const itemName = String(item?.name || item?.category || '新单品').trim();
@@ -362,16 +529,46 @@ export function buildTryonPhotoPlan(item, companion = {}) {
     ? `Wear the EXACT ${item?.category || 'fashion item'} shown in the product reference photo (${itemDesc}), preserving its color, cut, texture and details accurately.`
     : `Wearing ${itemDesc}.`;
 
+  const rawImagePrompt = `${adaptLightingForWeather(framingPrompt, moodyWeather)}. ${editInstruction} Keep natural everyday room lighting and realistic candid phone texture.`;
   return {
     slot,
     aspect: '3:4',
     shotMode,
     caption: caption.slice(0, 30),
     activity: `试穿${itemName}`,
-    imagePrompt: `${framingPrompt}. ${editInstruction} Keep natural everyday room lighting and realistic candid phone texture.`,
+    imagePrompt: rawImagePrompt,
     extraReferenceImagePaths: item?.source_image_path ? [item.source_image_path] : [],
     companionName: companion?.name || '',
   };
+}
+
+export function matchWardrobeOutfitSetByText(companionId, text) {
+  const raw = String(text || '').trim();
+  if (!companionId || !raw) return null;
+  const sets = listWardrobeOutfitSets(companionId, { limit: 60 });
+  if (!sets.length) return null;
+  const normRaw = raw.replace(/[「」『』《》“”"'`\s]+/g, '');
+  let best = null;
+  let bestScore = 0;
+  for (const s of sets) {
+    if (!s?.name || !s.items?.length) continue;
+    const normName = String(s.name).replace(/[「」『』《》“”"'`\s]+/g, '');
+    if (!normName || normName.length < 2) continue;
+    let score = 0;
+    if (normRaw.includes(normName)) score = 10 + normName.length;
+    else {
+      const tokens = String(s.name).split(/[\s+·、/]+/).map(t => t.trim()).filter(t => t.length >= 2);
+      const matchedTokens = tokens.filter(t => normRaw.includes(t));
+      if (matchedTokens.length >= 2 || (tokens.length === 1 && matchedTokens.length === 1)) {
+        score = matchedTokens.length * 4;
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = s;
+    }
+  }
+  return bestScore >= 4 ? best : null;
 }
 
 export function matchWardrobeItemByText(companionId, text) {
@@ -493,6 +690,20 @@ export async function handleInboundWardrobeTurn({
   if (!intent.kind) return null;
 
   if (intent.kind === 'wear_request') {
+    const matchedSet = matchWardrobeOutfitSetByText(companion.id, userText);
+    if (matchedSet) {
+      const wornResult = wearWardrobeOutfitSet(companion.id, matchedSet.id);
+      if (wornResult?.items?.length) {
+        return {
+          intent: 'wear_request',
+          item: wornResult.items[0],
+          items: wornResult.items,
+          outfitSet: wornResult.set,
+          shouldSendTryonPhoto: /拍|看看|自拍|照片|上身/u.test(userText),
+          contextNote: `[系统提示：你已把保存的套装「${wornResult.set.name}」（包含：${wornResult.items.map(i => i.name).join(' + ')}）整套换上了，自然回应并表达喜欢。]`,
+        };
+      }
+    }
     const matched = matchWardrobeItemByText(companion.id, userText);
     if (!matched) return null;
     const worn = wearWardrobeItem(companion.id, matched.id, { replaceAllWearing: isFullOutfitItem(matched) });
@@ -570,6 +781,9 @@ export async function handleInboundWardrobeTurn({
     visualPrompt: parsed.visualPrompt,
     sourceImagePath,
     sourcePublicUrl,
+    seasonGroup: parsed.seasonGroup,
+    occasion: parsed.occasion,
+    isFullOutfit: Boolean(parsed.isFullOutfit),
     giftedBy: 'user',
     giftedNote,
     status,
@@ -741,20 +955,65 @@ async function persistGeneratedImage(urlOrDataUrl, companionId, filePrefix, visu
   return { filePath: outPath, publicUrl: mirrored?.publicUrl || null };
 }
 
-const SLOT_ORDER = ['top', 'bottom_or_dress', 'outerwear', 'shoes', 'bag', 'accessory'];
+const SLOT_ORDER = [
+  'full_outfit',
+  'inner_top', 'top', 'outerwear',
+  'inner_bottom', 'safety_shorts', 'dress', 'bottom',
+  'tights', 'socks', 'shoes',
+  'headwear', 'hair_acc', 'eyewear', 'earrings', 'neckwear', 'hand_acc', 'bag', 'accessory',
+];
+const SLOT_RENDER_PRIORITY = [
+  'full_outfit', 'dress', 'bottom', 'outerwear', 'top', 'shoes', 'tights', 'socks',
+  'bag', 'headwear', 'neckwear', 'eyewear', 'hair_acc', 'earrings', 'hand_acc', 'accessory',
+  'inner_top', 'safety_shorts', 'inner_bottom',
+];
 const SLOT_LAYER_ROLE = {
-  top: 'INNER TOP / UPPER GARMENT (worn close to the body as the base top layer)',
-  bottom_or_dress: 'BOTTOM / SKIRT / DRESS (worn on the lower body or full dress base)',
+  full_outfit: 'COMPLETE COORDINATED OUTFIT SET (replace base outfit cleanly with the entire styled ensemble)',
+  inner_top: 'BASE INNER TOP / CAMISOLE (delicate base layer underneath the main top)',
+  top: 'MAIN TOP / UPPER GARMENT (worn on the upper body)',
   outerwear: 'OUTERWEAR / JACKET / CARDIGAN (layered OVER the inner top so both layers are clearly visible)',
-  shoes: 'FOOTWEAR / SHOES / SOCKS (worn on both feet, clearly visible)',
+  inner_bottom: 'BASE UNDER-LAYER',
+  safety_shorts: 'SAFETY SHORTS (concealed under skirt unless visible)',
+  bottom: 'BOTTOM / SKIRT / PANTS (worn on the lower body paired cleanly with the upper garment)',
+  dress: 'ONE-PIECE DRESS / GOWN (complete main dress worn seamlessly as the primary silhouette)',
+  tights: 'TIGHTS / PANTYHOSE / STOCKINGS (worn smoothly over legs under socks/shoes)',
+  socks: 'SOCKS / CREW SOCKS (worn visibly over ankles/tights and paired cleanly with shoes)',
+  shoes: 'FOOTWEAR / SHOES / BOOTS (worn on both feet, clearly visible)',
+  headwear: 'HEADWEAR / HAT / HEADBAND (worn neatly on her head)',
+  hair_acc: 'HAIRPIN / HAIR CLIP / BOW (worn visibly in her hair)',
+  eyewear: 'EYEWEAR / GLASSES / SUNGLASSES (worn naturally on her nose bridge)',
+  earrings: 'EARRINGS (worn cleanly on both ears)',
+  neckwear: 'SCARF / NECKLACE / CHOKER (worn naturally around her neck)',
+  hand_acc: 'GLOVES / BRACELET / WATCH / RING (worn naturally on her hands/wrists)',
   bag: 'BAG / HANDBAG (carried naturally on her shoulder or in hand)',
   accessory: 'ACCESSORY (worn naturally as an accent)',
 };
 
 /**
- * 判断单品是否为整套穿搭（如 posewear 四季全身搭配、含“+”的组合套装、或连衣裙/礼服）。
+ * 隐私内层生图过滤：当内搭/安全裤/打底被外层主服装完全遮挡且未标外露时，仅保留于衣橱与记忆上下文，不喂给外景生图模型。
+ */
+export function filterRenderVisibleWardrobeItems(items = []) {
+  if (!Array.isArray(items) || !items.length) return [];
+  const slots = new Set(items.map(it => normalizeWardrobeSlot(it.slot, it.category, it.name)));
+  const hasOuterUpper = slots.has('top') || slots.has('outerwear') || slots.has('dress') || slots.has('full_outfit');
+  const hasOuterLower = slots.has('bottom') || slots.has('dress') || slots.has('full_outfit');
+  const visible = items.filter(it => {
+    const s = normalizeWardrobeSlot(it.slot, it.category, it.name);
+    if (!WARDROBE_INNER_SLOTS.includes(s)) return true;
+    if (it.is_inner_visible) return true;
+    if (s === 'inner_top' && hasOuterUpper) return false;
+    if ((s === 'inner_bottom' || s === 'safety_shorts') && hasOuterLower) return false;
+    return true;
+  });
+  return visible.length > 0 ? visible : items;
+}
+
+/**
+ * 判断单品是否为整套穿搭（如 full_outfit 槽位、posewear 四季全身搭配、含“+”的组合套装、或连衣裙/礼服）。
  */
 export function isFullOutfitItem(item = {}) {
+  if (item?.slot === 'full_outfit') return true;
+  if (item?.is_full_outfit) return true;
   const id = String(item?.id || '');
   const name = String(item?.name || '');
   const category = String(item?.category || '');
@@ -767,24 +1026,32 @@ export function isFullOutfitItem(item = {}) {
   return false;
 }
 
-function pickLayeredFraming(items) {
+function pickLayeredFraming(items, weather = null) {
+  const moody = isMoodyOutdoorWeather(weather);
+  const roomLight = moody
+    ? 'cozy warm indoor bedroom with soft diffused overcast daylight from the window'
+    : 'cozy sunlit bedroom';
   const slots = new Set(items.map(it => normalizeWardrobeSlot(it.slot, it.category, it.name)));
-  if (items.some(isFullOutfitItem) || slots.has('shoes') || (slots.has('bottom_or_dress') && slots.size >= 2)) {
+  if (items.some(isFullOutfitItem) || slots.has('shoes') || slots.has('tights') || slots.has('socks') || ((slots.has('bottom') || slots.has('dress')) && slots.size >= 2)) {
     return {
       shotMode: 'FULL_BODY_MIRROR',
-      framing: 'Full-body standing mirror selfie in a cozy sunlit bedroom, head-to-toe framing so her face, entire layered outfit, and shoes/legs are all clearly visible.',
+      framing: `Full-body standing mirror selfie in a ${roomLight}, head-to-toe framing so her face, entire layered outfit, legwear, and shoes are all clearly visible.`,
     };
   }
-  if (slots.size === 1 && slots.has('accessory')) {
+  if (slots.size === 1 && ['accessory', 'headwear', 'hair_acc', 'eyewear', 'earrings', 'neckwear'].some(s => slots.has(s))) {
     return {
       shotMode: 'CLOSE_SELFIE',
-      framing: 'Natural chest-up smartphone portrait by a bright window so her face and the accessory are sharply in focus.',
+      framing: moody
+        ? 'Natural chest-up smartphone portrait by an overcast window in soft diffused indoor light so her face and the accessory are sharply in focus.'
+        : 'Natural chest-up smartphone portrait by a bright window so her face and the accessory are sharply in focus.',
     };
   }
   if (slots.size === 1 && slots.has('bag')) {
     return {
       shotMode: 'SIDE_CARRY_HALF_BODY',
-      framing: 'Three-quarter waist-up mirror selfie turning slightly sideways in a bright room, clearly showcasing the bag on her shoulder or in hand.',
+      framing: moody
+        ? 'Three-quarter waist-up mirror selfie turning slightly sideways in a cozy warmly lit room, clearly showcasing the bag on her shoulder or in hand.'
+        : 'Three-quarter waist-up mirror selfie turning slightly sideways in a bright room, clearly showcasing the bag on her shoulder or in hand.',
     };
   }
   return {
@@ -861,17 +1128,23 @@ export function buildLayeredTryonPrompt({
   expressionId = null,
   expressionRefIndex = null,
   chosenExpression = null,
+  weather = undefined,
 } = {}) {
+  const liveWeather = weather !== undefined ? weather : getCachedLiveWeather();
+  const moodyWeather = isMoodyOutdoorWeather(liveWeather);
   const chosenPose = poseId ? getPoseById(poseId) : null;
   const resolvedExpr = chosenExpression || (expressionId ? getExpressionById(expressionId) : null);
-  const fallbackFrame = pickLayeredFraming(items);
-  const fullBodyOotdFrame = 'Full-body head-to-toe vertical mirror selfie or candid standing OOTD shot in a cozy sunlit room, showing her ENTIRE outfit from head to feet with generous headroom and foot margin so neither her head nor her skirt/pants/shoes are cropped.';
+  const fallbackFrame = pickLayeredFraming(items, liveWeather);
+  const fullBodyOotdFrame = moodyWeather
+    ? 'Full-body head-to-toe vertical mirror selfie or candid standing OOTD shot in a cozy warm indoor room with soft diffused overcast daylight from the window, showing her ENTIRE outfit from head to feet with generous headroom and foot margin so neither her head nor her skirt/pants/shoes are cropped.'
+    : 'Full-body head-to-toe vertical mirror selfie or candid standing OOTD shot in a cozy sunlit room, showing her ENTIRE outfit from head to feet with generous headroom and foot margin so neither her head nor her skirt/pants/shoes are cropped.';
   const shotMode = preferFullBody
     ? (chosenPose?.shotMode && chosenPose.shotMode !== 'CLOSE_SELFIE' ? chosenPose.shotMode : 'FULL_BODY_LOW_MIRROR')
     : (chosenPose?.shotMode || fallbackFrame.shotMode);
-  const framing = preferFullBody && (!chosenPose || chosenPose.shotMode === 'CLOSE_SELFIE')
+  const rawFraming = preferFullBody && (!chosenPose || chosenPose.shotMode === 'CLOSE_SELFIE')
     ? fullBodyOotdFrame
     : (chosenPose?.framingPrompt || fallbackFrame.framing);
+  const framing = adaptLightingForWeather(rawFraming, moodyWeather);
   const autoStyling = pickTryonExpressionAndStyling(companion, items);
   const expression = resolvedExpr?.expressionPrompt
     ? (sanitizeExpressionPrompt(resolvedExpr.expressionPrompt) || autoStyling.expression)
@@ -949,9 +1222,12 @@ export function buildLayeredTryonPrompt({
     );
   }
 
+  const realismLight = moodyWeather
+    ? 'soft diffused overcast daylight from the window combined with cozy warm indoor lighting, balanced exposure'
+    : 'bright clean natural room daylight, balanced exposure';
   parts.push(
     'ANATOMY & PROPORTIONS: Strictly maintain physically accurate natural human anatomy — head, shoulders, torso, hips, knees, legs, and feet must align in a coherent biomechanically natural direction (never reversed knees or feet, never 180-degree twisted torso or legs, natural grounded contact with floor or seat, well-proportioned limbs and natural five-finger hands).',
-    'PHOTO REALISM & SHARPNESS: Crisp, sharp in-focus modern smartphone photograph with high-definition detail on her face, eyes, eyelashes, hair strands, and garment fabric texture; bright clean natural room daylight, balanced exposure, zero motion blur, zero haziness or low-resolution softness, realistic unretouched skin texture matching Image 1, natural relaxed mouth and zero plastic AI smoothness.',
+    `PHOTO REALISM & SHARPNESS: Crisp, sharp in-focus modern smartphone photograph with high-definition detail on her face, eyes, eyelashes, hair strands, and garment fabric texture; ${realismLight}, zero motion blur, zero haziness or low-resolution softness, realistic unretouched skin texture matching Image 1, natural relaxed mouth and zero plastic AI smoothness.`,
     ANTI_COLLAGE_PROMPT,
   );
 
@@ -961,11 +1237,62 @@ export function buildLayeredTryonPrompt({
   };
 }
 
+async function imageOutputToDataUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) throw new Error('empty image output');
+  if (/^data:image\//i.test(rawUrl)) return rawUrl.trim();
+  if (/^https?:\/\//i.test(rawUrl)) {
+    const resp = await fetch(rawUrl, { signal: AbortSignal.timeout(45_000) });
+    if (!resp.ok) throw new Error(`download intermediate image HTTP ${resp.status}`);
+    const ct = (resp.headers.get('content-type') || 'image/png').split(';')[0].trim();
+    const mime = /^image\//i.test(ct) ? ct : 'image/png';
+    const buf = Buffer.from(await resp.arrayBuffer());
+    return `data:${mime};base64,${buf.toString('base64')}`;
+  }
+  throw new Error('unsupported intermediate image format');
+}
+
+function buildPass2OverlayPrompt({ pass2Bindings = [], overflowTextItems = [], pass2FaceIndex = null, weather = null } = {}) {
+  const moodyWeather = isMoodyOutdoorWeather(weather);
+  const parts = [
+    'SECOND-PASS ACCESSORY OVERLAY (STRICT BASE PRESERVATION): Image 1 is the COMPLETED base outfit photograph from Pass 1. Keep her EXACT pose, camera framing, background, lighting, body proportions, and ALL main clothing layers (top, outerwear, skirt/pants, legwear, shoes) in Image 1 STRICTLY intact and unaltered.',
+  ];
+  if (pass2FaceIndex) {
+    parts.push(
+      `IDENTITY ANCHOR (Image ${pass2FaceIndex}): Strictly keep the woman's exact facial bone structure, eye shape, nose bridge, jawline, hair, and natural skin texture matching Image ${pass2FaceIndex} — zero facial drift, zero AI skin smoothing.`,
+    );
+  }
+  if (pass2Bindings.length > 0) {
+    const lines = pass2Bindings.map(({ imageIndex, item }) => {
+      const slot = normalizeWardrobeSlot(item.slot, item.category, item.name);
+      const role = SLOT_LAYER_ROLE[slot] || 'ACCESSORY';
+      const desc = String(item.visual_prompt || item.name || item.category || 'fashion accessory').trim();
+      return `- Image ${imageIndex} = ${role}: "${desc}". Add and wear ONLY this exact accessory naturally on its anatomical slot in Image 1 with realistic lighting, hair/cloth occlusion, and natural shadows; completely ignore any mannequin, person, hanger, or background in Image ${imageIndex}.`;
+    });
+    parts.push(`ACCESSORIES TO ADD ONTO IMAGE 1:\n${lines.join('\n')}`);
+  }
+  if (overflowTextItems.length > 0) {
+    const textDesc = overflowTextItems.map(it => {
+      const slot = normalizeWardrobeSlot(it.slot, it.category, it.name);
+      return `${SLOT_LAYER_ROLE[slot] || it.category}: ${it.visual_prompt || it.name}`;
+    });
+    parts.push(`ADDITIONAL WORN DETAILS (TEXT): ${textDesc.join('; ')}.`);
+  }
+  parts.push(
+    moodyWeather
+      ? 'LIGHTING & REALISM: Match Image 1 soft overcast window light and realistic smartphone photography texture cleanly.'
+      : 'LIGHTING & REALISM: Match Image 1 clean natural daylight and crisp smartphone photography texture cleanly.',
+    ANTI_COLLAGE_PROMPT,
+  );
+  return parts.join('\n');
+}
+
 /**
  * 网页端多件自由叠穿 / 单部位局部换装试穿生图：
  *  - Image 1 传完整未裁切的人物定妆照（杜绝盲裁切毁脸/毁发型）；
- *  - Image 2..N 依次传单品原图、可选姿势参考图、可选 PoseWear 3D 表情参考图（总参考图上限由 IMAGE_MAX_REFS 控制，默认 8 张）；
- *  - 支持单件局部换装与多件整套 OOTD 叠穿合拍。
+ *  - 若需携带商品图总数超出单轮上限（maxRefs，默认 8）且当前引擎支持多图编辑，自动触发 2-Pass 接力渲染：
+ *      Pass 1: 人物定妆照 + 主体大件 + 姿势/表情 → 稳锁身材、五官与主穿搭
+ *      Pass 2: Pass 1 成品图 + 原始人物锁脸照 + 剩余头饰/饰品图 → 精细叠加无上限配饰；
+ *  - 同时自动屏蔽未设为外露的贴身隐私内层（如安全裤/内衣），保护成片自然度。
  */
 export async function generateOutfitTryonImage(companion, targetItems = [], options = {}, deps = {}) {
   if (!companion?.id) throw new Error('missing companion');
@@ -976,35 +1303,41 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
   await Promise.all(rawList.map(it => (it?.id ? waitPendingWardrobeExtraction(it.id) : null)));
   const refreshedList = rawList.map(it => (it?.id ? (getWardrobeItem(companion.id, it.id) || it) : it));
 
-  const bySlot = new Map();
+  const byKey = new Map();
   for (const it of refreshedList) {
     const slot = normalizeWardrobeSlot(it.slot, it.category, it.name);
-    bySlot.set(slot, it);
+    const dedupeKey = WARDROBE_MULTI_EQUIP_LIMITS[slot] && it.id ? `${slot}:${it.id}` : slot;
+    byKey.set(dedupeKey, it);
   }
-  const ordered = [...bySlot.entries()]
-    .sort((a, b) => SLOT_ORDER.indexOf(a[0]) - SLOT_ORDER.indexOf(b[0]))
-    .map(([, it]) => it);
+  const ordered = [...byKey.values()].sort((a, b) => {
+    const sa = normalizeWardrobeSlot(a.slot, a.category, a.name);
+    const sb = normalizeWardrobeSlot(b.slot, b.category, b.name);
+    return (SLOT_ORDER.indexOf(sa) >>> 0) - (SLOT_ORDER.indexOf(sb) >>> 0);
+  });
 
+  const renderItems = filterRenderVisibleWardrobeItems(ordered);
   const visualRoot = deps.visualRoot || DEFAULT_VISUAL_ROOT;
   const gen = deps.generateImage || generateImage;
+  const imageProfileId = options.imageProfileId ? String(options.imageProfileId).trim() : null;
+  const profileCaps = getImageProfileCapabilities(imageProfileId);
 
   let visual = null;
   try {
     visual = await ensureVisualIdentity({
       companion,
-      context: { scene: ordered.map(i => i.name).join('+'), source: 'web_tryon', trigger: 'wardrobe_tryon' },
+      context: { scene: renderItems.map(i => i.name).join('+'), source: 'web_tryon', trigger: 'wardrobe_tryon' },
     });
   } catch (e) {
     log('warn', `[Wardrobe] visual identity unavailable companion=${companion.id}: ${e.message}`);
   }
 
   const maxRefs = getMaxImageRefs();
-  const refs = [];
+  let faceDataUrl = null;
   let hasFaceRef = false;
   if (visual?.referenceImagePath && existsSync(visual.referenceImagePath)) {
     try {
       const rawFace = readFileSync(visual.referenceImagePath);
-      refs.push(`data:${mimeFromFilePath(visual.referenceImagePath)};base64,${rawFace.toString('base64')}`);
+      faceDataUrl = `data:${mimeFromFilePath(visual.referenceImagePath)};base64,${rawFace.toString('base64')}`;
       hasFaceRef = true;
     } catch (e) {
       log('warn', `[Wardrobe] 读取人物参考图失败: ${e.message}`);
@@ -1037,23 +1370,56 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
     }
   }
 
-  const imageBindings = [];
   const reservedForPose = poseRefBuffer?.buffer ? 1 : 0;
   const reservedForExpr = exprRefBuffer?.buffer ? 1 : 0;
-  const maxItemRefs = Math.max(1, maxRefs - (hasFaceRef ? 1 : 0) - reservedForPose - reservedForExpr);
-  const primaryId = options.primaryItemId || ordered[0]?.id;
-  const refCandidates = [...ordered].sort((a, b) => (a.id === primaryId ? -1 : b.id === primaryId ? 1 : 0));
-  for (const it of refCandidates) {
-    if (imageBindings.length >= maxItemRefs || refs.length >= maxRefs) break;
+  const maxItemRefsPass1 = Math.max(1, maxRefs - (hasFaceRef ? 1 : 0) - reservedForPose - reservedForExpr);
+  const primaryId = options.primaryItemId || renderItems[0]?.id || ordered[0]?.id;
+  const priorityScore = (it) => {
+    if (it.id === primaryId) return -1;
+    const s = normalizeWardrobeSlot(it.slot, it.category, it.name);
+    const idx = SLOT_RENDER_PRIORITY.indexOf(s);
+    return idx >= 0 ? idx : 99;
+  };
+  const prioritizedItems = [...renderItems].sort((a, b) => priorityScore(a) - priorityScore(b));
+
+  const itemImageCache = new Map();
+  const itemsWithImages = [];
+  for (const it of prioritizedItems) {
     if (it.source_image_path && existsSync(it.source_image_path)) {
       try {
         const rawItem = readFileSync(it.source_image_path);
-        refs.push(`data:${mimeFromFilePath(it.source_image_path)};base64,${rawItem.toString('base64')}`);
-        imageBindings.push({ imageIndex: refs.length, item: it });
+        itemImageCache.set(it.id, `data:${mimeFromFilePath(it.source_image_path)};base64,${rawItem.toString('base64')}`);
+        itemsWithImages.push(it);
       } catch (e) {
         log('warn', `[Wardrobe] 读取商品参考图失败 item=#${it.id}: ${e.message}`);
       }
     }
+  }
+
+  const shouldRunTwoPass = !options.disableTwoPass
+    && profileCaps.editMode === 'multi'
+    && itemsWithImages.length > maxItemRefsPass1
+    && maxRefs >= 4;
+
+  const pass1ImageItems = itemsWithImages.slice(0, maxItemRefsPass1);
+  const pass2SlotBudget = Math.max(1, maxRefs - (hasFaceRef ? 2 : 1));
+  const pass2ImageItems = shouldRunTwoPass
+    ? itemsWithImages.slice(maxItemRefsPass1, maxItemRefsPass1 + pass2SlotBudget)
+    : [];
+  const pass2ItemIdSet = new Set(pass2ImageItems.map(it => it.id));
+  const pass1VisibleItems = shouldRunTwoPass
+    ? (renderItems.filter(it => !pass2ItemIdSet.has(it.id)).length ? renderItems.filter(it => !pass2ItemIdSet.has(it.id)) : renderItems)
+    : renderItems;
+
+  const refs = [];
+  if (hasFaceRef && faceDataUrl) refs.push(faceDataUrl);
+  const imageBindings = [];
+  for (const it of pass1ImageItems) {
+    if (imageBindings.length >= maxItemRefsPass1 || refs.length >= maxRefs) break;
+    const dataUrl = itemImageCache.get(it.id);
+    if (!dataUrl) continue;
+    refs.push(dataUrl);
+    imageBindings.push({ imageIndex: refs.length, item: it });
   }
 
   let poseRefIndex = null;
@@ -1069,11 +1435,11 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
   }
 
   const { shotMode, prompt: finalPrompt } = buildLayeredTryonPrompt({
-    items: ordered,
+    items: pass1VisibleItems,
     hasFaceRef,
     fallbackIdentityPrompt: hasFaceRef ? '' : buildIdentityPrompt(visual?.identity),
     imageBindings,
-    singlePartPreserveRest: ordered.length === 1 && !options.preferFullBody,
+    singlePartPreserveRest: renderItems.length === 1 && !options.preferFullBody,
     preferFullBody: Boolean(options.preferFullBody),
     companion,
     poseId: options.poseId || null,
@@ -1081,15 +1447,67 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
     expressionId: chosenExpression?.id || options.expressionId || null,
     expressionRefIndex,
     chosenExpression,
+    weather: options.weather,
   });
 
   const referenceImage = refs.length > 1 ? refs : (refs[0] || null);
-  const rawUrl = await gen(finalPrompt, {
+  let rawUrl = await gen(finalPrompt, {
     size: '1024x1536',
     referenceImage,
     inputFidelity: 'high',
     skipBeautify: true,
+    ...(imageProfileId ? { imageProfileId } : {}),
   });
+
+  let passCount = 1;
+  const pass1RefCount = refs.length;
+  let pass2RefCount = 0;
+  let pass2BindingsCount = 0;
+
+  if (shouldRunTwoPass && pass2ImageItems.length > 0) {
+    try {
+      const pass1DataUrl = await imageOutputToDataUrl(rawUrl);
+      const pass2Refs = [pass1DataUrl];
+      let pass2FaceIndex = null;
+      if (hasFaceRef && faceDataUrl) {
+        pass2Refs.push(faceDataUrl);
+        pass2FaceIndex = pass2Refs.length;
+      }
+      const pass2Bindings = [];
+      for (const it of pass2ImageItems) {
+        const dataUrl = itemImageCache.get(it.id);
+        if (!dataUrl || pass2Refs.length >= maxRefs) break;
+        pass2Refs.push(dataUrl);
+        pass2Bindings.push({ imageIndex: pass2Refs.length, item: it });
+      }
+      if (pass2Bindings.length > 0) {
+        const boundAllIds = new Set([
+          ...pass1ImageItems.map(i => i.id),
+          ...pass2Bindings.map(b => b.item.id),
+        ]);
+        const overflowTextItems = renderItems.filter(it => !boundAllIds.has(it.id));
+        const pass2Prompt = buildPass2OverlayPrompt({
+          pass2Bindings,
+          overflowTextItems,
+          pass2FaceIndex,
+          weather: options.weather,
+        });
+        rawUrl = await gen(pass2Prompt, {
+          size: '1024x1536',
+          referenceImage: pass2Refs.length > 1 ? pass2Refs : pass2Refs[0],
+          inputFidelity: 'high',
+          skipBeautify: true,
+          ...(imageProfileId ? { imageProfileId } : {}),
+        });
+        passCount = 2;
+        pass2RefCount = pass2Refs.length;
+        pass2BindingsCount = pass2Bindings.length;
+      }
+    } catch (pass2Err) {
+      log('warn', `[Wardrobe] 2-Pass 配饰叠加失败，保留 Pass 1 成品图: ${pass2Err.message}`);
+    }
+  }
+
   const filePrefix = options.filePrefix || (ordered.length > 1 ? 'outfit' : `tryon_${ordered[0].id}`);
   const persisted = await persistGeneratedImage(rawUrl, companion.id, filePrefix, visualRoot);
   const filePath = persisted.filePath;
@@ -1104,11 +1522,16 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
     }) || primaryItem;
   }
 
+  try {
+    saveWardrobeComboRender(companion.id, ordered, { filePath, publicUrl: tryonPublicUrl });
+  } catch { /* non-blocking */ }
+
   const caption = ordered.length > 1
-    ? `把${ordered.map(it => it.name).join(' + ')}叠穿在一起拍了一张，这套搭配怎么样？`
+    ? `把${renderItems.map(it => it.name).join(' + ')}叠穿在一起拍了一张，这套搭配怎么样？`
     : buildTryonPhotoPlan(primaryItem, companion).caption;
 
-  log('info', `[Wardrobe] outfit try-on generated companion=${companion.id} items=[${ordered.map(i => i.id).join(',')}] refs=${refs.length} faceRef=${hasFaceRef} expr=${chosenExpression?.id || 'auto'} shot=${shotMode}`);
+  const totalRefCount = passCount === 2 ? (pass1RefCount + pass2BindingsCount) : refs.length;
+  log('info', `[Wardrobe] outfit try-on generated companion=${companion.id} items=[${ordered.map(i => i.id).join(',')}] pass=${passCount} refs=${totalRefCount} faceRef=${hasFaceRef} profile=${imageProfileId || 'default'} expr=${chosenExpression?.id || 'auto'} shot=${shotMode}`);
   return {
     item: updatedPrimary,
     items: ordered,
@@ -1117,7 +1540,11 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
     publicUrl: tryonPublicUrl,
     caption,
     shotMode,
-    refCount: refs.length,
+    refCount: totalRefCount,
+    passCount,
+    pass1RefCount,
+    pass2RefCount,
+    imageProfileId: imageProfileId || 'default',
     hasFaceRef,
     expressionId: chosenExpression?.id || null,
     expressionLabel: chosenExpression?.label || null,
@@ -1135,10 +1562,11 @@ export async function generateWardrobeTryonImage(companion, item, deps = {}) {
   const combo = [item];
   if (composeWithWearing) {
     try {
-      const wearing = listWardrobeItems(companion.id, { status: 'wearing', limit: 6 }) || [];
+      const wearing = listWardrobeItems(companion.id, { status: 'wearing', limit: 24 }) || [];
       for (const w of wearing) {
+        if (w.id === item.id) continue;
         const wSlot = normalizeWardrobeSlot(w.slot, w.category, w.name);
-        if (w.id !== item.id && wSlot !== targetSlot) combo.push(w);
+        if (wSlot !== targetSlot || WARDROBE_MULTI_EQUIP_LIMITS[wSlot]) combo.push(w);
       }
     } catch { /* fail-open */ }
   }
@@ -1152,6 +1580,8 @@ export async function generateWardrobeTryonImage(companion, item, deps = {}) {
       poseId: deps.poseId || null,
       expressionId: deps.expressionId || null,
       preferFullBody: Boolean(deps.preferFullBody),
+      imageProfileId: deps.imageProfileId || null,
+      weather: deps.weather,
     },
     deps,
   );

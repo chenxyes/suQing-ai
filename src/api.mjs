@@ -79,6 +79,7 @@ import {
 import { getEmailMode } from './email.mjs';
 import { buildSystemPrompt } from './companion.mjs';
 import { buildImageReactionText, computeRelationshipStage, extractImageMemories } from './memory.mjs';
+import { refreshLiveWeatherQuietly, getCachedLiveWeather } from './utils/weather.mjs';
 import { deactivateSafeMode } from './minor_guard.mjs';
 import { generatePersonaFacts, generateAvatarCandidates, embedText } from './ai.mjs';
 import { getActiveChatProvider, getActiveAuxChatProvider, REGISTRY as CHAT_REGISTRY } from './providers/chat.mjs';
@@ -176,7 +177,9 @@ import {
   saveImageReaction,
   getConversationContext, clearConversationContext,
   GIFT_CATALOG, getGiftById, saveCompanionGift, getCompanionGifts,
+  WARDROBE_SEASONS, WARDROBE_OCCASIONS, inferWardrobeTaxonomy,
   createWardrobeItem, getWardrobeItem, listWardrobeItems, wearWardrobeItem, updateWardrobeItem, deleteWardrobeItem, findWardrobeItemByPreset,
+  createWardrobeOutfitSet, listWardrobeOutfitSets, updateWardrobeOutfitSet, deleteWardrobeOutfitSet, wearWardrobeOutfitSet,
   getReminders, createReminder, updateReminder, deleteReminder, getDueReminders,
   getUserProfile, getUserProfileForRecall, upsertUserProfile, softClearMemories,
   getDb, // BILLING_DISABLED: 保留 db helper 以便 18 岁后恢复
@@ -3764,29 +3767,166 @@ router.post('/companions/:id/gifts', requireAuth, (req, res) => {
 // 数字衣橱系统（衣服 / 外套 / 裙子 / 鞋袜 / 包包 / 配饰）
 // ─────────────────────────────────────────────────────────────────────────────
 
+// GET /api/image-profiles — 列出多生图引擎配置档（脱敏）
+router.get('/image-profiles', requireAuth, async (_req, res) => {
+  const { IMAGE_PROFILE_PROVIDERS, listImageProfiles } = await import('./providers/image.mjs');
+  return ok(res, {
+    providers: IMAGE_PROFILE_PROVIDERS,
+    profiles: listImageProfiles({ includeBuiltinDefault: true }),
+  });
+});
+
+// POST /api/image-profiles — 新增或更新生图引擎配置档（API Key 加密/独立 secret 存储）
+router.post('/image-profiles', requireAuth, async (req, res) => {
+  try {
+    const { saveImageProfile, listImageProfiles } = await import('./providers/image.mjs');
+    const saved = saveImageProfile(req.body || {});
+    log('info', `[API] image profile saved id=${saved.id} provider=${saved.provider} model=${saved.model}`);
+    return ok(res, {
+      profile: saved,
+      profiles: listImageProfiles({ includeBuiltinDefault: true }),
+    }, req.body?.id ? 200 : 201);
+  } catch (e) {
+    return err(res, e.message || '保存生图引擎配置失败', 400);
+  }
+});
+
+// DELETE /api/image-profiles/:profileId — 删除自定义生图引擎配置档
+router.delete('/image-profiles/:profileId', requireAuth, async (req, res) => {
+  const profileId = String(req.params.profileId || '').trim();
+  const { deleteImageProfile, listImageProfiles } = await import('./providers/image.mjs');
+  const removed = deleteImageProfile(profileId);
+  if (!removed) return err(res, '生图引擎配置不存在或不可删除', 404);
+  log('info', `[API] image profile deleted id=${profileId}`);
+  return ok(res, { deleted: true, profile_id: profileId, profiles: listImageProfiles({ includeBuiltinDefault: true }) });
+});
+
+// POST /api/image-profiles/:profileId/test — 探测指定生图引擎连通性
+router.post('/image-profiles/:profileId/test', requireAuth, async (req, res) => {
+  const profileId = String(req.params.profileId || '').trim();
+  const started = Date.now();
+  try {
+    const { imageGenerate } = await import('./providers/image.mjs');
+    await imageGenerate('A simple minimalist geometric circle on white studio background', {
+      size: '1024x1024',
+      imageProfileId: profileId,
+      skipBeautify: true,
+    });
+    return ok(res, { ok: true, profile_id: profileId, latency_ms: Date.now() - started });
+  } catch (e) {
+    return err(res, e.message || '生图引擎测试失败', 400);
+  }
+});
+
 // GET /api/companions/:id/wardrobe
 router.get('/companions/:id/wardrobe', requireAuth, async (req, res) => {
   const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
   const c = requireOwnedCompanion(req, res, id); if (!c) return;
   const status = typeof req.query.status === 'string' && req.query.status.trim() ? req.query.status.trim() : null;
   const slot = typeof req.query.slot === 'string' && req.query.slot.trim() ? req.query.slot.trim() : null;
-  const lim = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200);
-  const items = listWardrobeItems(id, { status, slot, limit: lim });
+  const seasonGroup = typeof req.query.season_group === 'string' && WARDROBE_SEASONS.includes(req.query.season_group.trim())
+    ? req.query.season_group.trim()
+    : null;
+  const occasion = typeof req.query.occasion === 'string' && WARDROBE_OCCASIONS.includes(req.query.occasion.trim())
+    ? req.query.occasion.trim()
+    : null;
+  const lim = Math.min(Math.max(Number(req.query.limit) || 80, 1), 200);
+  const items = listWardrobeItems(id, { status, slot, seasonGroup, occasion, limit: lim });
+  const outfitSets = listWardrobeOutfitSets(id, { seasonGroup, occasion });
   const activeOutfit = {};
-  for (const it of items) {
-    if (it.status === 'wearing') activeOutfit[it.slot] = it;
+  const activeOutfitSlots = {};
+  const allItemsForCombo = (status || slot || seasonGroup || occasion)
+    ? listWardrobeItems(id, { status: 'wearing', limit: 30 })
+    : items;
+  const wearingItems = allItemsForCombo.filter(it => it.status === 'wearing');
+  for (const it of wearingItems) {
+    activeOutfit[it.slot] = it;
+    if (!activeOutfitSlots[it.slot]) activeOutfitSlots[it.slot] = [];
+    activeOutfitSlots[it.slot].push(it);
+  }
+  let heroComboRender = {
+    combo_key: '',
+    matched: false,
+    wearing_count: wearingItems.length,
+    image_url: null,
+    public_url: null,
+    updated_at: null,
+  };
+  if (wearingItems.length) {
+    try {
+      const { buildWardrobeComboKey, getWardrobeComboRender } = await import('./wardrobe.mjs');
+      const comboKey = buildWardrobeComboKey(wearingItems);
+      const cachedRender = getWardrobeComboRender(id, wearingItems);
+      const matchingSet = !cachedRender
+        ? outfitSets.find(s => buildWardrobeComboKey(s.item_ids) === comboKey && (s.cover_public_url || s.cover_image_path))
+        : null;
+      if (cachedRender) {
+        heroComboRender = {
+          combo_key: comboKey,
+          matched: true,
+          wearing_count: wearingItems.length,
+          image_url: `/api/companions/${id}/wardrobe/outfit-image/${encodeURIComponent(cachedRender.file_name)}`,
+          public_url: cachedRender.public_url || null,
+          updated_at: cachedRender.updated_at || null,
+        };
+      } else if (matchingSet) {
+        heroComboRender = {
+          combo_key: comboKey,
+          matched: true,
+          wearing_count: wearingItems.length,
+          image_url: matchingSet.cover_image_path
+            ? `/api/companions/${id}/wardrobe/outfit-image/${encodeURIComponent(path.basename(matchingSet.cover_image_path))}`
+            : null,
+          public_url: matchingSet.cover_public_url || null,
+          updated_at: matchingSet.updated_at || null,
+        };
+      } else if (wearingItems.length === 1 && (wearingItems[0].tryon_image_path || wearingItems[0].tryon_public_url)) {
+        heroComboRender = {
+          combo_key: comboKey,
+          matched: true,
+          wearing_count: 1,
+          image_url: wearingItems[0].tryon_image_path
+            ? `/api/companions/${id}/wardrobe/${wearingItems[0].id}/image?kind=tryon`
+            : null,
+          public_url: wearingItems[0].tryon_public_url || null,
+          updated_at: wearingItems[0].updated_at || null,
+        };
+      } else {
+        heroComboRender.combo_key = comboKey;
+      }
+    } catch { /* non-blocking */ }
   }
   let stylistNote = null;
   try {
     const { getWardrobeStylistNote } = await import('./wardrobe_stylist.mjs');
     stylistNote = getWardrobeStylistNote(id);
   } catch { /* non-blocking */ }
+  const liveWeather = getCachedLiveWeather();
+  const currentWeather = liveWeather ? {
+    city: liveWeather.city,
+    conditionZh: liveWeather.conditionZh,
+    tempC: liveWeather.tempC,
+    apparentTempC: liveWeather.apparentTempC,
+    thermalTier: liveWeather.thermalTier,
+    thermalLabel: liveWeather.thermalLabel,
+    preferredSeasons: liveWeather.preferredSeasons,
+  } : null;
+  let imageProfiles = [];
+  try {
+    const { listImageProfiles } = await import('./providers/image.mjs');
+    imageProfiles = listImageProfiles({ includeBuiltinDefault: true });
+  } catch { /* non-blocking */ }
   const referencePublicUrl = getAppSetting(`visual_ref_public_url:${id}`) || null;
   return ok(res, {
     companion_id: id,
     total: items.length,
     active_outfit: activeOutfit,
+    active_outfit_slots: activeOutfitSlots,
     items,
+    outfit_sets: outfitSets,
+    image_profiles: imageProfiles,
+    hero_combo_render: heroComboRender,
+    current_weather: currentWeather,
     stylist_note: stylistNote,
     reference_public_url: referencePublicUrl,
   });
@@ -3826,6 +3966,8 @@ router.post('/companions/:id/wardrobe/stylist-pick', requireAuth, async (req, re
 
     return ok(res, {
       items: picked.items,
+      outfit_set: picked.outfitSet || null,
+      target_occasion: picked.targetOccasion || 'daily',
       pose: picked.pose ? { id: picked.pose.id, label: picked.pose.label, tag: picked.pose.tag } : null,
       expression: picked.expression ? {
         id: picked.expression.id,
@@ -3844,6 +3986,89 @@ router.post('/companions/:id/wardrobe/stylist-pick', requireAuth, async (req, re
     log('error', `[API] stylist-pick failed companion=${id}: ${e.message}`);
     return err(res, e.message || '自主搭配失败', 500);
   }
+});
+
+// GET /api/companions/:id/wardrobe/sets — 列出自由组合套装
+router.get('/companions/:id/wardrobe/sets', requireAuth, (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  const seasonGroup = typeof req.query.season_group === 'string' && WARDROBE_SEASONS.includes(req.query.season_group.trim())
+    ? req.query.season_group.trim()
+    : null;
+  const occasion = typeof req.query.occasion === 'string' && WARDROBE_OCCASIONS.includes(req.query.occasion.trim())
+    ? req.query.occasion.trim()
+    : null;
+  const sets = listWardrobeOutfitSets(id, { seasonGroup, occasion });
+  return ok(res, { companion_id: id, sets });
+});
+
+// POST /api/companions/:id/wardrobe/sets — 赛博朋克式「保存为套装」
+router.post('/companions/:id/wardrobe/sets', requireAuth, (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  const body = req.body || {};
+  let itemIds = Array.isArray(body.item_ids)
+    ? body.item_ids.map(Number).filter(n => Number.isInteger(n) && n > 0)
+    : [];
+  if (!itemIds.length && body.from_wearing !== false) {
+    itemIds = listWardrobeItems(id, { status: 'wearing', limit: 30 }).map(it => it.id);
+  }
+  if (!itemIds.length) {
+    return err(res, '请至少选择或穿戴 1 件衣橱单品再保存为套装', 400);
+  }
+  const created = createWardrobeOutfitSet({
+    companionId: id,
+    name: body.name,
+    seasonGroup: WARDROBE_SEASONS.includes(body.season_group) ? body.season_group : null,
+    occasion: WARDROBE_OCCASIONS.includes(body.occasion) ? body.occasion : null,
+    itemIds,
+    coverImagePath: body.cover_image_path || null,
+    coverPublicUrl: body.cover_public_url || null,
+    poseId: body.pose_id || null,
+    expressionId: body.expression_id || null,
+    preferredImageProfileId: body.preferred_image_profile_id || null,
+    note: body.note || '',
+    createdBy: body.created_by === 'self' ? 'self' : 'user',
+  });
+  if (!created) return err(res, '保存套装失败：未找到有效单品', 400);
+  log('info', `[API] wardrobe set saved companion=${id} set=#${created.id} name="${created.name}" items=[${created.item_ids.join(',')}]`);
+  return ok(res, { set: created }, 201);
+});
+
+// PATCH /api/companions/:id/wardrobe/sets/:setId — 一键换穿整套或更新套装信息
+router.patch('/companions/:id/wardrobe/sets/:setId', requireAuth, (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const setId = intId(req.params.setId); if (!setId) return err(res, 'setId 无效');
+  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  const body = req.body || {};
+  if (body.action === 'wear') {
+    const worn = wearWardrobeOutfitSet(id, setId);
+    if (!worn) return err(res, '套装不存在或单品已清空', 404);
+    log('info', `[API] wardrobe set equipped companion=${id} set=#${setId} items=[${worn.items.map(i => i.id).join(',')}]`);
+    return ok(res, { set: worn.set, items: worn.items });
+  }
+  const updated = updateWardrobeOutfitSet(id, setId, {
+    name: body.name,
+    seasonGroup: body.season_group,
+    occasion: body.occasion,
+    itemIds: Array.isArray(body.item_ids) ? body.item_ids : undefined,
+    poseId: body.pose_id,
+    expressionId: body.expression_id,
+    preferredImageProfileId: body.preferred_image_profile_id,
+    note: body.note,
+  });
+  if (!updated) return err(res, '套装不存在', 404);
+  return ok(res, { set: updated });
+});
+
+// DELETE /api/companions/:id/wardrobe/sets/:setId — 删除套装卡片（保留单品本身）
+router.delete('/companions/:id/wardrobe/sets/:setId', requireAuth, (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const setId = intId(req.params.setId); if (!setId) return err(res, 'setId 无效');
+  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  const deleted = deleteWardrobeOutfitSet(id, setId);
+  if (!deleted) return err(res, '套装不存在', 404);
+  return ok(res, { deleted: true, set_id: setId });
 });
 
 // POST /api/companions/:id/wardrobe
@@ -3897,6 +4122,10 @@ router.post('/companions/:id/wardrobe', express.json({ limit: '10mb' }), require
       visualPrompt: body.visual_prompt || analyzed?.visualPrompt || name,
       sourceImagePath,
       sourcePublicUrl,
+      seasonGroup: WARDROBE_SEASONS.includes(body.season_group) ? body.season_group : (analyzed?.seasonGroup || null),
+      occasion: WARDROBE_OCCASIONS.includes(body.occasion) ? body.occasion : (analyzed?.occasion || null),
+      isFullOutfit: body.is_full_outfit !== undefined ? Boolean(body.is_full_outfit) : Boolean(analyzed?.isFullOutfit),
+      isInnerVisible: body.is_inner_visible !== undefined ? Boolean(body.is_inner_visible) : false,
       giftedBy: body.gifted_by === 'self' ? 'self' : 'user',
       giftedNote: body.gifted_note || '',
       status,
@@ -3936,6 +4165,10 @@ router.patch('/companions/:id/wardrobe/:itemId', requireAuth, async (req, res) =
           material: body.material,
           visualPrompt: body.visual_prompt,
           giftedNote: body.gifted_note,
+          seasonGroup: body.season_group,
+          occasion: body.occasion,
+          isFullOutfit: body.is_full_outfit,
+          isInnerVisible: body.is_inner_visible,
           status: body.status,
           etaAt: body.eta_at,
         });
@@ -3943,18 +4176,68 @@ router.patch('/companions/:id/wardrobe/:itemId', requireAuth, async (req, res) =
   return ok(res, { item: updated });
 });
 
+async function removeCompanionWardrobeItemWithAssets(companionId, itemId, deps = {}) {
+  const existing = getWardrobeItem(companionId, itemId);
+  if (!existing) return null;
+  const deleted = deleteWardrobeItem(companionId, itemId);
+  if (!deleted) return null;
+
+  const { cleanupItem3dAssetsQuietly } = deps.wardrobe3d || await import('./wardrobe_3d.mjs');
+  cleanupItem3dAssetsQuietly(companionId, existing);
+
+  const { r2DeleteObject, isR2Configured } = deps.storage || await import('./storage.mjs');
+  if (isR2Configured()) {
+    const ownedPrefix = `companions/${companionId}/wardrobe/`;
+    const r2Keys = new Set();
+    for (const rawUrl of [existing.tryon_public_url, existing.source_public_url]) {
+      if (typeof rawUrl !== 'string' || !rawUrl.trim()) continue;
+      const idx = rawUrl.indexOf(ownedPrefix);
+      if (idx < 0) continue;
+      const rawKey = rawUrl.slice(idx).split(/[?#]/)[0];
+      try {
+        const cleanKey = decodeURIComponent(rawKey);
+        if (cleanKey.startsWith(ownedPrefix)) r2Keys.add(cleanKey);
+      } catch {
+        if (rawKey.startsWith(ownedPrefix)) r2Keys.add(rawKey);
+      }
+    }
+    for (const key of r2Keys) {
+      await r2DeleteObject(key).catch(() => false);
+    }
+  }
+  return existing;
+}
+
 // DELETE /api/companions/:id/wardrobe/:itemId
 router.delete('/companions/:id/wardrobe/:itemId', requireAuth, async (req, res) => {
   const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
   const itemId = intId(req.params.itemId); if (!itemId) return err(res, 'itemId 无效');
   const c = requireOwnedCompanion(req, res, id); if (!c) return;
-  const existing = getWardrobeItem(id, itemId);
-  if (!existing) return err(res, '衣橱单品不存在', 404);
-  const deleted = deleteWardrobeItem(id, itemId);
-  if (!deleted) return err(res, '衣橱单品不存在', 404);
-  const { cleanupItem3dAssetsQuietly } = await import('./wardrobe_3d.mjs');
-  cleanupItem3dAssetsQuietly(id, existing);
+  const removed = await removeCompanionWardrobeItemWithAssets(id, itemId);
+  if (!removed) return err(res, '衣橱单品不存在', 404);
   return ok(res, { deleted: true, item_id: itemId });
+});
+
+// POST /api/companions/:id/wardrobe/batch-delete — 批量删除伴侣个人衣橱单品
+router.post('/companions/:id/wardrobe/batch-delete', requireAuth, async (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  const rawIds = Array.isArray(req.body?.item_ids) ? req.body.item_ids : [];
+  const itemIds = [...new Set(rawIds.map(x => intId(x)).filter(Boolean))].slice(0, 200);
+  if (!itemIds.length) {
+    return err(res, '请至少选择 1 件单品再删除', 400);
+  }
+  const deps = {
+    wardrobe3d: await import('./wardrobe_3d.mjs'),
+    storage: await import('./storage.mjs'),
+  };
+  const deletedIds = [];
+  for (const itemId of itemIds) {
+    const removed = await removeCompanionWardrobeItemWithAssets(id, itemId, deps);
+    if (removed) deletedIds.push(itemId);
+  }
+  log('info', `[API] wardrobe batch delete companion=${id} deleted=${deletedIds.length}`);
+  return ok(res, { deleted_count: deletedIds.length, deleted_ids: deletedIds });
 });
 
 function decodeCatalogDataUrl(raw) {
@@ -4243,6 +4526,8 @@ router.post('/wardrobe/catalog/extract-save', requireAuth, async (req, res) => {
           sourceImagePath: localProdPath,
           sourcePublicUrl: presetRow.publicUrl || null,
           presetId: presetRow.id,
+          seasonGroup: WARDROBE_SEASONS.includes(rawIt.season_group) ? rawIt.season_group : (WARDROBE_SEASONS.includes(rawIt.seasonGroup) ? rawIt.seasonGroup : null),
+          occasion: WARDROBE_OCCASIONS.includes(rawIt.occasion) ? rawIt.occasion : null,
           giftedBy: 'user',
           giftedNote: `截图扒同款 · ${presetRow.name}`,
           status: addStatus,
@@ -4260,17 +4545,70 @@ router.post('/wardrobe/catalog/extract-save', requireAuth, async (req, res) => {
   }
 });
 
-// DELETE /api/wardrobe/catalog/presets/:presetId — 删除自定义服装预设（同步清理 R2/本地）
+async function deletePresetAssetsPool(removedRows = [], concurrency = 6) {
+  if (!removedRows.length) return 0;
+  const { deleteAsset } = await import('./storage.mjs');
+  let cursor = 0;
+  let assetDeletedCount = 0;
+  const workers = Array.from({ length: Math.min(concurrency, removedRows.length) }, async () => {
+    while (cursor < removedRows.length) {
+      const idx = cursor++;
+      const row = removedRows[idx];
+      if (!row?.imageRef) continue;
+      const okDel = await deleteAsset(row.imageRef).catch(() => false);
+      if (okDel) assetDeletedCount++;
+    }
+  });
+  await Promise.all(workers);
+  return assetDeletedCount;
+}
+
+// DELETE /api/wardrobe/catalog/presets/:presetId — 删除自定义服装预设（同步清理 R2 原图与 catalog JSON）
 router.delete('/wardrobe/catalog/presets/:presetId', requireAuth, async (req, res) => {
   const presetId = String(req.params.presetId || '').trim();
   const { deleteCustomOutfitPreset } = await import('./db.mjs');
   const removed = deleteCustomOutfitPreset(presetId);
   if (!removed) return err(res, '自定义服装预设不存在', 404);
-  if (removed.imageRef) {
-    const { deleteAsset } = await import('./storage.mjs');
-    deleteAsset(removed.imageRef).catch(() => {});
+  const { deleteAsset } = await import('./storage.mjs');
+  const assetDeleted = removed.imageRef
+    ? await deleteAsset(removed.imageRef).catch(() => false)
+    : false;
+  const { syncR2PresetCatalogsForIds } = await import('./pose_outfit_library.mjs');
+  const catalogSync = await syncR2PresetCatalogsForIds([removed.id]);
+  return ok(res, {
+    deleted: true,
+    id: removed.id,
+    asset_deleted: Boolean(assetDeleted),
+    catalog_synced: catalogSync.syncedKeys,
+  });
+});
+
+// POST /api/wardrobe/catalog/presets/batch-delete — 批量删除自定义服装预设（同步清理 R2 原图与 catalog JSON）
+router.post('/wardrobe/catalog/presets/batch-delete', requireAuth, async (req, res) => {
+  const rawIds = Array.isArray(req.body?.preset_ids) ? req.body.preset_ids : [];
+  const presetIds = [...new Set(rawIds.map(x => String(x || '').trim()).filter(Boolean))].slice(0, 250);
+  if (!presetIds.length) {
+    return err(res, '请至少选择 1 件灵感单品再删除', 400);
   }
-  return ok(res, { deleted: true, id: removed.id });
+  const { deleteCustomOutfitPreset } = await import('./db.mjs');
+  const removedRows = [];
+  const skippedIds = [];
+  for (const pid of presetIds) {
+    const removed = deleteCustomOutfitPreset(pid);
+    if (removed) removedRows.push(removed);
+    else skippedIds.push(pid);
+  }
+  const assetDeletedCount = await deletePresetAssetsPool(removedRows, 6);
+  const { syncR2PresetCatalogsForIds } = await import('./pose_outfit_library.mjs');
+  const catalogSync = await syncR2PresetCatalogsForIds(removedRows.map(r => r.id));
+  log('info', `[API] catalog presets batch delete deleted=${removedRows.length} assets=${assetDeletedCount} synced=${catalogSync.syncedKeys.join(',') || 'none'}`);
+  return ok(res, {
+    deleted_count: removedRows.length,
+    deleted_ids: removedRows.map(r => r.id),
+    skipped_ids: skippedIds,
+    asset_deleted_count: assetDeletedCount,
+    catalog_synced: catalogSync.syncedKeys,
+  });
 });
 
 // POST /api/companions/:id/wardrobe/preset — 从精选服装灵感库一键加入展示柜（自定义实图预设自动携带商品原图）
@@ -4284,11 +4622,11 @@ router.post('/companions/:id/wardrobe/preset', requireAuth, async (req, res) => 
   const status = ['wearing', 'owned', 'tryon_only'].includes(req.body?.status) ? req.body.status : 'wearing';
 
   const { isFullOutfitItem } = await import('./wardrobe.mjs');
-  const isFullOutfit = isFullOutfitItem(preset);
-  const isDress = /连衣裙|茶歇裙|礼服/.test(String(preset.name || ''));
+  const isFullOutfit = preset.slot === 'full_outfit' || isFullOutfitItem(preset);
+  const isDress = preset.slot === 'dress' || /连衣裙|茶歇裙|礼服/.test(String(preset.name || ''));
   const replaceAllWearing = status === 'wearing' && (req.body?.replace_wearing === true || isFullOutfit);
   const replaceSlots = status === 'wearing' && !replaceAllWearing && isDress
-    ? ['bottom_or_dress', 'top']
+    ? ['dress', 'top', 'bottom', 'full_outfit']
     : null;
 
   // 幂等去重：展柜里已有同一预设单品时不重复建档；点「立即穿上」则直接穿上已有单品
@@ -4346,6 +4684,124 @@ router.post('/companions/:id/wardrobe/preset', requireAuth, async (req, res) => 
   return ok(res, { item, preset, already_in_cabinet: false, replaced_all: replaceAllWearing }, 201);
 });
 
+// POST /api/companions/:id/wardrobe/presets/batch — 批量从服装灵感库收入展柜（并可选保存为套装）
+router.post('/companions/:id/wardrobe/presets/batch', requireAuth, async (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  const rawIds = Array.isArray(req.body?.preset_ids) ? req.body.preset_ids : [];
+  const presetIds = [...new Set(rawIds.map(x => String(x || '').trim()).filter(Boolean))].slice(0, 30);
+  if (!presetIds.length) {
+    return err(res, '请至少选择 1 件灵感单品再加入衣柜', 400);
+  }
+
+  const targetStatus = req.body?.status === 'wearing' ? 'wearing' : 'owned';
+  const saveAsSet = req.body?.save_as_set === true;
+  const { getOutfitPresetById } = await import('./pose_outfit_library.mjs');
+  const { isFullOutfitItem, saveWardrobeProductImage } = await import('./wardrobe.mjs');
+  const { readAssetBuffer } = await import('./storage.mjs');
+
+  const resultingItems = [];
+  const skippedIds = [];
+  let createdCount = 0;
+  let reusedCount = 0;
+
+  for (const presetId of presetIds) {
+    const preset = getOutfitPresetById(presetId);
+    if (!preset) {
+      skippedIds.push(presetId);
+      continue;
+    }
+    const existing = findWardrobeItemByPreset(id, preset);
+    if (existing) {
+      let targetItem = existing;
+      const backfill = {};
+      if (!existing.preset_id) backfill.presetId = preset.id;
+      if (!existing.source_public_url && preset.publicUrl) backfill.sourcePublicUrl = preset.publicUrl;
+      if (Object.keys(backfill).length) {
+        targetItem = updateWardrobeItem(id, existing.id, backfill) || existing;
+      }
+      resultingItems.push(targetItem);
+      reusedCount++;
+      continue;
+    }
+
+    let sourceImagePath = null;
+    if (preset.imageRef) {
+      try {
+        const asset = await readAssetBuffer(preset.imageRef);
+        if (asset?.buffer?.length) {
+          sourceImagePath = saveWardrobeProductImage(id, asset.buffer, asset.contentType || 'image/jpeg');
+        }
+      } catch (e) {
+        log('warn', `[API] batch preset image attach failed preset=${preset.id}: ${e.message}`);
+      }
+    }
+
+    const isFullOutfit = isFullOutfitItem(preset);
+    const tax = inferWardrobeTaxonomy(preset);
+    const item = createWardrobeItem({
+      companionId: id,
+      slot: preset.slot,
+      category: preset.category,
+      name: preset.name,
+      color: preset.color,
+      material: preset.material,
+      styleTags: preset.styleTags,
+      visualPrompt: preset.visualPrompt,
+      sourceImagePath,
+      sourcePublicUrl: preset.publicUrl || null,
+      presetId: preset.id,
+      seasonGroup: tax.seasonGroup,
+      occasion: tax.occasion,
+      isFullOutfit: isFullOutfit || tax.isFullOutfit,
+      giftedBy: 'user',
+      giftedNote: isFullOutfit ? `精选服装库 · 整套穿搭 · ${preset.name}` : `精选服装库 · ${preset.name}`,
+      status: 'owned',
+    });
+    if (item) {
+      resultingItems.push(item);
+      createdCount++;
+    }
+  }
+
+  let createdSet = null;
+  if (saveAsSet && resultingItems.length > 0) {
+    const reqSeason = WARDROBE_SEASONS.includes(req.body?.season_group) ? req.body.season_group : null;
+    const reqOccasion = WARDROBE_OCCASIONS.includes(req.body?.occasion) ? req.body.occasion : null;
+    const rawName = typeof req.body?.set_name === 'string' ? req.body.set_name.trim() : '';
+    const fallbackName = resultingItems.slice(0, 3).map(it => it.name).join(' + ').slice(0, 58) || '灵感组合套装';
+    createdSet = createWardrobeOutfitSet({
+      companionId: id,
+      name: rawName || fallbackName,
+      seasonGroup: reqSeason,
+      occasion: reqOccasion,
+      preferredImageProfileId: req.body?.preferred_image_profile_id || null,
+      itemIds: resultingItems.map(it => it.id),
+      createdBy: 'user',
+    });
+    if (createdSet && targetStatus === 'wearing') {
+      const worn = wearWardrobeOutfitSet(id, createdSet.id);
+      if (worn?.set) createdSet = worn.set;
+    }
+  } else if (targetStatus === 'wearing' && resultingItems.length > 0) {
+    for (let i = 0; i < resultingItems.length; i++) {
+      const updated = wearWardrobeItem(id, resultingItems[i].id, {
+        replaceAllWearing: i === 0,
+      });
+      if (updated) resultingItems[i] = updated;
+    }
+  }
+
+  log('info', `[API] wardrobe presets batch companion=${id} created=${createdCount} reused=${reusedCount} skipped=${skippedIds.length} set=${createdSet?.id || 'none'}`);
+  return ok(res, {
+    items: resultingItems,
+    created_count: createdCount,
+    reused_count: reusedCount,
+    skipped_ids: skippedIds,
+    set: createdSet,
+  }, 201);
+});
+
 // POST /api/companions/:id/wardrobe/outfit-tryon
 // 多部位叠穿 / 整套 OOTD 大片（默认取当前所有 wearing 单品，也支持传 item_ids 自由组合与 pose_id 控姿）
 router.post('/companions/:id/wardrobe/outfit-tryon', requireAuth, async (req, res) => {
@@ -4357,18 +4813,22 @@ router.post('/companions/:id/wardrobe/outfit-tryon', requireAuth, async (req, re
       : [];
     const targetItems = rawIds.length > 0
       ? rawIds.map(itemId => getWardrobeItem(id, itemId)).filter(Boolean)
-      : listWardrobeItems(id, { status: 'wearing', limit: 6 });
+      : listWardrobeItems(id, { status: 'wearing', limit: 30 });
     if (!targetItems.length) {
       return err(res, '请先穿上或勾选至少一件藏品再拍叠穿照', 400);
     }
     const poseId = typeof req.body?.pose_id === 'string' && req.body.pose_id.trim() ? req.body.pose_id.trim() : null;
     const expressionId = typeof req.body?.expression_id === 'string' && req.body.expression_id.trim() ? req.body.expression_id.trim() : null;
+    const imageProfileId = typeof req.body?.image_profile_id === 'string' && req.body.image_profile_id.trim()
+      ? req.body.image_profile_id.trim()
+      : null;
     const { generateOutfitTryonImage } = await import('./wardrobe.mjs');
     const result = await generateOutfitTryonImage(c, targetItems, {
       primaryItemId: targetItems[0].id,
       filePrefix: 'outfit',
       poseId,
       expressionId,
+      imageProfileId,
     });
     return ok(res, {
       item: result.item,
@@ -4376,6 +4836,8 @@ router.post('/companions/:id/wardrobe/outfit-tryon', requireAuth, async (req, re
       caption: result.caption,
       shot_mode: result.shotMode,
       ref_count: result.refCount,
+      pass_count: result.passCount || 1,
+      image_profile_id: result.imageProfileId || 'default',
       has_face_ref: result.hasFaceRef,
       expression_id: result.expressionId || null,
       expression_label: result.expressionLabel || null,
@@ -4413,14 +4875,19 @@ router.post('/companions/:id/wardrobe/:itemId/tryon', requireAuth, async (req, r
     const poseId = typeof req.body?.pose_id === 'string' && req.body.pose_id.trim() ? req.body.pose_id.trim() : null;
     const expressionId = typeof req.body?.expression_id === 'string' && req.body.expression_id.trim() ? req.body.expression_id.trim() : null;
     const preferFullBody = Boolean(req.body?.prefer_full_body);
+    const imageProfileId = typeof req.body?.image_profile_id === 'string' && req.body.image_profile_id.trim()
+      ? req.body.image_profile_id.trim()
+      : null;
     const { generateWardrobeTryonImage } = await import('./wardrobe.mjs');
-    const result = await generateWardrobeTryonImage(c, item, { composeWithWearing, poseId, expressionId, preferFullBody });
+    const result = await generateWardrobeTryonImage(c, item, { composeWithWearing, poseId, expressionId, preferFullBody, imageProfileId });
     return ok(res, {
       item: result.item,
       items: result.items,
       caption: result.caption,
       shot_mode: result.shotMode,
       ref_count: result.refCount,
+      pass_count: result.passCount || 1,
+      image_profile_id: result.imageProfileId || 'default',
       has_face_ref: result.hasFaceRef,
       expression_id: result.expressionId || null,
       expression_label: result.expressionLabel || null,
@@ -6393,6 +6860,7 @@ router.post('/admin/regenerate-password', requireAdmin, (req, res) => {
 // 创建并启动 Express
 // ─────────────────────────────────────────────────────────────────────────────
 export function startApiServer() {
+  refreshLiveWeatherQuietly();
   const app  = express();
   const port = Number(process.env.API_PORT) || 3000;
 

@@ -101,14 +101,15 @@ export async function generateImage(prompt, {
   inputFidelity = null,
   background = null,
   skipBeautify = false,
+  imageProfileId = null,
 } = {}) {
   const _t0 = Date.now();
   try {
-    const r = await imageGenerate(prompt, { size, referenceImage, model, inputFidelity, background, skipBeautify });
-    recordAiUsageEvent({ provider: process.env.IMAGE_PROVIDER, model: process.env.IMAGE_MODEL, capability: 'image', images: 1, latencyMs: Date.now() - _t0, status: 'ok' });
+    const r = await imageGenerate(prompt, { size, referenceImage, model, inputFidelity, background, skipBeautify, imageProfileId });
+    recordAiUsageEvent({ provider: process.env.IMAGE_PROVIDER, model: model || process.env.IMAGE_MODEL, capability: 'image', images: 1, latencyMs: Date.now() - _t0, status: 'ok' });
     return r;
   } catch (e) {
-    recordAiUsageEvent({ provider: process.env.IMAGE_PROVIDER, model: process.env.IMAGE_MODEL, capability: 'image', images: 0, latencyMs: Date.now() - _t0, status: 'error' });
+    recordAiUsageEvent({ provider: process.env.IMAGE_PROVIDER, model: model || process.env.IMAGE_MODEL, capability: 'image', images: 0, latencyMs: Date.now() - _t0, status: 'error' });
     throw e;
   }
 }

@@ -416,8 +416,11 @@
   };
 
   const SLOT_FALLBACK_SVG = {
+    full_outfit: OUTFIT_SVG.preset_french_dress,
     top: OUTFIT_SVG.preset_mist_hoodie,
     outerwear: OUTFIT_SVG.preset_camel_coat,
+    bottom: OUTFIT_SVG.preset_plaid_skirt,
+    dress: OUTFIT_SVG.preset_french_dress,
     bottom_or_dress: OUTFIT_SVG.preset_french_dress,
     shoes: OUTFIT_SVG.preset_white_sneakers,
     bag: OUTFIT_SVG.preset_underarm_bag,

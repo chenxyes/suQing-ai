@@ -9,14 +9,17 @@
  * 约束：零禁用词，所有描述均为安全日常服饰与自然姿势。
  */
 import {
+  getDb,
   listCustomPoses,
   getCustomPoseById,
   listCustomOutfitPresets,
   getCustomOutfitPresetById,
   listCustomExpressions,
   getCustomExpressionById,
+  inferWardrobeTaxonomy,
 } from './db.mjs';
-import { getStorageStatus } from './storage.mjs';
+import { getStorageStatus, getR2Config, isR2Configured, r2PutObject } from './storage.mjs';
+import { log } from './logger.mjs';
 
 export const SOLO_POSES = Object.freeze([
   {
@@ -246,8 +249,8 @@ export const OUTFIT_PRESETS = Object.freeze([
   },
   {
     id: 'preset_plaid_skirt',
-    slot: 'bottom_or_dress',
-    category: '裙子',
+    slot: 'bottom',
+    category: '半身裙',
     name: '藏青格纹百褶短裙',
     color: '藏青格纹',
     material: 'TR面料',
@@ -311,8 +314,8 @@ export const OUTFIT_PRESETS = Object.freeze([
   },
   {
     id: 'preset_french_dress',
-    slot: 'bottom_or_dress',
-    category: '裙子',
+    slot: 'dress',
+    category: '连衣裙',
     name: '奶杏色法式碎花茶歇裙',
     color: '奶杏色',
     material: '轻盈雪纺',
@@ -324,7 +327,7 @@ export const OUTFIT_PRESETS = Object.freeze([
   },
   {
     id: 'preset_wide_jeans',
-    slot: 'bottom_or_dress',
+    slot: 'bottom',
     category: '裤子',
     name: '复古浅蓝高腰直筒牛仔裤',
     color: '复古浅蓝',
@@ -534,7 +537,11 @@ export function listOutfitPresets({ slot = null } = {}) {
   try {
     custom = listCustomOutfitPresets(slot || null);
   } catch { /* db may not be initialized */ }
-  const builtIn = slot ? OUTFIT_PRESETS.filter(p => p.slot === slot) : [...OUTFIT_PRESETS];
+  const builtIn = slot === 'bottom_or_dress'
+    ? OUTFIT_PRESETS.filter(p => p.slot === 'bottom' || p.slot === 'dress')
+    : slot
+      ? OUTFIT_PRESETS.filter(p => p.slot === slot)
+      : [...OUTFIT_PRESETS];
   return [...custom, ...builtIn];
 }
 
@@ -575,6 +582,16 @@ function serializePresetForCatalog(p) {
   const previewUrl = isCustom
     ? (p.publicUrl || `/api/wardrobe/catalog/asset/preset/${encodeURIComponent(p.id)}`)
     : (p.previewUrl || null);
+  const tax = inferWardrobeTaxonomy({
+    slot: p.slot,
+    category: p.category,
+    name: p.name,
+    material: p.material,
+    styleTags: p.styleTags,
+    visualPrompt: p.visualPrompt,
+    seasonGroup: p.seasonGroup || p.season_group || null,
+    occasion: p.occasion || null,
+  });
   return {
     id: p.id,
     slot: p.slot,
@@ -591,6 +608,9 @@ function serializePresetForCatalog(p) {
     authRequired: Boolean(isCustom && !p.publicUrl),
     extractedMode: p.extractedMode || null,
     isCustom,
+    seasonGroup: tax.seasonGroup,
+    occasion: tax.occasion,
+    isFullOutfit: Boolean(tax.isFullOutfit),
   };
 }
 
@@ -611,6 +631,55 @@ function serializeExpressionForCatalog(e) {
     authRequired: !e.publicUrl,
     isCustom: true,
   };
+}
+
+const R2_PRESET_CATALOG_DEFS = Object.freeze([
+  { matchPrefix: 'fs_', sqlLike: 'fs_%', key: 'catalog/fashionstylist_presets.json' },
+  { matchPrefix: 'pv_', sqlLike: 'pv_%', key: 'catalog/polyvore_spring_summer_presets.json' },
+  { matchPrefix: 'pw_cos_', sqlLike: 'pw_cos_%', key: 'catalog/posewear_costumes.json' },
+]);
+
+/**
+ * 删/改 custom_outfit_presets 后，把受影响的 R2 catalog/*.json 按当前 SQLite 余量重写同步，
+ * 避免本地清理后未来重新执行 import_r2_wardrobe_catalog.mjs 时把已删单品导回。
+ */
+export async function syncR2PresetCatalogsForIds(deletedIds = [], deps = {}) {
+  const ids = Array.isArray(deletedIds)
+    ? deletedIds.map(x => String(x || '').trim()).filter(Boolean)
+    : [];
+  const defs = R2_PRESET_CATALOG_DEFS.filter(def => ids.some(id => id.startsWith(def.matchPrefix)));
+  if (!defs.length) {
+    return { syncedKeys: [], failedKeys: [] };
+  }
+
+  const checkConfigured = deps.isR2Configured || isR2Configured;
+  if (!checkConfigured()) {
+    return { syncedKeys: [], failedKeys: [], skipped: 'r2_unconfigured' };
+  }
+
+  const readConfig = deps.getR2Config || getR2Config;
+  const putObject = deps.r2PutObject || r2PutObject;
+  const readDb = deps.getDb || getDb;
+  const r2Cfg = readConfig();
+  const db = readDb();
+
+  const syncedKeys = [];
+  const failedKeys = [];
+  for (const def of defs) {
+    try {
+      const items = db.prepare('SELECT * FROM custom_outfit_presets WHERE id LIKE ? ORDER BY rowid ASC').all(def.sqlLike);
+      const payload = Buffer.from(
+        JSON.stringify({ updated_at: new Date().toISOString(), count: items.length, items }, null, 2),
+        'utf8',
+      );
+      await putObject(def.key, payload, 'application/json; charset=utf-8', r2Cfg);
+      syncedKeys.push(def.key);
+    } catch (e) {
+      failedKeys.push(def.key);
+      log('warn', `[PoseOutfitLibrary] R2 catalog sync failed key=${def.key}: ${e?.message || e}`);
+    }
+  }
+  return { syncedKeys, failedKeys };
 }
 
 export function getPoseAndOutfitCatalog() {
