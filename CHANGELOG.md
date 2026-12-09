@@ -4,6 +4,32 @@
 
 ---
 
+## [Unreleased] - 2026-12-09
+
+### Performance
+- **热路径性能优化与并发 CI 运行器（`src/db.mjs`、`src/memory_vectors.mjs`、`src/memory_retrieval.mjs`、`src/memory_v2.mjs`、`src/text_similarity.mjs`、`src/inbound_dedup.mjs`、`src/intent_dedup.mjs`、`scripts/bench_perf.mjs`、`scripts/run_ci_parallel.mjs`）**：
+  - 引入 per-DB `WeakMap` 预处理语句缓存、`PRAGMA data_version` 跨进程读缓存同步、覆盖索引及 `getRecentHistory` `UNION ALL` 查询优化；并删除 `src/db.mjs` 中 24 个零调用死导出。
+  - 引入 `Float32Array` 二进制向量编解码（兼容历史 JSON 字符串向量）、L2 模长与元数据缓存、4× 展开点积及部分 Top-K 选优，结合打包整数 n-gram 哈希、长度剪枝与 LRU 缓存加速文本相似度/去重链路；`scripts/bench_perf.mjs` 实测实现 `mem.storedMemoryVector` **279.4×**、`db.companionRead` **56.0×**、`text.findCollision` **49.5×**、`text.normalizeForSim` **46.3×**、`mem.recallMemoriesSemanticDb` **38.1×**、`mem.recallMemoriesHybridDb` **23.7×** 等大幅加速。
+  - 新增并发 CI 运行器 `scripts/run_ci_parallel.mjs`，将 121 项 CI 检查串行 `54.78s` 压缩至并行 `8.36s`（**6.55×**；含语法与 ESLint 全量 122 项 `9.81s` 全部通过）。
+
+### Changed
+- **安全代码瘦身与公共抽象（`src/api.mjs`、`src/utils/common.mjs`、`src/providers/image.mjs`、`src/voice_pipeline.mjs`、`public/app/shared.js`、`public/app/glass.css`、`scripts/lib/test_helpers.mjs` 等）**：
+  - 清理 29 个未被引用的历史临时/沙箱/一次性脚本（`-3,234 LOC`），移除 `src/voice_pipeline.mjs` 死 `wx-voice/SILK` 链路及各模块零调用导出，并在 10 个测试脚本中抽离统一脚手架 `scripts/lib/test_helpers.mjs`。
+  - 抽取服务端公共工具 `src/utils/common.mjs`（统一 `parseLooseJson`、DataURL 解码等）、合并 `src/providers/image.mjs` 生图链与 `src/api.mjs` 路由鉴权包装（`requireOwnedCompanionRoute` 等，保留全部 221 条 API 路由与 `field-drift` 契约），并将前端通用鉴权/API/Toast/样式收拢至 `public/app/shared.js` 与 `public/app/glass.css`（全量 25 个前端页面与 122/122 CI 检查零破坏）。
+
+### Fixed
+- **情绪状态机边界与 NaN 防护修复（`src/emotion_state.mjs`）**：
+  - 修复 `updateEmotionFromIdle()` 在空闲时长 `>=1440m` 时仍把低于阶段下限的 `trust` / `security` 向上拉升或出现 `+1` 正抖动的残留因果倒置 Bug（现严格仅允许向下漂移且不高于当前值）；
+  - 为 `clamp()` 及情绪维度读写补齐 `Number.isFinite` 校验与回退默认值，防止 `NaN`/`Infinity` 穿透持久化污染状态。
+
+### Added
+- **全量历史 Bug 属性测试套件（`scripts/property_tests/`）**：
+  - 构建零依赖确定性 PRNG + 自动收缩引擎 `scripts/property_tests/pbt.mjs` 及 7 个域测试套件（入口 `scripts/property_tests/run_all.mjs`），将自项目初期以来的全部 `31` 类历史修复 Bug（`BC-01..BC-31`）转化为 `60` 条属性测试（单轮 `8,910` 次校验，`60/60 PASS`）。
+- **隐式不变量形式化验证与反例见证库（`scripts/invariants/`、`docs/INVARIANTS_AND_PROOFS.md`）**：
+  - 提取 5 大核心子系统 `33` 条隐式不变量并落地可执行验证套件 `scripts/invariants/verify_all.mjs`（`17` 条形式化验证 `PROVED`，`16` 条构造出确定性最小反例 `REFUTED (COUNTEREXAMPLE)`，`FAILED=0`），覆盖情绪/关系状态机、安全/隐私/SSRF 防护、记忆溯源与向量隔离、去重/时区调度及衣橱/天气/出图回复管线。
+
+---
+
 ## [Unreleased] - 2026-12-05
 
 ### Added
