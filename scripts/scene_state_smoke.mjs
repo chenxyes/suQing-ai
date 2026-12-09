@@ -4,17 +4,15 @@
  * 根因：current_scene 字段存在却从不自动更新→stale"在家"反客为主，
  * 密聊下真场景滑出 16 行窗口后 LLM 凭空编场景。修法搭车 extractAndSaveMemories 的 LLM pass 自动更新。
  */
-process.env.DB_PATH = '/tmp/scene_state_smoke.db';
-import { unlinkSync } from 'node:fs';
-for (const suf of ['', '-wal', '-shm']) { try { unlinkSync(process.env.DB_PATH + suf); } catch {} }
+import { createCheckRunner, createTempEnv } from './lib/test_helpers.mjs';
 
+const { cleanup } = createTempEnv('scene-state-');
 const { getDb, patchCompanion, getCompanionById, saveOpenLoop } = await import('../src/db.mjs');
 const { applySceneUpdate, resetScenesForNewDay } = await import('../src/memory.mjs');
 const { buildOpenLoopsHint } = await import('../src/open_loops.mjs');
 const { buildSystemPrompt } = await import('../src/companion.mjs');
 
-let pass = 0, fail = 0;
-const ok = (c, n) => { if (c) { pass++; } else { fail++; console.log('  ✗', n); } };
+const { ok, finish } = createCheckRunner('scene_state_smoke');
 const db = getDb();
 db.pragma('foreign_keys = OFF');
 db.prepare("INSERT INTO companions (id, user_id, bot_id, name) VALUES (1,1,'b','溪语')").run();
@@ -71,6 +69,4 @@ const farTurns = Array.from({ length: 16 }, (_, i) => ({ role: i % 2 ? 'assistan
 p = buildSystemPrompt(comp(), { promptMode: 'reply', recentTurns: farTurns });
 ok(/最近场景记录[^\n]*图书馆/.test(p), '#324回归：场景滑出 16 行窗口后 current_scene 仍注入图书馆（不再编"麻辣香锅"）');
 
-for (const suf of ['', '-wal', '-shm']) { try { unlinkSync(process.env.DB_PATH + suf); } catch {} }
-console.log(`scene_state_smoke: ${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+finish(cleanup);

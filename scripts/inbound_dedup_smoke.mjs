@@ -12,15 +12,14 @@
  *
  * 另：协议重推拦截（同 sender+内容+同 wx_create_time）/ 退化短窗 / fail-open。
  */
-process.env.DB_PATH = '/tmp/inbound_dedup_smoke.db';
-import { unlinkSync, readFileSync } from 'node:fs';
-for (const suf of ['', '-wal', '-shm']) { try { unlinkSync(process.env.DB_PATH + suf); } catch {} }
+import { readFileSync } from 'node:fs';
+import { createCheckRunner, createTempEnv } from './lib/test_helpers.mjs';
 
+const { cleanup } = createTempEnv('inbound-dedup-');
 const { stripCurrentTurnFromHistory, isProtocolDuplicate } = await import('../src/inbound_dedup.mjs');
 const { saveMessage, findRecentInboundCandidate, getDb } = await import('../src/db.mjs');
 
-let pass = 0, fail = 0;
-const ok = (cond, name) => { if (cond) { pass++; } else { fail++; console.log('  ✗', name); } };
+const { ok, finish } = createCheckRunner('inbound_dedup_smoke');
 
 const NOW = Date.now();
 const iso = (msAgo) => new Date(NOW - msAgo).toISOString().replace('T', ' ').slice(0, 19);
@@ -105,6 +104,4 @@ ok(bot.includes('isProtocolDuplicate(') && bot.includes("log('error', `[InboundD
    'bot.mjs 接收段已挂协议查重且命中走 [ERROR]（进 digest 签名段）');
 ok(bot.includes('wxCreateTime: msg.createTime'), 'saveMessage 已传微信侧 create_time');
 
-console.log(`\ninbound_dedup_smoke: ${pass} passed, ${fail} failed`);
-for (const suf of ['', '-wal', '-shm']) { try { unlinkSync(process.env.DB_PATH + suf); } catch {} }
-process.exit(fail ? 1 : 0);
+finish(cleanup);

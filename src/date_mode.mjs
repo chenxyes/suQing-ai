@@ -37,6 +37,7 @@ import {
 import { embedTextWithDescriptor } from './providers/embedding.mjs';
 import { generateImage } from './ai.mjs';
 import { ensureVisualIdentity, buildIdentityPrompt } from './visual_identity.mjs';
+import { decodeDataUrlImage, mimeFromImagePath, fetchImageOutputBuffer } from './utils/common.mjs';
 import { ANTI_COLLAGE_PROMPT } from './photo_sender.mjs';
 import { resolveWardrobeImagePath } from './wardrobe.mjs';
 import {
@@ -570,24 +571,6 @@ export async function settleDateSession(companionId, {
   };
 }
 
-function mimeFromFilePath(filePath = '') {
-  if (/\.png$/i.test(filePath)) return 'image/png';
-  if (/\.webp$/i.test(filePath)) return 'image/webp';
-  return 'image/jpeg';
-}
-
-async function decodeImageUrlToBuffer(rawUrl) {
-  if (!rawUrl || typeof rawUrl !== 'string') return null;
-  const dm = rawUrl.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
-  if (dm) {
-    return { buffer: Buffer.from(dm[2], 'base64'), mime: dm[1].toLowerCase() };
-  }
-  const resp = await fetch(rawUrl);
-  if (!resp.ok) throw new Error(`download generated photo HTTP ${resp.status}`);
-  const mime = (resp.headers.get('content-type') || 'image/png').split(';')[0].trim().toLowerCase();
-  return { buffer: Buffer.from(await resp.arrayBuffer()), mime };
-}
-
 const DATE_EXPRESSION_POOL = [
   'bright genuine open-mouth laugh showing her upper teeth with happily crinkled crescent eyes, candid lively date atmosphere',
   'playfully winking one eye while smiling brightly toward the camera, slight playful head tilt and relaxed hand gesture',
@@ -731,7 +714,7 @@ export async function generateDatePhoto(companion, session = null, {
     try {
       // 传完整未裁切人物定妆照（杜绝三视图/全身图被裁成侧脸导致不像！）
       const rawFace = fs.readFileSync(visual.referenceImagePath);
-      refDataUrls.push(`data:${mimeFromFilePath(visual.referenceImagePath)};base64,${rawFace.toString('base64')}`);
+      refDataUrls.push(`data:${mimeFromImagePath(visual.referenceImagePath, 'image/jpeg')};base64,${rawFace.toString('base64')}`);
       hasCompanionRef = true;
     } catch (e) {
       log('warn', `[DateMode] read companion ref failed: ${e.message}`);
@@ -745,7 +728,7 @@ export async function generateDatePhoto(companion, session = null, {
     if (userRef?.fullPath && fs.existsSync(userRef.fullPath)) {
       try {
         const rawUser = fs.readFileSync(userRef.fullPath);
-        refDataUrls.push(`data:${mimeFromFilePath(userRef.fullPath)};base64,${rawUser.toString('base64')}`);
+        refDataUrls.push(`data:${mimeFromImagePath(userRef.fullPath, 'image/jpeg')};base64,${rawUser.toString('base64')}`);
         hasUserRef = true;
       } catch (e) {
         log('warn', `[DateMode] read user ref failed: ${e.message}`);
@@ -817,7 +800,7 @@ export async function generateDatePhoto(companion, session = null, {
       if (itemRef && fs.existsSync(itemRef)) {
         try {
           const buf = fs.readFileSync(itemRef);
-          refDataUrls.push(`data:${mimeFromFilePath(itemRef)};base64,${buf.toString('base64')}`);
+          refDataUrls.push(`data:${mimeFromImagePath(itemRef, 'image/jpeg')};base64,${buf.toString('base64')}`);
           outfitBindings.push({
             imageIndex: refDataUrls.length,
             desc: String(it.visual_prompt || `${it.color || ''} ${it.name || ''}`.trim() || 'worn garment').trim(),
@@ -867,7 +850,9 @@ export async function generateDatePhoto(companion, session = null, {
     inputFidelity: 'high',
     skipBeautify: true,
   });
-  const decoded = await decodeImageUrlToBuffer(rawUrl);
+  const decoded = typeof rawUrl === 'string' && rawUrl
+    ? (decodeDataUrlImage(rawUrl) || await fetchImageOutputBuffer(rawUrl, { errorPrefix: 'download generated photo' }))
+    : null;
   if (!decoded?.buffer?.length) {
     return { ok: false, error: 'image_generation_failed' };
   }

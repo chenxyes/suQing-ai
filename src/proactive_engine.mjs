@@ -158,20 +158,6 @@ export function computeProactiveMotivation(companion, context = {}) {
   return Math.min(100, Math.max(0, motivation));
 }
 
-/** 调试用：返回 motivation 的全部因子拆解 */
-export function debugMotivationFactors(companion, context = {}) {
-  const now = context.now || new Date();
-  const emotion = getEmotionStateWithDefaults(companion.id);
-  return {
-    base_time: computeTimeBaseScore(now),
-    emotion_multiplier: computeEmotionMultiplier(emotion),
-    schedule_multiplier: computeScheduleMultiplier(companion.id, now),
-    final: computeProactiveMotivation(companion, context),
-    emotion_snapshot: { mood: emotion.mood, dep: emotion.dependency, sec: emotion.security, poss: emotion.possessiveness },
-    hour: now.getHours(),
-  };
-}
-
 // ─── Anti-spam backoff ────────────────────────────────────────────────────────
 
 export function shouldBackoffProactive(companion, context = {}) {
@@ -227,17 +213,6 @@ export function shouldBackoffProactive(companion, context = {}) {
 }
 
 // ─── Trigger selection ────────────────────────────────────────────────────────
-
-const _TRIGGER_TYPES = [
-  'morning_greeting',
-  'goodnight',
-  'idle_miss',
-  'share_thought',
-  'check_in',
-  'recall_memory',
-  'emotion_driven',
-  'schedule_item',
-];
 
 export function selectProactiveTrigger(companion, context = {}) {
   const hour = new Date().getHours();

@@ -12,14 +12,13 @@
  *   - 全链失败响：[PhotoPromise] 走 [ERROR]（静态断言）
  *   - 改期履约：proactive deliverPhotoPromiseMakeup 接线
  */
-process.env.DB_PATH = '/tmp/photo_promise_smoke.db';
-import { unlinkSync, readFileSync } from 'node:fs';
-for (const suf of ['', '-wal', '-shm']) { try { unlinkSync(process.env.DB_PATH + suf); } catch {} }
+import { readFileSync } from 'node:fs';
+import { createCheckRunner, createTempEnv } from './lib/test_helpers.mjs';
 
+const { cleanup } = createTempEnv('photo-promise-');
 const { getDb, saveOpenLoop, listDueHerPromises, markHerPromiseDelivered } = await import('../src/db.mjs');
 
-let pass = 0, fail = 0;
-const ok = (cond, name) => { if (cond) { pass++; } else { fail++; console.log('  ✗', name); } };
+const { ok, finish } = createCheckRunner('photo_promise_smoke');
 
 const db = getDb();
 db.pragma('foreign_keys = OFF');
@@ -77,6 +76,4 @@ ok(pro.includes('deliverPhotoPromiseMakeup') && pro.includes('listDueHerPromises
 ok(pro.includes('markHerPromiseDelivered(promise.id') && pro.includes('喏 补给你的'),
    '补发成功 markHerPromiseDelivered + "喏 补给你的"');
 
-console.log(`\nphoto_promise_smoke: ${pass} passed, ${fail} failed`);
-for (const suf of ['', '-wal', '-shm']) { try { unlinkSync(process.env.DB_PATH + suf); } catch {} }
-process.exit(fail ? 1 : 0);
+finish(cleanup);

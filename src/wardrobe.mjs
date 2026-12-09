@@ -10,6 +10,7 @@
 
 import path from 'node:path';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { parseLooseJson, decodeDataUrlImage, mimeFromImagePath, fetchImageOutputBuffer } from './utils/common.mjs';
 import {
   WARDROBE_SLOTS,
   WARDROBE_INNER_SLOTS,
@@ -272,20 +273,6 @@ const WARDROBE_VISION_PROMPT = `你是时尚穿搭单品解析助手。查看这
 
 const FULL_OUTFIT_TEXT_RE = /一套|整套|套装|全身穿搭|搭配一套/u;
 
-function parseVisionJson(raw) {
-  if (!raw || typeof raw !== 'string') return null;
-  const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
-  const start = cleaned.indexOf('{');
-  const end = cleaned.lastIndexOf('}');
-  if (start < 0 || end <= start) return null;
-  try {
-    const obj = JSON.parse(cleaned.slice(start, end + 1));
-    return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : null;
-  } catch {
-    return null;
-  }
-}
-
 export async function analyzeWardrobeItem(buffer, mime = 'image/jpeg', userText = '', { recognize = recognizeImage } = {}) {
   const rawUserText = String(userText || '');
   const userSaysFullSet = FULL_OUTFIT_TEXT_RE.test(rawUserText);
@@ -295,7 +282,7 @@ export async function analyzeWardrobeItem(buffer, mime = 'image/jpeg', userText 
 
   try {
     const raw = await recognize(buffer, mime, { prompt: WARDROBE_VISION_PROMPT, timeoutMs: 45_000 });
-    const parsed = parseVisionJson(raw);
+    const parsed = parseLooseJson(raw, { objectOnly: true });
     if (parsed) {
       if (parsed.is_fashion_item === false) return { isFashionItem: false };
 
@@ -922,36 +909,23 @@ export async function runWardrobeDeliveryTick(now = new Date(), deps = {}) {
   return { delivered, notified };
 }
 
-function mimeFromFilePath(filePath) {
-  const ext = String(filePath || '').toLowerCase().match(/\.(png|jpe?g|webp|gif)$/)?.[1];
-  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
-  if (ext === 'webp') return 'image/webp';
-  return 'image/png';
-}
-
 async function persistGeneratedImage(urlOrDataUrl, companionId, filePrefix, visualRoot = DEFAULT_VISUAL_ROOT) {
   const dir = wardrobeDirFor(companionId, visualRoot);
   let buf;
-  let ext = 'png';
+  let ext;
   if (typeof urlOrDataUrl === 'string' && /^data:image\//i.test(urlOrDataUrl)) {
-    const m = urlOrDataUrl.match(/^data:image\/([a-z0-9.+-]+);base64,(.+)$/i);
-    if (!m) throw new Error('invalid generated data url');
-    ext = m[1].includes('jpeg') || m[1].includes('jpg') ? 'jpg' : m[1].includes('webp') ? 'webp' : 'png';
-    buf = Buffer.from(m[2], 'base64');
+    const decoded = decodeDataUrlImage(urlOrDataUrl);
+    if (!decoded) throw new Error('invalid generated data url');
+    ({ buffer: buf, ext } = decoded);
   } else if (typeof urlOrDataUrl === 'string' && /^https?:\/\//i.test(urlOrDataUrl)) {
-    const resp = await fetch(urlOrDataUrl, { signal: AbortSignal.timeout(45_000) });
-    if (!resp.ok) throw new Error(`download generated image HTTP ${resp.status}`);
-    const ct = resp.headers.get('content-type') || '';
-    if (ct.includes('jpeg') || ct.includes('jpg')) ext = 'jpg';
-    else if (ct.includes('webp')) ext = 'webp';
-    buf = Buffer.from(await resp.arrayBuffer());
+    ({ buffer: buf, ext } = await fetchImageOutputBuffer(urlOrDataUrl, { errorPrefix: 'download generated image' }));
   } else {
     throw new Error('unsupported image output');
   }
   if (!buf || buf.length < 128) throw new Error('generated image too small');
   const outPath = path.join(dir, `${filePrefix}_${Date.now()}.${ext}`);
   writeFileSync(outPath, buf);
-  const mirrored = await mirrorBufferToR2Quietly(`companions/${companionId}/wardrobe/${path.basename(outPath)}`, buf, mimeFromFilePath(outPath));
+  const mirrored = await mirrorBufferToR2Quietly(`companions/${companionId}/wardrobe/${path.basename(outPath)}`, buf, mimeFromImagePath(outPath));
   return { filePath: outPath, publicUrl: mirrored?.publicUrl || null };
 }
 
@@ -1241,12 +1215,8 @@ async function imageOutputToDataUrl(rawUrl) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) throw new Error('empty image output');
   if (/^data:image\//i.test(rawUrl)) return rawUrl.trim();
   if (/^https?:\/\//i.test(rawUrl)) {
-    const resp = await fetch(rawUrl, { signal: AbortSignal.timeout(45_000) });
-    if (!resp.ok) throw new Error(`download intermediate image HTTP ${resp.status}`);
-    const ct = (resp.headers.get('content-type') || 'image/png').split(';')[0].trim();
-    const mime = /^image\//i.test(ct) ? ct : 'image/png';
-    const buf = Buffer.from(await resp.arrayBuffer());
-    return `data:${mime};base64,${buf.toString('base64')}`;
+    const { buffer, mime } = await fetchImageOutputBuffer(rawUrl, { errorPrefix: 'download intermediate image' });
+    return `data:${mime};base64,${buffer.toString('base64')}`;
   }
   throw new Error('unsupported intermediate image format');
 }
@@ -1337,7 +1307,7 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
   if (visual?.referenceImagePath && existsSync(visual.referenceImagePath)) {
     try {
       const rawFace = readFileSync(visual.referenceImagePath);
-      faceDataUrl = `data:${mimeFromFilePath(visual.referenceImagePath)};base64,${rawFace.toString('base64')}`;
+      faceDataUrl = `data:${mimeFromImagePath(visual.referenceImagePath)};base64,${rawFace.toString('base64')}`;
       hasFaceRef = true;
     } catch (e) {
       log('warn', `[Wardrobe] 读取人物参考图失败: ${e.message}`);
@@ -1388,7 +1358,7 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
     if (it.source_image_path && existsSync(it.source_image_path)) {
       try {
         const rawItem = readFileSync(it.source_image_path);
-        itemImageCache.set(it.id, `data:${mimeFromFilePath(it.source_image_path)};base64,${rawItem.toString('base64')}`);
+        itemImageCache.set(it.id, `data:${mimeFromImagePath(it.source_image_path)};base64,${rawItem.toString('base64')}`);
         itemsWithImages.push(it);
       } catch (e) {
         log('warn', `[Wardrobe] 读取商品参考图失败 item=#${it.id}: ${e.message}`);

@@ -34,14 +34,9 @@
     }
     .memory-card { transition: box-shadow .15s; }
     .memory-card:hover { box-shadow: 0 6px 24px rgba(255,182,217,.25); }
-    .tag-btn {
-      padding:2px 10px; border-radius:20px; font-size:12px; cursor:pointer;
-      border:1px solid #e5e5e7; background:#fff; transition:all .15s;
-    }
-    .tag-btn.active { background:#FFB6D9; border-color:#FFB6D9; color:#fff; font-weight:600; }
-    .tag-btn:hover:not(.active) { border-color:#FFB6D9; color:#FF8FB8; }
   </style>
   <script src="/app/theme.js" defer></script>
+  <script src="/app/shared.js"></script>
 </head>
 <body class="min-h-screen font-sans text-ink">
 <a href="#main-content" class="skip-link">跳到主要内容</a>
@@ -220,14 +215,7 @@ async function init() {
 }
 
 // ─── API ─────────────────────────────────────────────────────────────────
-async function apiFetch(url, opts = {}) {
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...opts.headers },
-    ...opts,
-  });
-  if (res.status === 401) { localStorage.removeItem('xiyu_token'); location.href = '/app/auth.html'; return null; }
-  return res.json().catch(() => null);
-}
+const apiFetch = (url, opts = {}) => window.XiyuUI.apiFetchJson(url, { token, ...opts });
 
 async function memoryAction(memoryId, action, body = null) {
   const url = `/api/companions/${companionId}/memories/${memoryId}/${action}`;
@@ -451,18 +439,9 @@ function setLoading(v) {
   document.getElementById('loadingSpinner').classList.toggle('hidden', !v);
 }
 
-function showToast(msg) {
-  const el = document.getElementById('toast');
-  el.textContent = msg;
-  el.classList.remove('hidden');
-  clearTimeout(el._t);
-  el._t = setTimeout(() => el.classList.add('hidden'), 2400);
-}
-
-function escHtml(s) {
-  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-}
-function escAttr(s) { return escHtml(s).replace(/'/g,'&#039;'); }
+const showToast = (msg) => window.XiyuUI.showToast(msg, { duration: 2400 });
+const escHtml = window.XiyuUI.escapeHtml;
+const escAttr = window.XiyuUI.escapeAttr;
 
 // ─── 关系图谱预览 ──────────────────────────────────────────────────────────
 async function loadEventGraphPreview(cId) {

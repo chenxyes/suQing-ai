@@ -5,17 +5,16 @@
  *     ⑤合成消息 ≥8 字 + probe 标志真传入 ⑥空收件人→no_recipient 不发（报警器哑了显式 WARN）
  *     ⑦零污染（补充④）：真跑 playgroundChat(probe) 后，任何表 companion_id/user_id=-1 零行。
  */
-process.env.DB_PATH = '/tmp/playground_probe_smoke.db';
-process.env.ADMIN_ALERT_EMAIL = 'ops@example.com';
-process.env.INNER_OS_MODE = 'off';   // 零污染测仅需写点被 gate；inner-OS LLM 跳过加速（#310 形态另由告警逻辑测覆盖）
-import { unlinkSync } from 'node:fs';
-for (const suf of ['', '-wal', '-shm']) { try { unlinkSync(process.env.DB_PATH + suf); } catch {} }
+import { createCheckRunner, createTempEnv } from './lib/test_helpers.mjs';
 
+const { cleanup } = createTempEnv('playground-probe-', {
+  ADMIN_ALERT_EMAIL: 'ops@example.com',
+  INNER_OS_MODE: 'off',
+});
 const { getDb } = await import('../src/db.mjs');
 const { runPlaygroundProbe, PROBE_COMPANION_ID } = await import('../src/playground_probe.mjs');
 
-let pass = 0, fail = 0;
-const ok = (c, n) => { if (c) { pass++; } else { fail++; console.log('  ✗', n); } };
+const { ok, finish } = createCheckRunner('playground_probe_smoke');
 const mkAlert = () => { const mails = []; return { mails, fn: async (to, subject, text) => { mails.push({ to, subject, text }); } }; };
 
 // ── ① 接线类抛错（#310 形态：TypeError）→ 必告警 ───────────────────────────────
@@ -89,6 +88,4 @@ const mkAlert = () => { const mails = []; return { mails, fn: async (to, subject
   ok(leaked.length === 0, `⑦零污染：探针跑 2 次后无 companion_id/user_id=-1 残留（泄漏：${leaked.join(', ') || '无'}）`);
 }
 
-for (const suf of ['', '-wal', '-shm']) { try { unlinkSync(process.env.DB_PATH + suf); } catch {} }
-console.log(`playground_probe_smoke: ${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+finish(cleanup);

@@ -28,6 +28,7 @@
     .badge-ban { background:#FEF2F2; color:#DC2626; }
   </style>
   <script src="/app/theme.js" defer></script>
+  <script src="/app/shared.js"></script>
 </head>
 
 <body class="min-h-screen bg-cloud font-sans text-ink antialiased">
@@ -475,11 +476,7 @@
       document.getElementById('modal').classList.remove('hidden');
     });
 
-    function escapeHtml(s) {
-      return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
-        '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;',
-      }[c]));
-    }
+    const escapeHtml = window.XiyuUI.escapeHtml;
 
     // ─── 启动 ───
     if (getToken()) showMain(); else showLogin();

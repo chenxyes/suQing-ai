@@ -89,7 +89,6 @@ export const REGISTRY = {
   },
 };
 
-export const VISION_MODES = ['chat', 'social_screenshot'];
 
 const VISION_PROMPTS = {
   chat: [

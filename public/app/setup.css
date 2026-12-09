@@ -32,13 +32,10 @@ main { position: relative; z-index: 1; }
     0 4px 10px -4px rgba(255, 143, 184, 0.10);
 }
 .pill { background: #FFE8F2; color: #FF8FB8; padding: 2px 10px; border-radius: 9999px; font-size: 11px; font-weight: 600; }
-.pill-ok  { background: #E3F8E5; color: #28A745; }
-.pill-err { background: #FFE3E3; color: #D63B3B; }
 code, pre { font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace; }
 pre { background: #1D1D1F; color: #FAFAFA; padding: 14px 16px; border-radius: 12px; overflow-x: auto; font-size: 13px; line-height: 1.55; }
 a.link { color: #FF8FB8; font-weight: 600; }
 a.link:hover { color: #FF6FA3; text-decoration: underline; }
-.pkey { background: #FFE8F2; padding: 2px 6px; border-radius: 6px; font-size: 12px; color: #FF6FA3; font-family: monospace; }
 /* 步骤 tab — 仅在向导视图中使用 */
 .step-tab { cursor: default; border-bottom: 2px solid transparent; padding: 6px 2px; font-size: 13px; color: #86868B; transition: all .15s; white-space: nowrap; }
 .step-tab.active { border-color: #FF8FB8; color: #FF6FA3; font-weight: 700; }
@@ -61,7 +58,6 @@ select.input { appearance: none; background-image: url("data:image/svg+xml,%3Csv
 .msg-ok   { color: #28A745; font-size: 13px; }
 .msg-err  { color: #D63B3B; font-size: 13px; }
 .msg-info { color: #86868B; font-size: 13px; }
-.msg-warn { color: #B45309; font-size: 13px; }
 .gate-hint { font-size: 12px; color: #86868B; margin-top: 6px; }
 /* OAI-Compatible 快捷预设 chip */
 .chip {
@@ -94,9 +90,6 @@ select.input { appearance: none; background-image: url("data:image/svg+xml,%3Csv
 /* ── Step 2 Master-Detail（一竖列能力菜单 + 点击弹出右侧/下方配置详情） ──── */
 .setup-main {
   transition: max-width .28s cubic-bezier(.16,1,.3,1);
-}
-.setup-main.is-wide {
-  max-width: 58rem;
 }
 .s2-master-detail {
   display: flex;
@@ -197,12 +190,7 @@ html[data-theme="dark"] .s2-detail-close:hover {
   color: #FFB6D9; border-color: #FF8FB8; background: rgba(255, 143, 184, 0.14);
 }
 
-@keyframes spin { to { transform: rotate(360deg); } }
-
 /* ── Setup 向导暗色模式补充 ──────────────────────────────────────────────── */
-html[data-theme="dark"] .pkey { background: rgba(255, 143, 184, 0.16); color: #FFB6D9; }
-html[data-theme="dark"] .pill-ok { background: rgba(34, 197, 94, 0.18); color: #4ADE80; }
-html[data-theme="dark"] .pill-err { background: rgba(244, 63, 94, 0.18); color: #FB7185; }
 html[data-theme="dark"] .step-tab { color: #A0A0A8; }
 html[data-theme="dark"] .step-tab.active { color: #FFB6D9; border-color: #FF8FB8; }
 html[data-theme="dark"] .step-tab.done { color: #4ADE80; }
@@ -216,6 +204,5 @@ html[data-theme="dark"] .qr-frame { background: linear-gradient(135deg, rgba(255
 html[data-theme="dark"] .success-circle { background: rgba(34, 197, 94, 0.18); color: #4ADE80; }
 html[data-theme="dark"] .msg-ok { color: #4ADE80; }
 html[data-theme="dark"] .msg-err { color: #FB7185; }
-html[data-theme="dark"] .msg-warn { color: #FBBF24; }
 html[data-theme="dark"] .msg-info,
 html[data-theme="dark"] .gate-hint { color: #A0A0A8; }

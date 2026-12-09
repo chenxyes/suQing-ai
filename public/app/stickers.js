@@ -321,16 +321,11 @@
       editingId: null,
     };
 
-    function toast(msg, kind = 'ok') {
-      const el = $('#stk-toast');
-      if (!el) return;
-      el.textContent = msg;
-      el.className = 'fixed top-16 left-1/2 -translate-x-1/2 z-[10002] px-5 py-2.5 rounded-full text-[13px] font-semibold shadow-card ' + (
-        kind === 'err' ? 'bg-rose-50 text-rose-600 border border-rose-200' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-      );
-      clearTimeout(el._t);
-      el._t = setTimeout(() => el.classList.add('hidden'), 2600);
-    }
+    const TOAST_CLASSES = {
+      err: 'fixed top-16 left-1/2 -translate-x-1/2 z-[10002] px-5 py-2.5 rounded-full text-[13px] font-semibold shadow-card bg-rose-50 text-rose-600 border border-rose-200',
+      ok: 'fixed top-16 left-1/2 -translate-x-1/2 z-[10002] px-5 py-2.5 rounded-full text-[13px] font-semibold shadow-card bg-emerald-50 text-emerald-700 border border-emerald-200',
+    };
+    const toast = (msg, kind = 'ok') => global.XiyuUI.showToast(msg, { id: 'stk-toast', duration: 2600, kind, classesByKind: TOAST_CLASSES });
 
     async function api(url, fetchOpts = {}) {
       const res = await fetch(url, {
@@ -495,14 +490,7 @@
       fileInput.value = '';
     });
 
-    function readAsDataUrl(file) {
-      return new Promise((resolve, reject) => {
-        const fr = new FileReader();
-        fr.onload = () => resolve(fr.result);
-        fr.onerror = () => reject(new Error('读取文件失败'));
-        fr.readAsDataURL(file);
-      });
-    }
+    const readAsDataUrl = (file) => global.XiyuUI.readFileAsDataUrl(file);
 
     async function handleFiles(fileList) {
       const files = Array.from(fileList);

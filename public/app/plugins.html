@@ -17,6 +17,7 @@
     .pill { display:inline-block; padding:2px 10px; border-radius:999px; font-size:11px; font-weight:600; }
   </style>
   <script src="/app/theme.js" defer></script>
+  <script src="/app/shared.js"></script>
 </head>
 <body class="min-h-screen bg-cloud font-sans text-ink antialiased">
 
@@ -89,14 +90,11 @@
 let companionId = '';
 let pluginsCache = [];
 
-function getToken() {
-  return localStorage.getItem('xiyu_token') || localStorage.getItem('jwt_token') || sessionStorage.getItem('jwt_token') || '';
-}
-
-function authHeaders(extra = {}) {
+const getToken = () => window.XiyuUI.readToken(true);
+const authHeaders = (extra = {}) => {
   const t = getToken();
   return { ...(t ? { Authorization: `Bearer ${t}` } : {}), ...extra };
-}
+};
 
 function showMsg(text, kind = 'info') {
   const el = document.getElementById('msgBox');

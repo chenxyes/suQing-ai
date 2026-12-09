@@ -90,7 +90,6 @@ export function detectTeaching(text = '') {
   return out.filter(o => { const k = `${o.kind}:${o.content}`; if (seen.has(k)) return false; seen.add(k); return true; });
 }
 
-export const KIND_LABEL = { nickname: '称呼', style: '说话风格', taboo: '雷区', pact: '约定', fact: '关于他', lexicon: '专属梗' };
 
 /** 当场确认：检测到教学时，让她自然答应 + 记住（注入这次 reply 的 prompt）。 */
 export function buildShapingConfirmHint(taught = []) {

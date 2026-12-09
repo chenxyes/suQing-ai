@@ -81,9 +81,6 @@ const ACHIEVEMENT_DEFINITIONS = [
 
 const DEFINITION_MAP = new Map(ACHIEVEMENT_DEFINITIONS.map(d => [d.key, d]));
 
-export function listAchievementDefinitions() {
-  return ACHIEVEMENT_DEFINITIONS;
-}
 
 /**
  * Check event and unlock matching achievements.

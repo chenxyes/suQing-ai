@@ -30,6 +30,7 @@ import {
 } from './db.mjs';
 import { applyMemoryDecayBatch } from './memory_v2.mjs';
 import { resetScenesForNewDay } from './memory.mjs';   // #324 失忆修：次日 00:30 场景清场（TTL）
+import { parseLooseJson } from './utils/common.mjs';
 import { runDailyReflectionForCompanion, runWeeklyReflectionForCompanion } from './reflection.mjs';
 import { formatReflectionRollup } from './reflection_heartbeat.mjs';
 import { generateDailyDiaryForCompanion, generateWeeklyDiaryForCompanion } from './diary.mjs';
@@ -445,7 +446,7 @@ ${worksScheduleHint}
 
   // 给足 max_tokens — 中文日程 8-12 项 + 情绪段，400 token 常被截断
   const raw = await extractStructuredInfo(sys, '生成今天的日程 JSON', { maxTokens: 1500 });
-  const parsed = parseLooseJson(raw);
+  const parsed = parseLooseJson(raw, { recoverItemsArray: true });
   if (!parsed) throw new Error('AI 未返回可解析的 JSON');
   const items = Array.isArray(parsed.items)
     ? parsed.items
@@ -466,27 +467,6 @@ ${worksScheduleHint}
     : null;
   saveDailySchedule(comp.id, dateKey, items, parsed.mood_arc || null, moodSegments);
   log('info', `[DailySchedule] companion=${comp.id} ${comp.name} ✓ ${items.length} 段 ${isWeekend ? '周末' : '工作日'} segments=${moodSegments ? '3' : '0'}`);
-}
-
-// 鲁棒 JSON 提取：剥 ```json``` 围栏；若末尾被 max_tokens 截断，按 items 数组就近闭合
-function parseLooseJson(raw) {
-  if (!raw || typeof raw !== 'string') return null;
-  let s = raw.trim();
-  s = s.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
-  const start = s.indexOf('{');
-  if (start < 0) return null;
-  s = s.slice(start);
-  try { return JSON.parse(s); } catch { /* fallthrough */ }
-  // 截断兜底：截到最后一个 } 后补 ]} 闭合 items 数组
-  const itemsKey = s.indexOf('"items"');
-  if (itemsKey >= 0) {
-    const lastItemEnd = s.lastIndexOf('}');
-    if (lastItemEnd > itemsKey) {
-      const partial = s.slice(0, lastItemEnd + 1) + ']}';
-      try { return JSON.parse(partial); } catch { /* fallthrough */ }
-    }
-  }
-  return null;
 }
 
 // 自愈：按需为单个 companion 补当天的日程（proactive 发现缺失时调用）

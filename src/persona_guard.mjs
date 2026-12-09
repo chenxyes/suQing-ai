@@ -57,27 +57,6 @@ const STAGE_INTIMACY_ALLOWED = {
   '深爱':   true,
 };
 
-// ─── Build persona anchor string ──────────────────────────────────────────────
-
-export function buildPersonaAnchor(companion) {
-  const parts = [];
-  if (companion.name)           parts.push(`name=${companion.name}`);
-  if (companion.personality_tags) {
-    try {
-      const tags = JSON.parse(companion.personality_tags);
-      parts.push(`personality=${tags.join(',')}`);
-    } catch {}
-  }
-  if (companion.relationship_stage) parts.push(`stage=${companion.relationship_stage}`);
-  if (companion.forbidden_topics) {
-    try {
-      const topics = JSON.parse(companion.forbidden_topics);
-      if (topics.length) parts.push(`forbidden=${topics.join(',')}`);
-    } catch {}
-  }
-  return parts.join(' | ');
-}
-
 // ─── Check reply for persona violations ───────────────────────────────────────
 
 /**
@@ -135,9 +114,6 @@ export function checkPersonaConsistency(reply, context = {}) {
   return { ok: reasons.length === 0, reasons, severity };
 }
 
-export function shouldRegenerateForPersonaGuard(checkResult) {
-  return checkResult.severity === 'major';
-}
 
 // ─── Post-process minor violations ────────────────────────────────────────────
 

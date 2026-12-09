@@ -6,17 +6,16 @@
  * 静态断言（API admin-only、页面零 token 泄漏、.gitignore 含导出目录、
  * 运行时零依赖——bot/proactive 不 import 标注函数）。
  */
-process.env.DB_PATH = '/tmp/annotation_smoke.db';
-import { unlinkSync, readFileSync } from 'node:fs';
-for (const suf of ['', '-wal', '-shm']) { try { unlinkSync(process.env.DB_PATH + suf); } catch {} }
+import { readFileSync } from 'node:fs';
+import { createCheckRunner, createTempEnv } from './lib/test_helpers.mjs';
 
+const { cleanup } = createTempEnv('annotation-smoke-');
 const {
   getDb, saveConversationTurn, bulkInsertSyntheticTurns,
   upsertAnnotation, listAnnotatableTurns, annotationStats, listAnnotationsForExport,
 } = await import('../src/db.mjs');
 
-let pass = 0, fail = 0;
-const ok = (cond, name) => { if (cond) { pass++; } else { fail++; console.log('  ✗', name); } };
+const { ok, finish } = createCheckRunner('annotation_smoke');
 
 const db = getDb();
 db.pragma('foreign_keys = OFF');
@@ -83,6 +82,4 @@ for (const f of ['bot.mjs', 'proactive.mjs', 'companion.mjs', 'ai.mjs']) {
      `${f} 零标注依赖（纯 admin 工具不碰运行时）`);
 }
 
-console.log(`\nannotation_smoke: ${pass} passed, ${fail} failed`);
-for (const suf of ['', '-wal', '-shm']) { try { unlinkSync(process.env.DB_PATH + suf); } catch {} }
-process.exit(fail ? 1 : 0);
+finish(cleanup);

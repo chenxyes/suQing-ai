@@ -1,33 +1,17 @@
 import assert from 'node:assert/strict';
-import http from 'node:http';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { createTempEnv, startMockHttpServer } from './lib/test_helpers.mjs';
 
-const tmpDir = mkdtempSync(join(tmpdir(), 'suqing-ilink-retry-'));
-process.env.DB_PATH = join(tmpDir, 'test.db');
-process.env.LOG_DIR = join(tmpDir, 'logs');
-process.env.LOG_LEVEL = 'error';
-
+const { tmpDir, cleanup } = createTempEnv('suqing-ilink-retry-');
 const { sendMessage, sendMessageItem, readLegacyCredentials } = await import('../src/ilink.mjs');
 
 let handler = null;
-const server = http.createServer((req, res) => {
-  const chunks = [];
-  req.on('data', c => chunks.push(c));
-  req.on('end', () => {
-    const bodyText = Buffer.concat(chunks).toString('utf8');
-    let body = {};
-    try { body = bodyText ? JSON.parse(bodyText) : {}; } catch { /* ignore */ }
-    handler(req, res, body);
-  });
-});
+const mock = await startMockHttpServer((req, res) => handler(req, res, req.jsonBody || {}));
 
 let db;
 try {
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
-  const baseUrl = `http://127.0.0.1:${port}`;
+  const baseUrl = mock.url;
   const retryOpts = { _retryDelaysMs: [10, 20] };
 
   // 1. sendMessage: 2 transient network drops -> 3rd attempt succeeds, same client_id across all 3
@@ -141,6 +125,6 @@ try {
   console.log('ilink retry & credentials guard: all assertions passed');
 } finally {
   db?.close();
-  await new Promise(resolve => server.close(resolve));
-  rmSync(tmpDir, { recursive: true, force: true });
+  await mock.close();
+  cleanup();
 }

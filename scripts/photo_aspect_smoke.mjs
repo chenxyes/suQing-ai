@@ -7,16 +7,15 @@
  * ③ 红色验证：用旧版逻辑的产物（1024x1024 方图）过"比例 ∈ 机位允许集合"断言必须红
  * ④ i2i 参考裁剪：输出窗口必须是目标比例（锁脸不锁方）
  */
-process.env.DB_PATH = '/tmp/aspect_smoke.db';
-import sharp from 'sharp';
 import { unlinkSync } from 'node:fs';
-for (const suf of ['', '-wal', '-shm']) { try { unlinkSync(process.env.DB_PATH + suf); } catch {} }
+import sharp from 'sharp';
+import { createCheckRunner, createTempEnv } from './lib/test_helpers.mjs';
 
+const { cleanup } = createTempEnv('photo-aspect-');
 const { aspectForShot } = await import('../src/photo_planner.mjs');
 const sender = await import('../src/photo_sender.mjs');
 
-let pass = 0, fail = 0;
-const ok = (cond, name) => { if (cond) { pass++; } else { fail++; console.log('  ✗', name); } };
+const { ok, finish } = createCheckRunner('photo_aspect_smoke');
 
 // ── ① 机位路由 ────────────────────────────────────────────────────────────
 ok(aspectForShot('SELFIE') === '3:4', '路由: SELFIE → 3:4（手机前摄竖拍）');
@@ -71,6 +70,4 @@ async function convertAndProbe(dataUrl, aspect) {
   ok(Math.abs(ratio - 0.75) < 0.02, `i2i 裁剪: 方形参考 → 3:4 竖窗（实际 ${m.width}x${m.height}, ${ratio.toFixed(3)}）——gemini 输出跟随 ref 比例`);
 }
 
-for (const suf of ['', '-wal', '-shm']) { try { unlinkSync(process.env.DB_PATH + suf); } catch {} }
-console.log(`photo_aspect_smoke: 通过 ${pass} 失败 ${fail}`);
-process.exit(fail ? 1 : 0);
+finish(cleanup);

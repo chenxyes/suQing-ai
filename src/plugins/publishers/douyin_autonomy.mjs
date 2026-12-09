@@ -12,6 +12,7 @@
  */
 
 import { log } from '../../logger.mjs';
+import { parseLooseJson } from '../../utils/common.mjs';
 import {
   getAllActiveCompanions,
   getDailySchedule,
@@ -47,17 +48,6 @@ import {
   fetchUnrepliedCommentsViaSidecar,
   replyCommentViaSidecar,
 } from './sidecar_bridge.mjs';
-
-function parseJsonObject(raw) {
-  if (!raw || typeof raw !== 'string') return null;
-  try {
-    const cleaned = raw.trim().replace(/^```json\s*/i, '').replace(/\s*```$/i, '');
-    const m = cleaned.match(/\{[\s\S]*\}/);
-    return m ? JSON.parse(m[0]) : null;
-  } catch {
-    return null;
-  }
-}
 
 function randomMsBetween(minMin, maxMin) {
   const mins = minMin + Math.floor(Math.random() * Math.max(1, maxMin - minMin + 1));
@@ -203,7 +193,7 @@ export async function runAutonomousDouyinPostForCompanion(companion, {
     ? await deps.decisionLlm(sysPrompt, decPrompt)
     : await extractStructuredInfo(sysPrompt, decPrompt, { maxTokens: 260, temperature: 0.85, role: 'aux' });
 
-  const dec = parseJsonObject(rawDec);
+  const dec = parseLooseJson(rawDec);
   if (!dec || (!force && dec.decision !== 'post')) {
     const note = dec?.reason ? `决定暂不发：${String(dec.reason).slice(0, 80)}` : '这次没有发动态的冲动';
     upsertSocialAutonomyState(companion.id, {

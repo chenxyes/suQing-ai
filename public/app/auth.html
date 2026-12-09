@@ -26,16 +26,9 @@
     }
     input:focus { outline: none; box-shadow: 0 0 0 3px rgba(255,182,217,.25); border-color: #FFB6D9 !important; }
     .petal { position:absolute; top:-40px; pointer-events:none; animation: petal-fall linear infinite; opacity:0; }
-    @keyframes petal-fall {
-      0% { transform: translate3d(0,-40px,0) rotate(0deg); opacity:0; }
-      10% { opacity:.45; } 90% { opacity:.45; }
-      100% { transform: translate3d(60px,110vh,0) rotate(420deg); opacity:0; }
-    }
     .tab-active { color: var(--ink, #1D1D1F); }
     .tab-active::after { content:''; position:absolute; left:50%; bottom:-1px; transform: translateX(-50%); width:24px; height:2px; background: linear-gradient(90deg, #FFB6D9, #FF8FB8); border-radius:2px; }
     .btn-primary:disabled { opacity:.55; cursor: not-allowed; filter: saturate(0.8); }
-    .spinner { animation: spin .8s linear infinite; }
-    @keyframes spin { to { transform: rotate(360deg); } }
     /* auth-card 玻璃质感由 glass.css 接管（class="glass" 命中） */
   </style>
   <!-- v1.10.0: Cloudflare Turnstile（仅注册场景使用） -->

@@ -22,6 +22,7 @@ import {
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { log } from './logger.mjs';
+import { parseLooseJson, decodeDataUrlImage } from './utils/common.mjs';
 import { reloadStickers, seedLegacyStickersIfNeeded } from './stickers.mjs';
 import { mirrorBufferToR2Quietly, deleteAsset, mimeFromFilename } from './storage.mjs';
 
@@ -407,10 +408,8 @@ async function tryAutoTagWithVision(buf, mime) {
     const { visionRecognize } = await import('./providers/vision.mjs');
     const prompt = '请看这张表情包，只输出一行合法 JSON（不要 markdown）：{"emotion":"happy|love|sad|sleepy|shy|angry|shock|cute|mock|kiss|cheer|hug|wave|speechless|proud|other","tags":["2-4个英文小写情绪或场景标签"],"description":"8字以内中文简述"}';
     const raw = await visionRecognize(buf, mime, prompt);
-    const cleaned = String(raw || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
-    const m = cleaned.match(/\{[\s\S]*\}/);
-    if (!m) return null;
-    const parsed = JSON.parse(m[0]);
+    const parsed = parseLooseJson(raw, { objectOnly: true });
+    if (!parsed) return null;
     return {
       emotion: String(parsed.emotion || '').toLowerCase() || null,
       tags: normalizeTags(parsed.tags || []),
@@ -794,21 +793,14 @@ async function generateStickerImageBuffer({ companion = null, emotion = 'happy',
 
   let buf = null;
   let ext = 'png';
-  if (typeof result === 'string') {
-    const dataMatch = result.match(/^data:image\/([a-zA-Z0-9.+-]+);base64,(.+)$/);
-    if (dataMatch) {
-      buf = Buffer.from(dataMatch[2], 'base64');
-      ext = dataMatch[1].toLowerCase().replace('jpeg', 'jpg');
-    } else if (/^https?:\/\//i.test(result)) {
-      const dl = await downloadImageWithGuards(result, { maxBytes: 5 * 1024 * 1024 });
-      buf = dl.buffer;
-      if (/webp/i.test(dl.contentType || '')) ext = 'webp';
-      else if (/jpe?g/i.test(dl.contentType || '')) ext = 'jpg';
-    }
-  } else if (result.b64) {
+  const decoded = typeof result === 'string' ? decodeDataUrlImage(result) : null;
+  const remoteUrl = typeof result === 'string' && /^https?:\/\//i.test(result) ? result : result?.url;
+  if (decoded) {
+    ({ buffer: buf, ext } = decoded);
+  } else if (result?.b64) {
     buf = Buffer.from(result.b64, 'base64');
-  } else if (result.url) {
-    const dl = await downloadImageWithGuards(result.url, { maxBytes: 5 * 1024 * 1024 });
+  } else if (remoteUrl) {
+    const dl = await downloadImageWithGuards(remoteUrl, { maxBytes: 5 * 1024 * 1024 });
     buf = dl.buffer;
     if (/webp/i.test(dl.contentType || '')) ext = 'webp';
     else if (/jpe?g/i.test(dl.contentType || '')) ext = 'jpg';

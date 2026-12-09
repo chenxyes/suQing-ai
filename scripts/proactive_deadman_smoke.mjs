@@ -9,11 +9,10 @@
  * 另验：已发送即清零 / 无活跃即便 errored>0 也不报 / 夜间不判 / 冷却不重发 / fail-open 吞错 /
  *       零自愈源码断言 / 快照三桶全量 + per-companion 克制细分（补充②③ digest 可见性）。
  */
-process.env.DB_PATH = '/tmp/deadman_smoke.db';
-process.env.ADMIN_ALERT_EMAIL = 'ops@example.com';
-import { readFileSync, unlinkSync } from 'node:fs';
-for (const suf of ['', '-wal', '-shm']) { try { unlinkSync(process.env.DB_PATH + suf); } catch {} }
+import { readFileSync } from 'node:fs';
+import { createCheckRunner, createTempEnv } from './lib/test_helpers.mjs';
 
+const { cleanup } = createTempEnv('proactive-deadman-', { ADMIN_ALERT_EMAIL: 'ops@example.com' });
 const { getDb, setAppSetting, getAppSetting } = await import('../src/db.mjs');
 const { checkProactiveDeadman } = await import('../src/proactive_deadman.mjs');
 const { HEALTH_KEYS } = await import('../src/proactive_health.mjs');
@@ -29,8 +28,7 @@ db.prepare(`INSERT INTO companions (id, user_id, bot_id, name, proactive_enabled
             VALUES (12, 1, 'b', '溪', 1, ?)`).run(new Date(DAY.getTime() - 2 * HOUR).toISOString());
 db.prepare("INSERT INTO wechat_accounts (wechat_user_id, bot_id, bot_token, is_active, account_id) VALUES ('wxu_1','b','t',1,1)").run();
 
-let pass = 0, fail = 0;
-const ok = (cond, name) => { if (cond) { pass++; } else { fail++; console.log('  ✗', name); } };
+const { ok, finish } = createCheckRunner('proactive_deadman_smoke');
 const mails = [];
 const fakeSend = async (to, subject, text) => { mails.push({ to, subject, text }); };
 const reset = () => { setAppSetting('proactive_deadman_strikes', '0'); setAppSetting('proactive_deadman_last_alert', '0'); mails.length = 0; };
@@ -161,6 +159,4 @@ ok(snap.errored === 2, '补充②：sent>0 时同窗 errored 数字仍可见（�
   ok(!/systemctl|exec|spawn|restart|patchCompanion|upsert|UPDATE companions/i.test(src), '源码：零自愈（无重启/无写 companion/无调参）');
 }
 
-for (const suf of ['', '-wal', '-shm']) { try { unlinkSync(process.env.DB_PATH + suf); } catch {} }
-console.log(`proactive_deadman_smoke: 通过 ${pass} 失败 ${fail}`);
-process.exit(fail ? 1 : 0);
+finish(cleanup);

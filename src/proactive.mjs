@@ -45,7 +45,7 @@ import { buildSystemPrompt } from './companion.mjs';
 import { generateReply } from './ai.mjs';
 import { isChatFallback } from './chat_response.mjs';
 import { sendTextMessage, sendMessageItem, recallContextToken, peekSendQuota } from './ilink.mjs';
-import { dedupSegments, isSemanticallySimilar } from './text_similarity.mjs';
+import { dedupSegments, isSemanticallySimilar, normalizeForSim, ngramSet, jaccard } from './text_similarity.mjs';
 import { classifyIntent, topicKey, recentIntentEvents, trailingAckStreak, isIntentCooled } from './intent_dedup.mjs';
 // v1.4.0: 微信端 voice 路径已废弃（iLink 协议禁止 bot outbound voice，腾讯
 // 官方 SDK 没有 sendVoiceMessageWeixin，HTTP 200 但消息静默丢弃）。
@@ -1520,36 +1520,21 @@ async function sendScenePhoto(companion, ctx) {
 // 误杀代价低：撞车只是重生一次，重生再撞才放弃。
 export function findProactiveCollision(reply, recentTexts, threshold = 0.6) {
   if (!reply || !recentTexts?.length) return null;
-  const a = _normalizeForSim(reply);
+  const a = normalizeForSim(reply);
   if (a.length < 6) return null;
-  const aGrams = _ngramSet(a, 3);
+  const aGrams = ngramSet(a, 3);
   let best = null;
   for (const t of recentTexts) {
-    const b = _normalizeForSim(t);
+    const b = normalizeForSim(t);
     if (b.length < 6) continue;
-    const bGrams = _ngramSet(b, 3);
-    const sim = _jaccard(aGrams, bGrams);
+    const bGrams = ngramSet(b, 3);
+    const sim = jaccard(aGrams, bGrams);
     if (sim >= threshold && (!best || sim > best.sim)) best = { text: t, sim };
     if (!best && isSemanticallySimilar(a, b).hit) best = { text: t, sim: 0.99 /* 语义命中 */ };
   }
   return best;
 }
 const findCollision = findProactiveCollision;
-function _normalizeForSim(s) {
-  return String(s).replace(/\|\|/g, ' ').replace(/\[[^\]]*\]/g, '').replace(/\s+/g, '').toLowerCase();
-}
-function _ngramSet(s, n) {
-  const set = new Set();
-  for (let i = 0; i <= s.length - n; i++) set.add(s.slice(i, i + n));
-  return set;
-}
-function _jaccard(a, b) {
-  if (a.size === 0 || b.size === 0) return 0;
-  let inter = 0;
-  for (const x of a) if (b.has(x)) inter++;
-  const union = a.size + b.size - inter;
-  return union === 0 ? 0 : inter / union;
-}
 
 // 与 bot.mjs 同款拆分逻辑（重复但避免循环依赖）
 const PROACTIVE_MAX_SEGMENTS = 4;

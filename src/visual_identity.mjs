@@ -374,4 +374,3 @@ export async function ensureVisualIdentity({
   };
 }
 
-export const VISUAL_IDENTITY_ROOT = VISUAL_ROOT;
