@@ -13,12 +13,176 @@ import { estimateProviderCost, loadProviderPricing } from './provider_costs.mjs'
 import { filterForStorage, redactSensitiveInfo, replaceUserWording } from './privacy_filter.mjs';
 import { isMemoryRecallable, memorySourceIds, filterRecallableMemoryRows } from './memory_admission.mjs';
 import { validateMemoryEvidence, normalizedMemoryClaim, isRelatedExplicitCorrection } from './memory_provenance.mjs';
-import { validMemoryVector, storedMemoryVector, sameEmbeddingSpace, memoryCosine } from './memory_vectors.mjs';
+import { validMemoryVector, prepareQueryVector, storedMemoryVectorFast, sameSpaceFast, cosinePrepared } from './memory_vectors.mjs';
 import { rankMemoryCandidates } from './memory_retrieval.mjs';
 
 const DB_PATH = process.env.DB_PATH || path.resolve(process.cwd(), 'data/bot.db');
 // 确保 data 目录存在
 try { fs.mkdirSync(path.dirname(DB_PATH), { recursive: true }); } catch {}
+
+const DB_STATE = new WeakMap();
+const MAX_STMT_CACHE = 512;
+const MIGRATED_PHOTO = new WeakSet();
+const MIGRATED_MATERIAL = new WeakSet();
+const MIGRATED_ANNOTATION = new WeakSet();
+const MIGRATED_OPEN_LOOPS = new WeakSet();
+const MIGRATED_WX_TIME = new WeakSet();
+
+const DML_TABLE_RE = /^\s*(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|UPDATE\s+(?:OR\s+\w+\s+)?|DELETE\s+FROM)\s+["`[]?([a-zA-Z_][a-zA-Z0-9_]*)["`\]]?/i;
+const DDL_RE = /\b(?:CREATE|DROP|ALTER|ATTACH|DETACH|VACUUM)\b/i;
+const CASCADE_ALL_TABLES = new Set(['companions', 'wechat_accounts']);
+const CACHE_MISSING = Symbol('cache_missing');
+
+function getDbState(database) {
+  let state = DB_STATE.get(database);
+  if (!state) {
+    state = {
+      rawPrepare: database.prepare.bind(database),
+      rawExec: database.exec.bind(database),
+      stmtCache: new Map(),
+      dataVersionStmt: null,
+      lastDataVersion: 0,
+      allSeq: 1,
+      tableSeq: Object.create(null),
+      appSettingsCache: new Map(),
+      appSettingsSeq: -1,
+      companionsById: new Map(),
+      companionsByKey: new Map(),
+      companionsSeq: -1,
+      barriersCache: new Map(),
+      barriersSeq: -1,
+      recallableCache: new Map(),
+      recallableSeq: -1,
+      emotionCache: new Map(),
+      emotionSeq: -1,
+      materialCache: new Map(),
+      materialSeq: -1,
+    };
+    DB_STATE.set(database, state);
+  }
+  return state;
+}
+
+function syncExternalWrites(database, state) {
+  if (database.memory) return;
+  if (!state.dataVersionStmt) {
+    state.dataVersionStmt = state.rawPrepare('PRAGMA data_version').pluck();
+    state.lastDataVersion = state.dataVersionStmt.get();
+    return;
+  }
+  const dv = state.dataVersionStmt.get();
+  if (dv !== state.lastDataVersion) {
+    state.lastDataVersion = dv;
+    state.allSeq++;
+  }
+}
+
+function bumpTableMutation(state, tableName, isDelete) {
+  if (!tableName || CASCADE_ALL_TABLES.has(tableName) || (isDelete && tableName === 'users')) {
+    state.allSeq++;
+    return;
+  }
+  state.tableSeq[tableName] = (state.tableSeq[tableName] || 0) + 1;
+  if (tableName === 'memory_recall_barriers') {
+    state.tableSeq.companion_memories = (state.tableSeq.companion_memories || 0) + 1;
+  } else if (tableName === 'users') {
+    state.tableSeq.companions = (state.tableSeq.companions || 0) + 1;
+  }
+}
+
+function wrapWriteStatement(stmt, state, tableName, isDelete) {
+  const bump = () => bumpTableMutation(state, tableName, isDelete);
+  for (const method of ['run', 'get', 'all', 'iterate']) {
+    const orig = stmt[method];
+    if (typeof orig === 'function') {
+      stmt[method] = function wrappedWrite(...args) {
+        bump();
+        return orig.apply(this, args);
+      };
+    }
+  }
+  return stmt;
+}
+
+function installDbCacheWrapper(database) {
+  const state = getDbState(database);
+  const rawPrepare = state.rawPrepare;
+  const rawExec = state.rawExec;
+
+  database.exec = function cachedExec(sql) {
+    const res = rawExec(sql);
+    state.allSeq++;
+    if (DDL_RE.test(sql)) {
+      state.stmtCache.clear();
+    }
+    return res;
+  };
+
+  database.prepare = function cachedPrepare(sql) {
+    let cached = state.stmtCache.get(sql);
+    if (cached !== undefined) return cached;
+    const stmt = rawPrepare(sql);
+    let tableName = null;
+    let isDelete = false;
+    if (!stmt.readonly) {
+      const m = DML_TABLE_RE.exec(sql);
+      tableName = m ? m[1].toLowerCase() : null;
+      isDelete = /^\s*DELETE\b/i.test(sql);
+      wrapWriteStatement(stmt, state, tableName, isDelete);
+    }
+    for (const mod of ['pluck', 'raw', 'expand', 'safeIntegers', 'bind']) {
+      stmt[mod] = function (...args) {
+        const fresh = rawPrepare(sql);
+        if (!fresh.readonly) wrapWriteStatement(fresh, state, tableName, isDelete);
+        return fresh[mod](...args);
+      };
+    }
+    if (state.stmtCache.size >= MAX_STMT_CACHE) {
+      state.stmtCache.delete(state.stmtCache.keys().next().value);
+    }
+    state.stmtCache.set(sql, stmt);
+    return stmt;
+  };
+}
+
+function initPerfIndexes(database) {
+  database.exec(`
+    CREATE INDEX IF NOT EXISTS idx_wechat_msgs_conv_created
+      ON wechat_messages(from_user, to_user, created_at DESC, id DESC, direction, content, msg_type);
+    CREATE INDEX IF NOT EXISTS idx_wechat_msgs_inbound_cand
+      ON wechat_messages(from_user, to_user, direction, content, id DESC, created_at, wx_create_time, msg_id);
+    CREATE INDEX IF NOT EXISTS idx_wechat_msgs_inbound_count
+      ON wechat_messages(from_user, to_user, direction, created_at);
+    CREATE INDEX IF NOT EXISTS idx_safety_comp_level_time
+      ON safety_events(companion_id, level, created_at DESC, signals);
+    CREATE INDEX IF NOT EXISTS idx_photo_log_cat
+      ON companion_photo_log(companion_id, created_at DESC, category)
+      WHERE category IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_memories_recall_order
+      ON companion_memories(companion_id, user_id, importance DESC, created_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_memories_active_decay
+      ON companion_memories(id)
+      WHERE memory_status = 'active'
+        AND COALESCE(do_not_mention, 0) = 0
+        AND COALESCE(recall_blocked, 0) = 0
+        AND (locked IS NULL OR locked = 0)
+        AND (pinned IS NULL OR pinned = 0);
+    CREATE INDEX IF NOT EXISTS idx_conv_turns_comp_created_id
+      ON companion_conversation_turns(companion_id, created_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_conv_turns_proactive
+      ON companion_conversation_turns(companion_id, role, topic, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_companions_user_bot
+      ON companions(user_id, bot_id);
+    CREATE INDEX IF NOT EXISTS idx_companions_bot_proactive
+      ON companions(bot_id, proactive_enabled);
+    CREATE INDEX IF NOT EXISTS idx_wechat_accounts_account_all
+      ON wechat_accounts(account_id, wechat_user_id);
+    CREATE INDEX IF NOT EXISTS idx_arc_signal_log_comp_id
+      ON companion_arc_signal_log(companion_id, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_proactive_material_log_comp_id
+      ON companion_proactive_material_log(companion_id, id DESC);
+  `);
+}
 
 let db;
 
@@ -79,6 +243,12 @@ export function getDb() {
     migrateRelationshipArc(); // v1.21.0 冲突与和好弧（关系事件状态机）
     migrateCurrentWorks();    // v1.21.4 PR-W1 current_works 档案（她手头在看/在做的事）
     migrateLifeState();       // v1.22 PR-L1 life_state 身体状态档案（生理期/小恙/小伤）
+    migrateWxCreateTime();
+    migratePhotoLog();
+    migrateProactiveMaterialLog();
+    migrateAnnotationCorpus();
+    initPerfIndexes(db);
+    installDbCacheWrapper(db);
   }
   return db;
 }
@@ -264,9 +434,9 @@ function migrateRelationshipArc() {
 // ─── v1.21.2 PR-D: 照片尺寸流水（比例防回归——'1:1 错了大半个月才被肉眼发现，
 // 下次要自己跳出来'）。arc-digest 读它出各机位比例分布。───────────────────────
 function migratePhotoLog() {
-  // getDb() 而非裸 db：确保模块级 db 已初始化（懒加载 footgun——db 未初始化时裸
-  // db.exec 抛 TypeError，被 insertPhotoLog 的 fail-open 吞掉成静默不落库）。
-  getDb().exec(`
+  const database = getDb();
+  if (MIGRATED_PHOTO.has(database)) return;
+  database.exec(`
     CREATE TABLE IF NOT EXISTS companion_photo_log (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       companion_id INTEGER NOT NULL,
@@ -279,6 +449,7 @@ function migratePhotoLog() {
   // v1.21.6 PR-A: 品类落库——proactive 加权采样命中的品类 id（user 索图为 null），
   // 让"近 7 天品类分布"可观察、配比漂移可监控。
   addColIfMissing('companion_photo_log', 'category', 'TEXT');
+  MIGRATED_PHOTO.add(database);
 }
 
 /** 照片尺寸流水写入（fail-open） */
@@ -310,19 +481,6 @@ export function getCategorySendCounts(companionId, { days = 7, now = Date.now() 
     for (const r of rows) out[r.category] = r.n;
     return out;
   } catch { return {}; }
-}
-
-/** 近 N 天照片品类分布（digest 用，含 user 索图的未分类桶；fail-open → []） */
-export function getPhotoCategoryDistribution({ days = 7, now = Date.now() } = {}) {
-  try {
-    migratePhotoLog();
-    const sinceIso = new Date(now - days * 86400_000).toISOString();
-    return getDb().prepare(`
-      SELECT COALESCE(category, '(user请求/未分类)') AS category, COUNT(*) AS n
-      FROM companion_photo_log WHERE created_at >= ?
-      GROUP BY category ORDER BY n DESC
-    `).all(sinceIso);
-  } catch { return []; }
 }
 
 // ─── v1.21.4 PR-W1: current_works 档案（她手头在看/在做的事；设计 docs/V1214_DESIGN.md §5）─
@@ -485,11 +643,14 @@ export function insertArcSignalLog(companionId, row = {}) {
       new Date().toISOString(),
     );
     // 轻量轮转：超 200 条删最老的
-    getDb().prepare(`
-      DELETE FROM companion_arc_signal_log WHERE companion_id = ? AND id NOT IN (
-        SELECT id FROM companion_arc_signal_log WHERE companion_id = ? ORDER BY id DESC LIMIT 200
-      )
-    `).run(companionId, companionId);
+    const cutoff = getDb().prepare(`
+      SELECT id FROM companion_arc_signal_log WHERE companion_id = ? ORDER BY id DESC LIMIT 1 OFFSET 200
+    `).get(companionId);
+    if (cutoff) {
+      getDb().prepare(`
+        DELETE FROM companion_arc_signal_log WHERE companion_id = ? AND id <= ?
+      `).run(companionId, cutoff.id);
+    }
   } catch { /* debug 流水失败不致命 */ }
 }
 
@@ -501,7 +662,9 @@ export function insertArcSignalLog(companionId, row = {}) {
 // 冷却过滤只挂 proactive 召回点——对话召回绝不过滤（主动两周不提小汤圆是克制，
 // 他聊起小汤圆她接不住是失忆）。
 function migrateProactiveMaterialLog() {
-  getDb().exec(`
+  const database = getDb();
+  if (MIGRATED_MATERIAL.has(database)) return;
+  database.exec(`
     CREATE TABLE IF NOT EXISTS companion_proactive_material_log (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       companion_id INTEGER NOT NULL,
@@ -513,6 +676,7 @@ function migrateProactiveMaterialLog() {
     CREATE INDEX IF NOT EXISTS idx_proactive_material_log
       ON companion_proactive_material_log(companion_id, used_at DESC);
   `);
+  MIGRATED_MATERIAL.add(database);
 }
 
 /** 素材指纹落账（fail-open：账本失败绝不阻断主动消息链路） */
@@ -527,26 +691,63 @@ export function insertProactiveMaterialLog(companionId, { materialIds, kind, sce
     `).run(companionId, JSON.stringify(ids), kind || null, scene || null,
       nowIso || new Date().toISOString());
     // 轻量轮转：每 companion 留 200 条
-    getDb().prepare(`
-      DELETE FROM companion_proactive_material_log WHERE companion_id = ? AND id NOT IN (
-        SELECT id FROM companion_proactive_material_log WHERE companion_id = ? ORDER BY id DESC LIMIT 200
-      )
-    `).run(companionId, companionId);
+    const cutoff = getDb().prepare(`
+      SELECT id FROM companion_proactive_material_log WHERE companion_id = ? ORDER BY id DESC LIMIT 1 OFFSET 200
+    `).get(companionId);
+    if (cutoff) {
+      getDb().prepare(`
+        DELETE FROM companion_proactive_material_log WHERE companion_id = ? AND id <= ?
+      `).run(companionId, cutoff.id);
+    }
   } catch { /* 运营流水失败不致命 */ }
+}
+
+function getCachedMaterialEntries(companionId) {
+  migrateProactiveMaterialLog();
+  const db = getDb();
+  const state = getDbState(db);
+  syncExternalWrites(db, state);
+  const seq = state.allSeq + (state.tableSeq.companion_proactive_material_log || 0);
+  if (state.materialSeq !== seq) {
+    state.materialCache.clear();
+    state.materialSeq = seq;
+  }
+  let entries = state.materialCache.get(companionId);
+  if (entries === undefined) {
+    const rows = db.prepare(`
+      SELECT material_ids, used_at FROM companion_proactive_material_log
+      WHERE companion_id = ?
+      ORDER BY id DESC
+    `).all(companionId);
+    entries = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      let ids = [];
+      try {
+        const parsed = JSON.parse(r.material_ids);
+        if (Array.isArray(parsed)) ids = parsed.map(String);
+      } catch { /* ignore malformed */ }
+      entries.push({ usedAt: r.used_at, ids });
+    }
+    if (!db.inTransaction) {
+      if (state.materialCache.size >= 128) state.materialCache.clear();
+      state.materialCache.set(companionId, entries);
+    }
+  }
+  return entries;
 }
 
 /** 近 N 天主动消息引用过的素材 ID 集合（fail-open：失败返回空集=不冷却） */
 export function getRecentlyUsedMaterialIds(companionId, { days = 14, now = Date.now() } = {}) {
   try {
-    migrateProactiveMaterialLog();
+    const entries = getCachedMaterialEntries(companionId);
     const sinceIso = new Date(now - days * 86400_000).toISOString();
-    const rows = getDb().prepare(`
-      SELECT material_ids FROM companion_proactive_material_log
-      WHERE companion_id = ? AND used_at >= ?
-    `).all(companionId, sinceIso);
     const used = new Set();
-    for (const r of rows) {
-      try { for (const id of JSON.parse(r.material_ids)) used.add(String(id)); } catch {}
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (e.usedAt < sinceIso) continue;
+      const ids = e.ids;
+      for (let j = 0; j < ids.length; j++) used.add(ids[j]);
     }
     return used;
   } catch { return new Set(); }
@@ -558,13 +759,16 @@ export function getRecentlyUsedMaterialIds(companionId, { days = 14, now = Date.
  */
 export function countRecentMaterialUse(companionId, materialId, { days = 7, now = Date.now() } = {}) {
   try {
-    migrateProactiveMaterialLog();
+    const entries = getCachedMaterialEntries(companionId);
     const sinceIso = new Date(now - days * 86400_000).toISOString();
-    const needle = `%${JSON.stringify(String(materialId))}%`;   // 形如 %"work:5"%（含引号防 work:5 命中 work:50）
-    return getDb().prepare(`
-      SELECT COUNT(*) AS n FROM companion_proactive_material_log
-      WHERE companion_id = ? AND used_at >= ? AND material_ids LIKE ?
-    `).get(companionId, sinceIso, needle)?.n || 0;
+    const target = String(materialId);
+    let count = 0;
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (e.usedAt < sinceIso) continue;
+      if (e.ids.includes(target)) count++;
+    }
+    return count;
   } catch { return 0; }
 }
 
@@ -587,7 +791,9 @@ export function getRecentProactiveTexts(companionId, { days = 7, limit = 10 } = 
 // 纯只读消费 conversation_turns（关联 turn_id），绝不回写、不触发运行时逻辑。
 // 同 turn 重复标注 = 覆盖更新（一条回复只有一个最新判定）。
 function migrateAnnotationCorpus() {
-  getDb().exec(`
+  const database = getDb();
+  if (MIGRATED_ANNOTATION.has(database)) return;
+  database.exec(`
     CREATE TABLE IF NOT EXISTS annotation_corpus (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       turn_id INTEGER NOT NULL UNIQUE,
@@ -600,6 +806,7 @@ function migrateAnnotationCorpus() {
     CREATE INDEX IF NOT EXISTS idx_annotation_companion
       ON annotation_corpus(companion_id, annotated_at DESC);
   `);
+  MIGRATED_ANNOTATION.add(database);
 }
 
 /** 标注 upsert（turn_id 唯一，重复标注覆盖） */
@@ -801,9 +1008,11 @@ export function applyArcEventOp(companionId, openEvent, eventOp, { stateBefore, 
 // "他说明天去招聘会" → 第二天她主动问"面试怎么样"
 // 真人陪伴感最强的瞬间之一：她记得用户说过的事
 function migrateOpenLoops() {
+  const database = getDb();
+  if (MIGRATED_OPEN_LOOPS.has(database)) return;
   // v1.21.5: loop_kind 区分"他说的事"(user_said) 与"她答应的事"(her_promise)——
   // her_promise 由 proactive 到点补拍补发（照片承诺改期履约）。addColIfMissing 见下。
-  db.exec(`
+  database.exec(`
     CREATE TABLE IF NOT EXISTS companion_open_loops (
       id               INTEGER PRIMARY KEY AUTOINCREMENT,
       companion_id     INTEGER NOT NULL REFERENCES companions(id) ON DELETE CASCADE,
@@ -829,6 +1038,7 @@ function migrateOpenLoops() {
   addColIfMissing('companion_open_loops', 'resolved_turn_id', 'INTEGER');
   addColIfMissing('companion_open_loops', 'embedding', 'BLOB');
   addColIfMissing('companion_open_loops', 'embedding_meta', 'TEXT');
+  MIGRATED_OPEN_LOOPS.add(database);
 }
 
 // ─── v1.8.0 #3: companion_preferences 结构化偏好账本 ───────────────────────
@@ -2233,10 +2443,29 @@ function migrateCompanionMemories() {
 }
 
 // ─── 工具 ─────────────────────────────────────────────────────────────────────
+const JSON_PRIM_ARRAY_CACHE = new Map();
+const MAX_JSON_CACHE = 512;
+
 function parseJson(v, fallback = []) {
   if (Array.isArray(v) || (fallback !== null && typeof fallback === 'object' && !Array.isArray(fallback) && typeof v === 'object')) return v;
   if (typeof v !== 'string') return fallback;
-  try { return JSON.parse(v); } catch { return fallback; }
+  if (v === '[]') return [];
+  if (v === '{}') return {};
+  if (v.length <= 256 && v[0] === '[') {
+    const cached = JSON_PRIM_ARRAY_CACHE.get(v);
+    if (cached !== undefined) return cached.slice();
+  }
+  try {
+    const parsed = JSON.parse(v);
+    if (v.length <= 256 && Array.isArray(parsed) && parsed.every(x => typeof x !== 'object' || x === null)) {
+      if (JSON_PRIM_ARRAY_CACHE.size >= MAX_JSON_CACHE) {
+        JSON_PRIM_ARRAY_CACHE.delete(JSON_PRIM_ARRAY_CACHE.keys().next().value);
+      }
+      JSON_PRIM_ARRAY_CACHE.set(v, parsed);
+      return parsed.slice();
+    }
+    return parsed;
+  } catch { return fallback; }
 }
 
 function toJson(v) {
@@ -2300,6 +2529,21 @@ function buildUpsertFields(data) {
   return { cols, placeholders: cols.map(() => '?'), values };
 }
 
+function cloneCompanion(c) {
+  if (!c) return null;
+  return {
+    ...c,
+    personality_tags:  c.personality_tags.slice(),
+    speech_styles:     c.speech_styles.slice(),
+    hobbies:           c.hobbies.slice(),
+    memory_priorities: c.memory_priorities.slice(),
+    forbidden_topics:  c.forbidden_topics.slice(),
+    dislikes:          c.dislikes.slice(),
+    scene_history:     Array.isArray(c.scene_history) ? c.scene_history.map(x => (x && typeof x === 'object' ? { ...x } : x)) : [],
+    chat_modes:        c.chat_modes.slice(),
+  };
+}
+
 /** 解析 DB 行为 JS 对象（JSON 字段 + bool 字段） */
 export function parseCompanionRow(row) {
   if (!row) return null;
@@ -2347,12 +2591,6 @@ export function getPollBuf(botId) {
   return row?.buf || null;
 }
 
-export function clearPollBuf(botId) {
-  if (!botId) return 0;
-  const db = getDb();
-  return db.prepare('DELETE FROM poll_state WHERE bot_id = ?').run(botId).changes;
-}
-
 // ─── 获取所有 active 绑定（multi-tenant polling pool） ──────────────────────
 export function getActiveBotAccounts() {
   const db = getDb();
@@ -2373,18 +2611,6 @@ export function getActiveBotAccounts() {
       AND bot_token <> ''
     ORDER BY updated_at DESC
   `).all();
-}
-
-export function getActiveBotByAccountId(accountId) {
-  if (!accountId) return null;
-  const db = getDb();
-  return db.prepare(`
-    SELECT account_id, user_id, wechat_user_id, bot_id, bot_token, companion_id
-    FROM wechat_accounts
-    WHERE account_id = ? AND is_active = 1 AND bot_token IS NOT NULL AND bot_token <> ''
-    ORDER BY updated_at DESC
-    LIMIT 1
-  `).get(accountId);
 }
 
 /**
@@ -2531,37 +2757,6 @@ export function getOrCreateSingleUserOwner() {
     passwordHash: randomHash,
     termsVersion: 'single-user-mode',
   });
-}
-
-/**
- * 年龄相关 helper：根据 user_accounts.birthday + age_at_registration 返回
- *   { age, isMinor, canNsfw }
- *   - 用户没填生日 → 当成年处理（用户协议已写明禁未成年；不强制 KYC）
- *   - 填了生日 < 16 → canNsfw=false（仍强制 NSFW=0）
- *   - 填了生日 >= 16 → canNsfw=true
- */
-export function getUserAgeStatus(accountId) {
-  if (!accountId) return { age: null, isMinor: false, canNsfw: true, ageKnown: false };
-  const db = getDb();
-  const row = db.prepare('SELECT birthday, age_at_registration FROM user_accounts WHERE id = ?').get(accountId);
-  if (!row) return { age: null, isMinor: false, canNsfw: true, ageKnown: false };
-
-  let age = null;
-  if (row.birthday && /^\d{4}-\d{2}-\d{2}$/.test(row.birthday)) {
-    const [y, m, d] = row.birthday.split('-').map(Number);
-    const now = new Date();
-    age = now.getUTCFullYear() - y;
-    const md = (now.getUTCMonth() + 1) * 100 + now.getUTCDate();
-    const bmd = m * 100 + d;
-    if (md < bmd) age -= 1;
-  } else if (Number.isInteger(row.age_at_registration)) {
-    age = row.age_at_registration;
-  }
-  const ageKnown = age != null;
-  // 没填生日 = 默认按成年处理（协议层禁未成年）
-  const canNsfw = !ageKnown || age >= 16;
-  const isMinor = ageKnown && age < 18;
-  return { age, isMinor, canNsfw, ageKnown };
 }
 
 export function getUserAccountById(id) {
@@ -2800,16 +2995,6 @@ export function saveStageMilestone({ companionId, fromStage, toStage, affection,
   `).run(companionId, fromStage || null, toStage, affection || 0, daysSinceMeet || 0).lastInsertRowid;
 }
 
-export function getStageMilestones(companionId) {
-  const db = getDb();
-  return db.prepare(`
-    SELECT id, from_stage, to_stage, affection_at_upgrade, days_since_meet, created_at
-    FROM companion_stage_milestones
-    WHERE companion_id = ?
-    ORDER BY created_at ASC
-  `).all(companionId);
-}
-
 // ─── 元认知 / 人生背景 ─────────────────────────────────────────────────────
 export function savePersonaFacts(companionId, facts) {
   if (!Array.isArray(facts) || facts.length === 0) return 0;
@@ -2955,22 +3140,10 @@ export function matchAvatarPresets(companion, queryEmbedding, topN = 4) {
 }
 
 // ─── 场景照片状态 ────────────────────────────────────────────────────────
-export function getLastPhotoAt(companionId) {
-  const db = getDb();
-  const row = db.prepare('SELECT last_photo_at FROM companions WHERE id = ?').get(companionId);
-  return row?.last_photo_at || null;
-}
-
 export function markPhotoSent(companionId, caption = '') {
   const db = getDb();
   db.prepare(`UPDATE companions SET last_photo_at = CURRENT_TIMESTAMP, last_photo_caption = ? WHERE id = ?`)
     .run(caption.slice(0, 200), companionId);
-}
-
-export function getConfessionState(companionId) {
-  const db = getDb();
-  const row = db.prepare('SELECT confessed_at, user_confessed_at, affection_level, relationship_stage, created_at FROM companions WHERE id = ?').get(companionId);
-  return row || null;
 }
 
 // ─── 共同回忆时间轴（聚合 创建/送礼/重要记忆/阶段升级）────────────────────
@@ -3212,11 +3385,6 @@ export function bindWechatAccount({
 export function getWechatAccountByAccountId(accountId) {
   const db = getDb();
   return db.prepare('SELECT * FROM wechat_accounts WHERE account_id = ? AND is_active = 1 ORDER BY updated_at DESC LIMIT 1').get(accountId);
-}
-
-function _getWechatAccountByWechatUserId(wechatUserId) {
-  const db = getDb();
-  return db.prepare('SELECT * FROM wechat_accounts WHERE wechat_user_id = ? AND is_active = 1 ORDER BY updated_at DESC LIMIT 1').get(wechatUserId);
 }
 
 export function getActiveWechatBinding(wechatUserId, botId) {
@@ -3601,45 +3769,47 @@ function getRawByWechatUser(wechatUserId, botId) {
 }
 
 export function getCompanion(wechatUserId, botId) {
-  return parseCompanionRow(getRawByWechatUser(wechatUserId, botId));
+  const db = getDb();
+  const state = getDbState(db);
+  syncExternalWrites(db, state);
+  const seq = state.allSeq + (state.tableSeq.companions || 0);
+  if (state.companionsSeq !== seq) {
+    state.companionsById.clear();
+    state.companionsByKey.clear();
+    state.companionsSeq = seq;
+  }
+  const key = `${wechatUserId}\0${botId}`;
+  if (state.companionsByKey.has(key)) {
+    return cloneCompanion(state.companionsByKey.get(key));
+  }
+  const parsed = parseCompanionRow(getRawByWechatUser(wechatUserId, botId));
+  if (!db.inTransaction) {
+    if (state.companionsByKey.size >= 256) state.companionsByKey.clear();
+    state.companionsByKey.set(key, parsed);
+    if (parsed) state.companionsById.set(parsed.id, parsed);
+  }
+  return cloneCompanion(parsed);
 }
 
 export function getCompanionById(id) {
   const db = getDb();
-  return parseCompanionRow(db.prepare('SELECT * FROM companions WHERE id = ?').get(id));
-}
-
-export function getProCompanions() {
-  const db = getDb();
-  return db.prepare(`
-    SELECT c.*, u.wechat_user_id
-    FROM companions c
-    JOIN users u ON u.id = c.user_id
-    WHERE u.plan = 'pro'
-      AND (u.plan_expires_at IS NULL OR datetime(u.plan_expires_at) > datetime('now'))
-    ORDER BY c.id ASC
-  `).all().map(parseCompanionRow);
-}
-
-export function getProactiveCompanions(botId) {
-  const db = getDb();
-  return db.prepare(`
-    SELECT
-      c.*,
-      u.wechat_user_id,
-      wa.display_name AS wechat_display_name
-    FROM companions c
-    JOIN users u
-      ON u.id = c.user_id
-    JOIN wechat_accounts wa
-      ON wa.wechat_user_id = u.wechat_user_id
-     AND wa.bot_id = c.bot_id
-    WHERE c.bot_id = ?
-      AND c.proactive_enabled = 1
-      AND wa.is_active = 1
-      AND wa.wechat_user_id IS NOT NULL
-    ORDER BY c.id ASC
-  `).all(botId).map(parseCompanionRow);
+  const state = getDbState(db);
+  syncExternalWrites(db, state);
+  const seq = state.allSeq + (state.tableSeq.companions || 0);
+  if (state.companionsSeq !== seq) {
+    state.companionsById.clear();
+    state.companionsByKey.clear();
+    state.companionsSeq = seq;
+  }
+  if (state.companionsById.has(id)) {
+    return cloneCompanion(state.companionsById.get(id));
+  }
+  const parsed = parseCompanionRow(db.prepare('SELECT * FROM companions WHERE id = ?').get(id));
+  if (!db.inTransaction) {
+    if (state.companionsById.size >= 256) state.companionsById.clear();
+    state.companionsById.set(id, parsed);
+  }
+  return cloneCompanion(parsed);
 }
 
 export function ensureCompanion(wechatUserId, botId) {
@@ -3651,27 +3821,6 @@ export function ensureCompanion(wechatUserId, botId) {
     c = getCompanion(wechatUserId, botId);
   }
   return c;
-}
-
-// BILLING_DISABLED 2026-05-26：内测期所有用户视为 Pro
-// 18 岁后恢复时：把 BETA_ALL_PRO 改为 false 即可还原原逻辑
-const BETA_ALL_PRO = true;
-
-export function getUserPlan(userId) {
-  if (BETA_ALL_PRO) {
-    return { plan: 'pro', plan_expires_at: null, isPro: true, beta: true };
-  }
-  const db = getDb();
-  const row = db.prepare('SELECT id, plan, plan_expires_at FROM users WHERE id = ?').get(userId);
-  if (!row) return { plan: 'free', plan_expires_at: null, isPro: false };
-  const expiresAt = row.plan_expires_at ? new Date(row.plan_expires_at) : null;
-  const isExpired = expiresAt && !Number.isNaN(expiresAt.getTime()) && expiresAt <= new Date();
-  const isPro = row.plan === 'pro' && !isExpired;
-  return {
-    plan: isPro ? 'pro' : 'free',
-    plan_expires_at: row.plan_expires_at || null,
-    isPro,
-  };
 }
 
 export function createCompanion(wechatUserId, botId, data) {
@@ -4051,7 +4200,11 @@ export function getCompanionPreferencesForPrompt(companionId, { maxPerType = 8 }
 
 // ─── companion_memories ───────────────────────────────────────────────────────
 function packEmbedding(vec) {
-  if (!vec || !Array.isArray(vec) || vec.length === 0) return null;
+  if (!vec || vec.length === 0) return null;
+  if (vec instanceof Float32Array) {
+    return Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength);
+  }
+  if (!Array.isArray(vec)) return null;
   const f32 = new Float32Array(vec);
   return Buffer.from(f32.buffer);
 }
@@ -4075,22 +4228,61 @@ function companionUserAlias(companionId) {
 // 故既有 6 个 caller(全不传这三参) 零行为变更。reflection 此前传了 memorySource:'reflection'
 // 等却被旧签名静默丢弃(落库错贴 auto/event)，本次起才真正落库。
 export function getMemoryRecallBarrier(companionId, userId) {
-  if (userId == null) userId = getDb().prepare('SELECT user_id FROM companions WHERE id=?').get(companionId)?.user_id;
-  if (userId == null) return { revision: 0, revoked_at: null, turn_id_cutoff: 0 };
-  return getDb().prepare('SELECT revision, revoked_at, turn_id_cutoff FROM memory_recall_barriers WHERE companion_id=? AND user_id=?')
-    .get(companionId, String(userId)) || { revision: 0, revoked_at: null, turn_id_cutoff: 0 };
-}
-
-export function getRecallableMemories(companionId, userId) {
   const db = getDb();
   if (userId == null) userId = db.prepare('SELECT user_id FROM companions WHERE id=?').get(companionId)?.user_id;
-  if (userId == null) return [];
+  if (userId == null) return { revision: 0, revoked_at: null, turn_id_cutoff: 0 };
+  const state = getDbState(db);
+  syncExternalWrites(db, state);
+  const seq = state.allSeq + (state.tableSeq.memory_recall_barriers || 0);
+  if (state.barriersSeq !== seq) {
+    state.barriersCache.clear();
+    state.barriersSeq = seq;
+  }
+  const uidStr = String(userId);
+  const key = `${companionId}\0${uidStr}`;
+  const cached = state.barriersCache.get(key);
+  if (cached !== undefined) return { ...cached };
+  const row = db.prepare('SELECT revision, revoked_at, turn_id_cutoff FROM memory_recall_barriers WHERE companion_id=? AND user_id=?')
+    .get(companionId, uidStr) || { revision: 0, revoked_at: null, turn_id_cutoff: 0 };
+  if (!db.inTransaction) {
+    if (state.barriersCache.size >= 256) state.barriersCache.clear();
+    state.barriersCache.set(key, row);
+  }
+  return { ...row };
+}
+
+function getRecallableEntry(companionId, userId) {
+  const db = getDb();
+  if (userId == null) userId = db.prepare('SELECT user_id FROM companions WHERE id=?').get(companionId)?.user_id;
+  if (userId == null) return { recallable: [], ordinary: null };
+  const state = getDbState(db);
+  syncExternalWrites(db, state);
+  const seq = state.allSeq + (state.tableSeq.companion_memories || 0) + (state.tableSeq.memory_recall_barriers || 0);
+  if (state.recallableSeq !== seq) {
+    state.recallableCache.clear();
+    state.recallableSeq = seq;
+  }
+  const key = `${companionId}\0${typeof userId}:${userId}`;
+  const cached = state.recallableCache.get(key);
+  if (cached !== undefined) return cached;
+
   const rows = db.prepare('SELECT * FROM companion_memories WHERE companion_id=? AND user_id=? ORDER BY importance DESC, created_at DESC, id DESC')
     .all(companionId, userId);
   const recallRevision = getMemoryRecallBarrier(companionId, userId).revision;
   const hasRevocations = recallRevision > 0
     || rows.some(row => !isMemoryRecallable(row));
-  return filterRecallableMemoryRows(rows, { hasRevocations, recallRevision });
+  const recallable = filterRecallableMemoryRows(rows, { hasRevocations, recallRevision });
+  const entry = { recallable, ordinary: null };
+  if (!db.inTransaction) {
+    if (state.recallableCache.size >= 64) state.recallableCache.clear();
+    state.recallableCache.set(key, entry);
+  }
+  return entry;
+}
+
+export function getRecallableMemories(companionId, userId) {
+  const rows = getRecallableEntry(companionId, userId).recallable;
+  return rows.map(row => ({ ...row }));
 }
 
 function recordMemoryRevocation(companionId, userId, sourceId = null) {
@@ -4140,7 +4332,7 @@ export function saveMemory({ companionId, userId, memoryType, content, importanc
     if (sources === false) return null;
     if (sources) {
       if (!sources.length && revision > 0 && expectedRecallRevision == null) return null;
-      const allowed = new Set(getRecallableMemories(companionId,userId).map(row => row.id));
+      const allowed = new Set(getRecallableEntry(companionId, userId).recallable.map(row => row.id));
       if (sources.some(id => !allowed.has(id))) return null;
     }
     const isPinned = pinned !== null ? (pinned ? 1 : 0) : (importance >= 7 ? 1 : 0);
@@ -4165,7 +4357,7 @@ export function writeMemoryEmbedding(memoryId,companionId,userId,result,{expecte
     const owner=getDb().prepare('SELECT user_id FROM companions WHERE id=?').get(companionId);
     if(!owner || String(owner.user_id)!==String(userId)
       || getMemoryRecallBarrier(companionId,userId).revision!==expectedRecallRevision)return false;
-    const row=getRecallableMemories(companionId,userId).find(item=>item.id===memoryId);
+    const row=getRecallableEntry(companionId,userId).recallable.find(item=>item.id===memoryId);
     if(!row || row.content!==expectedContent || !validMemoryVector(result,row.content))return false;
     const meta={descriptor:result.descriptor,contentHash:result.contentHash};
     getDb().prepare('UPDATE companion_memories SET embedding=?,embedding_meta=? WHERE id=? AND companion_id=? AND user_id=?')
@@ -4256,7 +4448,7 @@ function saveGroundedMemoryCandidate(input, pendingCorrections = null) {
       const filtered = filterForStorage(item.quote);
       if (!filtered.store || filtered.text !== item.quote) return rejected;
     }
-    const eligible = getRecallableMemories(companionId,userId);
+    const eligible = getRecallableEntry(companionId,userId).recallable;
     const replaces = memorySourceIds(input.replacesMemoryIds ?? []);
     if (replaces === false || replaces === null || replaces.length > 20) return rejected;
     const targets = replaces.map(id=>eligible.find(row=>row.id===id));
@@ -4288,14 +4480,6 @@ function saveGroundedMemoryCandidate(input, pendingCorrections = null) {
     return {action: replaces.length ? 'corrected' : duplicate ? 'duplicate' : 'inserted',memory,
       ...(pendingCorrections ? {created: !duplicate} : {})};
   })();
-}
-
-export function updateGroundedMemory(memoryId,input) {
-  const row = getRecallableMemories(input.companionId,input.userId).find(memory=>memory.id===memoryId);
-  if (!row || row.locked || row.pinned || (row.memory_subject !== 'unknown' && row.memory_subject !== input.subject)) {
-    return {action:'rejected',memory:null};
-  }
-  return saveGroundedMemory({...input,replacesMemoryIds:[memoryId]});
 }
 
 // v1.x 修(#1)：memory_type → memory_layer 映射（与 memory_v2.mjs LAYER_MAP 一致，
@@ -4343,24 +4527,51 @@ function cosineSimilarity(a, b) {
   return dot / (Math.sqrt(na) * Math.sqrt(nb));
 }
 
-/** Semantic-only compatibility entry point; untagged arrays fail closed. */
-export function recallMemoriesSemantic(companionId, userId, queryEmbedding, limit = 7) {
-  if(!validMemoryVector(queryEmbedding))return [];
-  return ordinaryMemoryRows(companionId,userId).flatMap(row=>{
-    const stored=storedMemoryVector(row);
-    if(!stored || !sameEmbeddingSpace(stored.descriptor,queryEmbedding.descriptor))return [];
-    const similarity=memoryCosine(stored.vector,queryEmbedding.vector);
-    return similarity==null?[]:[{...row,similarity,score:similarity}];
-  }).sort((a,b)=>b.score-a.score||b.id-a.id).slice(0,Math.max(0,limit));
+function cmpSemantic(a, b) {
+  return (b.score - a.score) || (b.id - a.id);
 }
 
-function ordinaryMemoryRows(companionId,userId) {
-  const rows=getRecallableMemories(companionId,userId);const ids=new Set(rows.map(row=>row.id));
-  return rows.filter(row=>!row.compacted_into || !ids.has(row.compacted_into));
+/** Semantic-only compatibility entry point; untagged arrays fail closed. */
+export function recallMemoriesSemantic(companionId, userId, queryEmbedding, limit = 7) {
+  const k = Math.max(0, Number(limit) || 0);
+  if (!k) return [];
+  const queryVec = prepareQueryVector(queryEmbedding);
+  if (!queryVec) return [];
+  const rows = ordinaryMemoryRows(companionId, userId);
+  const top = [];
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const stored = storedMemoryVectorFast(row);
+    if (!stored || !sameSpaceFast(stored.descriptor, queryVec.descriptor)) continue;
+    const similarity = cosinePrepared(stored, queryVec);
+    if (similarity == null) continue;
+    const item = { row, id: row.id, score: similarity };
+    if (top.length === k) {
+      const worst = top[k - 1];
+      if (cmpSemantic(item, worst) >= 0) continue;
+    }
+    let pos = top.length < k ? top.length : top.length - 1;
+    while (pos > 0 && cmpSemantic(item, top[pos - 1]) < 0) {
+      top[pos] = top[pos - 1];
+      pos--;
+    }
+    top[pos] = item;
+  }
+  return top.map(it => ({ ...it.row, similarity: it.score, score: it.score }));
+}
+
+function ordinaryMemoryRows(companionId, userId) {
+  const entry = getRecallableEntry(companionId, userId);
+  if (entry.ordinary !== null) return entry.ordinary;
+  const rows = entry.recallable;
+  const ids = new Set(rows.map(row => row.id));
+  const ordinary = rows.filter(row => !row.compacted_into || !ids.has(row.compacted_into));
+  if (!getDb().inTransaction) entry.ordinary = ordinary;
+  return ordinary;
 }
 
 export function getMemories(companionId, userId, limit = 50) {
-  return ordinaryMemoryRows(companionId,userId).slice(0,Math.max(0,limit));
+  return ordinaryMemoryRows(companionId, userId).slice(0, Math.max(0, limit)).map(row => ({ ...row }));
 }
 
 /**
@@ -4375,10 +4586,11 @@ export function getMemories(companionId, userId, limit = 50) {
  * @returns 数组：{ id, memory_type, content, created_at, ... }
  */
 export function listEpisodicMemoriesOlderThan({ companionId, userId, beforeDateIso, limit = 200, afterId = 0, upperId = Number.MAX_SAFE_INTEGER }) {
-  return getRecallableMemories(companionId,userId).filter(row => ['fact','event','emotion'].includes(row.memory_type)
+  const beforeMs = Date.parse(beforeDateIso);
+  return getRecallableEntry(companionId, userId).recallable.filter(row => ['fact','event','emotion'].includes(row.memory_type)
     && !row.pinned && !row.locked && !row.compacted_into && row.id>afterId && row.id<=upperId
-    && Date.parse(/Z$|[+-]\d\d:\d\d$/.test(row.created_at)?row.created_at:row.created_at.replace(' ','T')+'Z') < Date.parse(beforeDateIso))
-    .sort((a,b) => a.id-b.id).slice(0,limit);
+    && Date.parse(/Z$|[+-]\d\d:\d\d$/.test(row.created_at)?row.created_at:row.created_at.replace(' ','T')+'Z') < beforeMs)
+    .sort((a,b) => a.id-b.id).slice(0,limit).map(row => ({ ...row }));
 }
 
 /** Summarize without destroying the evidence required by derived memories. */
@@ -4387,7 +4599,7 @@ export function compactMemories({companionId,userId,sourceIds,content,expectedRe
   if(!ids || ids.length<3 || ids.length>200 || !Number.isSafeInteger(expectedRecallRevision))return null;
   return getDb().transaction(()=>{
     if(getMemoryRecallBarrier(companionId,userId).revision!==expectedRecallRevision)return null;
-    const rows=getRecallableMemories(companionId,userId);const sources=ids.map(id=>rows.find(row=>row.id===id));
+    const rows=getRecallableEntry(companionId,userId).recallable;const sources=ids.map(id=>rows.find(row=>row.id===id));
     if(sources.some(row=>!row || row.locked || row.pinned || !['fact','event','emotion'].includes(row.memory_type)))return null;
     const subject = row => ['user','companion','shared'].includes(row.memory_subject) ? row.memory_subject : 'unknown';
     const summarySubject = subject(sources[0]);
@@ -4429,7 +4641,7 @@ export function recallMemories(companionId, userId, currentMessage, limit = 7) {
 }
 
 export function recallMemoriesHybrid(companionId,userId,message,options={}) {
-  const rows=rankMemoryCandidates(getRecallableMemories(companionId,userId),message,options);
+  const rows=rankMemoryCandidates(getRecallableEntry(companionId,userId).recallable,message,options);
   if(options.touch===true)touchRecalledMemories(companionId,userId,rows.map(row=>row.id));
   return rows;
 }
@@ -4566,8 +4778,9 @@ export function getAllActiveCompanions() {
 
 /** 取该 companion 最近 N 条已存的指定类型总结，按时间倒序 */
 export function getRecentSummaries(companionId, userId, memoryType, limit = 7) {
-  return getRecallableMemories(companionId,userId).filter(row => row.memory_type === memoryType)
-    .sort((a,b) => b.created_at.localeCompare(a.created_at) || b.id-a.id).slice(0,Math.max(0,limit));
+  return getRecallableEntry(companionId,userId).recallable.filter(row => row.memory_type === memoryType)
+    .sort((a,b) => b.created_at.localeCompare(a.created_at) || b.id-a.id).slice(0,Math.max(0,limit))
+    .map(row => ({ ...row }));
 }
 
 // ─── image reactions ─────────────────────────────────────────────────────────
@@ -4603,17 +4816,6 @@ export function saveImageReaction({
   return parseImageReactionRow(
     db.prepare('SELECT * FROM companion_image_reactions WHERE id = ?').get(info.lastInsertRowid)
   );
-}
-
-export function getImageReactions(companionId, limit = 50) {
-  const db = getDb();
-  const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
-  return db.prepare(`
-    SELECT * FROM companion_image_reactions
-    WHERE companion_id = ?
-    ORDER BY created_at DESC, id DESC
-    LIMIT ?
-  `).all(companionId, safeLimit).map(parseImageReactionRow);
 }
 
 // ─── conversation context ────────────────────────────────────────────────────
@@ -6199,29 +6401,6 @@ export function getRecentDailyThoughts(companionId, limit = 7) {
   `).all(companionId, n);
 }
 
-// ─── voice usage 存取（v1.4.0 Sprint 2）─────────────────────────────────────
-export function recordVoiceUsage(companionId, dateKey, charCount) {
-  const db = getDb();
-  const n = Math.max(0, Math.floor(Number(charCount) || 0));
-  db.prepare(`
-    INSERT INTO companion_voice_usage (companion_id, date_key, char_count, send_count, updated_at)
-    VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP)
-    ON CONFLICT(companion_id, date_key) DO UPDATE SET
-      char_count = char_count + excluded.char_count,
-      send_count = send_count + 1,
-      updated_at = CURRENT_TIMESTAMP
-  `).run(companionId, dateKey, n);
-}
-
-export function getVoiceUsageToday(companionId, dateKey) {
-  const db = getDb();
-  const row = db.prepare(`
-    SELECT char_count, send_count FROM companion_voice_usage
-    WHERE companion_id = ? AND date_key = ?
-  `).get(companionId, dateKey);
-  return row || { char_count: 0, send_count: 0 };
-}
-
 export function markRemindersTriggered(companionId, ids, dateKey) {
   if (!Array.isArray(ids) || ids.length === 0) return 0;
   const db = getDb();
@@ -6294,7 +6473,7 @@ export function getUserProfile(userId, companionId) {
 export function getUserProfileForRecall(userId, companionId) {
   const profile = getUserProfile(userId,companionId);
   if (!profile) return null;
-  const allowed = new Set(getRecallableMemories(companionId,userId)
+  const allowed = new Set(getRecallableEntry(companionId,userId).recallable
     .filter(row=>row.memory_subject==='user' && row.memory_evidence).map(row=>row.id));
   const revision = getMemoryRecallBarrier(companionId,userId).revision;
   const fields = getDb().prepare('SELECT * FROM user_profile_evidence WHERE companion_id=? AND user_id=?')
@@ -6315,7 +6494,7 @@ export function upsertUserProfile(userId, companionId, data, provenance = {}) {
   if (provenance.expectedRecallRevision != null && provenance.expectedRecallRevision !== revision) return null;
   const sources = memorySourceIds(provenance.sourceMemoryIds);
   if (sources === false) return null;
-  const sourceRows = sources == null ? [] : getRecallableMemories(companionId,userId)
+  const sourceRows = sources == null ? [] : getRecallableEntry(companionId,userId).recallable
     .filter(row=>sources.includes(row.id) && row.memory_subject==='user' && row.memory_evidence);
   if (sources != null && (!sources.length || sourceRows.length !== sources.length)) return null;
   const allowed = ['user_name', 'user_occupation', 'user_hobbies', 'user_birthday', 'important_dates', 'notes'];
@@ -6383,7 +6562,10 @@ export function cleanupProcessedMessages(days = 7) {
 // v1.21.4 #279: wx_create_time = 微信侧原始发送时间——协议重推的判定主键
 // （重推是同一条消息、该时间相同；用户故意重发是两条消息、该时间不同）
 function migrateWxCreateTime() {
+  const database = getDb();
+  if (MIGRATED_WX_TIME.has(database)) return;
   addColIfMissing('wechat_messages', 'wx_create_time', 'TEXT');
+  MIGRATED_WX_TIME.add(database);
 }
 
 export function saveMessage({ msgId, fromUser, toUser, msgType, content, mediaUrl, mediaMime, direction, wxCreateTime = null }) {
@@ -6410,7 +6592,7 @@ export function findRecentInboundCandidate(fromUser, botId, content, { windowSec
     return getDb().prepare(`
       SELECT id, msg_id, wx_create_time, created_at FROM wechat_messages
       WHERE from_user = ? AND to_user = ? AND direction = 'in' AND content = ?
-        AND created_at >= datetime('now', ?)
+        AND +created_at >= datetime('now', ?)
       ORDER BY id DESC LIMIT 1
     `).get(fromUser, botId, content, `-${Math.max(1, windowSec | 0)} seconds`) || null;
   } catch { return null; }
@@ -6418,12 +6600,31 @@ export function findRecentInboundCandidate(fromUser, botId, content, { windowSec
 
 export function getRecentHistory(wechatUserId, botId, limit = 20) {
   const db = getDb();
+  if (wechatUserId === botId) {
+    return db.prepare(`
+      SELECT direction, content, msg_type, created_at FROM wechat_messages
+      WHERE from_user = ? AND to_user = ?
+      ORDER BY created_at DESC, id DESC
+      LIMIT ?
+    `).all(wechatUserId, botId, limit).reverse();
+  }
   return db.prepare(`
-    SELECT direction, content, msg_type, created_at FROM wechat_messages
-    WHERE (from_user = ? AND to_user = ?) OR (from_user = ? AND to_user = ?)
-    ORDER BY created_at DESC
+    SELECT direction, content, msg_type, created_at FROM (
+      SELECT direction, content, msg_type, created_at, id FROM (
+        SELECT direction, content, msg_type, created_at, id FROM wechat_messages
+        WHERE from_user = ? AND to_user = ?
+        ORDER BY created_at DESC, id DESC LIMIT ?
+      )
+      UNION ALL
+      SELECT direction, content, msg_type, created_at, id FROM (
+        SELECT direction, content, msg_type, created_at, id FROM wechat_messages
+        WHERE from_user = ? AND to_user = ?
+        ORDER BY created_at DESC, id DESC LIMIT ?
+      )
+    )
+    ORDER BY created_at DESC, id DESC
     LIMIT ?
-  `).all(wechatUserId, botId, botId, wechatUserId, limit).reverse();
+  `).all(wechatUserId, botId, limit, botId, wechatUserId, limit, limit).reverse();
 }
 
 export function countInboundMessagesBetween(wechatUserId, botId, startSql, endSql) {
@@ -6461,71 +6662,6 @@ export function shanghaiBoundsForDateKey(dateKey) {
   const start = new Date(Date.UTC(year, month - 1, day, -8, 0, 0));
   const end = new Date(Date.UTC(year, month - 1, day + 1, -8, 0, 0));
   return { startSql: toSqlTimestamp(start), endSql: toSqlTimestamp(end) };
-}
-
-// ─── 支付订单 ────────────────────────────────────────────────────────────────
-export function createBillingOrder({
-  orderNo, accountId, plan, period, amountCny, provider = 'alipay',
-  payUrl = null, qrUrl = null, rawCreateResp = null,
-}) {
-  const db = getDb();
-  db.prepare(`
-    INSERT INTO billing_orders
-      (order_no, account_id, plan, period, amount_cny, provider, pay_url, qr_url, raw_create_resp, status)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
-  `).run(orderNo, accountId, plan, period, amountCny, provider, payUrl, qrUrl, rawCreateResp);
-  return getBillingOrder(orderNo);
-}
-
-export function getBillingOrder(orderNo) {
-  return getDb().prepare('SELECT * FROM billing_orders WHERE order_no = ?').get(orderNo) || null;
-}
-
-export function listBillingOrdersByAccount(accountId, limit = 50) {
-  return getDb().prepare(`
-    SELECT * FROM billing_orders WHERE account_id = ? ORDER BY created_at DESC LIMIT ?
-  `).all(accountId, limit);
-}
-
-export function markOrderPaid(orderNo, { providerTradeNo, rawNotify, paidAt = null }) {
-  const db = getDb();
-  const paid = paidAt || toSqlTimestamp(new Date());
-  const info = db.prepare(`
-    UPDATE billing_orders
-       SET status = 'paid', provider_trade_no = ?, raw_notify = ?, paid_at = ?, updated_at = CURRENT_TIMESTAMP
-     WHERE order_no = ? AND status = 'pending'
-  `).run(providerTradeNo || null, rawNotify || null, paid, orderNo);
-  return info.changes > 0;
-}
-
-export function updateOrderStatus(orderNo, status, rawNotify = null) {
-  return getDb().prepare(`
-    UPDATE billing_orders
-       SET status = ?, raw_notify = COALESCE(?, raw_notify), updated_at = CURRENT_TIMESTAMP
-     WHERE order_no = ?
-  `).run(status, rawNotify, orderNo).changes > 0;
-}
-
-// 升级用户 plan = 'pro'，按 days 延长。优先沿用已有未过期 plan_expires_at。
-export function grantProToAccount(accountId, days) {
-  const db = getDb();
-  const binding = db.prepare(`SELECT user_id FROM wechat_accounts WHERE account_id = ? AND is_active = 1`).get(accountId);
-  const userId = binding?.user_id || accountId;
-  const row = db.prepare(`SELECT plan, plan_expires_at FROM users WHERE id = ?`).get(userId);
-  if (!row) {
-    db.prepare(`INSERT INTO users (id, plan, plan_expires_at) VALUES (?, 'pro', ?)
-                ON CONFLICT(id) DO UPDATE SET plan='pro', plan_expires_at=excluded.plan_expires_at`).run(
-      userId,
-      toSqlTimestamp(new Date(Date.now() + days * 86400_000))
-    );
-    return { userId, plan: 'pro', plan_expires_at: toSqlTimestamp(new Date(Date.now() + days * 86400_000)) };
-  }
-  const now = Date.now();
-  const existing = row.plan_expires_at ? new Date(row.plan_expires_at.replace(' ', 'T') + 'Z').getTime() : 0;
-  const base = (row.plan === 'pro' && existing > now) ? existing : now;
-  const newExpires = toSqlTimestamp(new Date(base + days * 86400_000));
-  db.prepare(`UPDATE users SET plan='pro', plan_expires_at=? WHERE id=?`).run(newExpires, userId);
-  return { userId, plan: 'pro', plan_expires_at: newExpires };
 }
 
 function toSqlTimestamp(date) {
@@ -6577,7 +6713,7 @@ export function patchMemory(memoryId, companionId, fields, { expectedRecallRevis
     if ('source_memory_ids' in next) {
       const sources = memorySourceIds(next.source_memory_ids);
       if (sources === false || sources?.includes(memoryId)) return null;
-      const candidates = getRecallableMemories(companionId,previous.user_id);
+      const candidates = getRecallableEntry(companionId,previous.user_id).recallable;
       if (sources && sources.some(id => !candidates.some(row => row.id === id))) return null;
       next.source_memory_ids = sources == null ? null : JSON.stringify(sources);
       if (sources?.length === 0) {
@@ -6665,7 +6801,23 @@ export function isCompanionOwnedByAccount(companionId, accountId) {
 
 export function getEmotionState(companionId) {
   const db = getDb();
-  return db.prepare('SELECT * FROM companion_emotion_state WHERE companion_id = ?').get(companionId) || null;
+  const state = getDbState(db);
+  syncExternalWrites(db, state);
+  const seq = state.allSeq + (state.tableSeq.companion_emotion_state || 0);
+  if (state.emotionSeq !== seq) {
+    state.emotionCache.clear();
+    state.emotionSeq = seq;
+  }
+  if (state.emotionCache.has(companionId)) {
+    const cached = state.emotionCache.get(companionId);
+    return cached ? { ...cached } : null;
+  }
+  const row = db.prepare('SELECT * FROM companion_emotion_state WHERE companion_id = ?').get(companionId) || null;
+  if (!db.inTransaction) {
+    if (state.emotionCache.size >= 256) state.emotionCache.clear();
+    state.emotionCache.set(companionId, row);
+  }
+  return row ? { ...row } : null;
 }
 
 export function upsertEmotionState(companionId, fields) {
@@ -6689,8 +6841,25 @@ export function upsertEmotionState(companionId, fields) {
 
 export function getAppSetting(key) {
   try {
-    const row = getDb().prepare('SELECT value FROM app_settings WHERE key = ?').get(key);
-    return row ? row.value : undefined;
+    const db = getDb();
+    const state = getDbState(db);
+    syncExternalWrites(db, state);
+    const seq = state.allSeq + (state.tableSeq.app_settings || 0);
+    if (state.appSettingsSeq !== seq) {
+      state.appSettingsCache.clear();
+      state.appSettingsSeq = seq;
+    }
+    if (state.appSettingsCache.has(key)) {
+      const cached = state.appSettingsCache.get(key);
+      return cached === CACHE_MISSING ? undefined : cached;
+    }
+    const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key);
+    const val = row ? row.value : undefined;
+    if (!db.inTransaction) {
+      if (state.appSettingsCache.size >= 512) state.appSettingsCache.clear();
+      state.appSettingsCache.set(key, val === undefined ? CACHE_MISSING : val);
+    }
+    return val;
   } catch {
     return undefined;
   }
@@ -6710,12 +6879,6 @@ export function setAppSetting(key, value, { secret = 0, valueType = 'string' } =
 
 export function deleteAppSetting(key) {
   getDb().prepare('DELETE FROM app_settings WHERE key = ?').run(key);
-}
-
-export function listPublicAppSettings() {
-  return getDb()
-    .prepare('SELECT key, value, value_type, updated_at FROM app_settings WHERE secret = 0 ORDER BY key')
-    .all();
 }
 
 // ─── companion_time_capsules (v1.5) ──────────────────────────────────────────
@@ -7081,13 +7244,6 @@ export function markMissedConsumed(companionId) {
   getDb()
     .prepare(`UPDATE companion_missed_messages SET consumed = 1 WHERE companion_id = ? AND consumed = 0`)
     .run(companionId);
-}
-
-export function countMissedSince(companionId, sinceTs) {
-  const row = getDb()
-    .prepare(`SELECT COUNT(*) AS n FROM companion_missed_messages WHERE companion_id = ? AND received_at >= ?`)
-    .get(companionId, sinceTs || 0);
-  return row?.n || 0;
 }
 
 // ─── Phase 2: 轻量插件配置 / 不定时自主冲浪状态 / 冲浪见闻素材 ────────────────

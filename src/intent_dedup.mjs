@@ -49,12 +49,56 @@ const TOPIC_LEX = [
   ['书', /看书|读书|小说|书/], ['宠物', /猫|狗|仓鼠|宠物/], ['生日', /生日|过生日/],
 ];
 
-const normIntentText = (s) => String(s || '').replace(/\s+/g, '').toLowerCase();
+const RE_WS = /\s+/g;
+const RE_QUESTION = /[?？]|吗|嘛|呢\s*$|什么|啥|怎么|哪|几点|为什么|多少|是不是|可不可以/;
+const RE_ACK_PUNCT = /[~～!！。.、,，啦呀哦噢呐宝贝亲爱的的]/g;
+const RE_ACK_WORDS = /^(好|行|知道|知道了|晓得|懂了?|收到|ok|okay|嗯+|恩|哦|噢|是|对|可以|没事|明白|了解|去|来|走|拜拜|88|晚安|安|metoo)+$/i;
+
+const MAX_CACHE = 2048;
+const INTENT_CACHE = new Map();
+const TOPIC_CACHE = new Map();
+const ACK_CACHE = new Map();
+const TS_CACHE = new Map();
+
+function normIntentText(s) {
+  return String(s || '').replace(RE_WS, '').toLowerCase();
+}
+
+function digit2(s, i) {
+  const a = s.charCodeAt(i) - 48;
+  const b = s.charCodeAt(i + 1) - 48;
+  return (a >= 0 && a <= 9 && b >= 0 && b <= 9) ? a * 10 + b : -1;
+}
 
 // turn 时间戳 → ms：兼容 {ts}(已是 ms) 与 {created_at}('YYYY-MM-DD HH:MM:SS' UTC，getConversationContext 给的)。
 function turnMs(t, fallbackMs) {
   if (typeof t.ts === 'number') return t.ts;
-  if (t.created_at) { const m = Date.parse(String(t.created_at).replace(' ', 'T') + (String(t.created_at).includes('Z') ? '' : 'Z')); if (Number.isFinite(m)) return m; }
+  const raw = t.created_at;
+  if (raw) {
+    const s = String(raw);
+    if (s.length === 19 && s.charCodeAt(10) === 32 && s.charCodeAt(4) === 45 && s.charCodeAt(7) === 45
+      && s.charCodeAt(13) === 58 && s.charCodeAt(16) === 58) {
+      const y1 = digit2(s, 0);
+      const y2 = digit2(s, 2);
+      const m = digit2(s, 5);
+      const d = digit2(s, 8);
+      const hh = digit2(s, 11);
+      const mm = digit2(s, 14);
+      const ss = digit2(s, 17);
+      if (y1 >= 0 && y2 >= 0 && m >= 1 && m <= 12 && d >= 1 && d <= 28 && hh <= 23 && mm <= 59 && ss <= 59) {
+        return Date.UTC(y1 * 100 + y2, m - 1, d, hh, mm, ss);
+      }
+    }
+    let m = TS_CACHE.get(s);
+    if (m === undefined) {
+      m = Date.parse(s.replace(' ', 'T') + (s.includes('Z') ? '' : 'Z'));
+      if (s.length <= 64) {
+        if (TS_CACHE.size >= MAX_CACHE) TS_CACHE.delete(TS_CACHE.keys().next().value);
+        TS_CACHE.set(s, m);
+      }
+    }
+    if (Number.isFinite(m)) return m;
+  }
   return fallbackMs;
 }
 
@@ -62,15 +106,44 @@ function turnMs(t, fallbackMs) {
 export function classifyIntent(content) {
   const s = String(content || '');
   if (!s.trim()) return 'other';
-  for (const [intent, re] of INTENT_RULES) if (re.test(s)) return intent;
-  return 'other';
+  if (s.length <= 512) {
+    const cached = INTENT_CACHE.get(s);
+    if (cached !== undefined) return cached;
+  }
+  let res = 'other';
+  for (let i = 0; i < INTENT_RULES.length; i++) {
+    if (INTENT_RULES[i][1].test(s)) {
+      res = INTENT_RULES[i][0];
+      break;
+    }
+  }
+  if (s.length <= 512) {
+    if (INTENT_CACHE.size >= MAX_CACHE) INTENT_CACHE.delete(INTENT_CACHE.keys().next().value);
+    INTENT_CACHE.set(s, res);
+  }
+  return res;
 }
 
 /** 粗 topic（同 intent + 同 topic 判定用）；无命中返回 ''。 */
 export function topicKey(content) {
   const s = String(content || '');
-  for (const [topic, re] of TOPIC_LEX) if (re.test(s)) return topic;
-  return '';
+  if (!s) return '';
+  if (s.length <= 512) {
+    const cached = TOPIC_CACHE.get(s);
+    if (cached !== undefined) return cached;
+  }
+  let res = '';
+  for (let i = 0; i < TOPIC_LEX.length; i++) {
+    if (TOPIC_LEX[i][1].test(s)) {
+      res = TOPIC_LEX[i][0];
+      break;
+    }
+  }
+  if (s.length <= 512) {
+    if (TOPIC_CACHE.size >= MAX_CACHE) TOPIC_CACHE.delete(TOPIC_CACHE.keys().next().value);
+    TOPIC_CACHE.set(s, res);
+  }
+  return res;
 }
 
 /**
@@ -80,20 +153,39 @@ export function topicKey(content) {
 export function isAck(content) {
   const raw = String(content || '').trim();
   if (!raw) return true;
-  if (/[?？]|吗|嘛|呢\s*$|什么|啥|怎么|哪|几点|为什么|多少|是不是|可不可以/.test(raw)) return false;  // 疑问=用户在问=非 ack
-  const s = normIntentText(raw).replace(/[~～!！。.、,，啦呀哦噢呐宝贝亲爱的的]/g, '');
-  if (!s) return true;                                   // 纯标点/语气/称呼 = ack
-  if (s.length > 6) return false;
-  return /^(好|行|知道|知道了|晓得|懂了?|收到|ok|okay|嗯+|恩|哦|噢|是|对|可以|没事|明白|了解|去|来|走|拜拜|88|晚安|安|metoo)+$/i.test(s);
+  if (raw.length <= 256) {
+    const cached = ACK_CACHE.get(raw);
+    if (cached !== undefined) return cached;
+  }
+  let res;
+  if (RE_QUESTION.test(raw)) {
+    res = false;  // 疑问=用户在问=非 ack
+  } else {
+    const s = normIntentText(raw).replace(RE_ACK_PUNCT, '');
+    if (!s) res = true;                                  // 纯标点/语气/称呼 = ack
+    else if (s.length > 6) res = false;
+    else res = RE_ACK_WORDS.test(s);
+  }
+  if (raw.length <= 256) {
+    if (ACK_CACHE.size >= MAX_CACHE) ACK_CACHE.delete(ACK_CACHE.keys().next().value);
+    ACK_CACHE.set(raw, res);
+  }
+  return res;
 }
 
 /** 从近期 turn（含两端 role）抽 assistant intent 事件环：[{intent, topic, ts}]，仅窗口内。 */
 export function recentIntentEvents(recentTurns, nowMs, windowH = 24) {
+  if (!recentTurns || !recentTurns.length) return [];
   const since = nowMs - windowH * 3600e3;
-  return (recentTurns || [])
-    .filter((t) => t.role === 'assistant' && t.content)
-    .map((t) => ({ intent: classifyIntent(t.content), topic: topicKey(t.content), ts: turnMs(t, nowMs) }))
-    .filter((e) => e.ts >= since);
+  const out = [];
+  for (let i = 0; i < recentTurns.length; i++) {
+    const t = recentTurns[i];
+    if (t.role !== 'assistant' || !t.content) continue;
+    const ts = turnMs(t, nowMs);
+    if (ts < since) continue;
+    out.push({ intent: classifyIntent(t.content), topic: topicKey(t.content), ts });
+  }
+  return out;
 }
 
 /** 末尾连续 user ack 数（rule3：连续两次短回后不再追同 topic）。 */
@@ -115,27 +207,47 @@ export function trailingAckStreak(recentTurns) {
 export function isIntentCooled({ intent, topic = '', events = [], nowMs = Date.now(), ackStreak = 0 }) {
   if (intent === 'other') return { cooled: false };
   const winH = INTENT_COOLDOWN_H[intent] ?? 6;
-  const sameIntent = events.filter((e) => e.intent === intent && nowMs - e.ts <= winH * 3600e3);
+  const winMs = winH * 3600e3;
+  const isAckTrigger = ackStreak >= 2 && (intent === 'remind' || intent === 'ask_plan');
+  let hasSame = false;
+  let topicHit = false;
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i];
+    if (e.intent !== intent || nowMs - e.ts > winMs) continue;
+    hasSame = true;
+    if (!topic || !e.topic || e.topic === topic) {
+      topicHit = true;
+      if (!isAckTrigger) break;
+    }
+  }
+  if (!hasSame) return { cooled: false };
   // rule3：连续 ≥2 次 user ack 后，不再追同一"追问/提醒"类 intent。
-  if (ackStreak >= 2 && (intent === 'remind' || intent === 'ask_plan') && sameIntent.length) {
+  if (isAckTrigger) {
     return { cooled: true, reason: `ack连击${ackStreak}·停追同${intent}` };
   }
-  if (!sameIntent.length) return { cooled: false };
   // 同 topic 细化：双方都有 topic 且不同 → 放行（真不同话题）；否则按同 intent 冷却。
   if (topic) {
-    const hit = sameIntent.some((e) => !e.topic || e.topic === topic);
-    return hit ? { cooled: true, reason: `${winH}h内同 ${intent}/${topic} 已说` } : { cooled: false };
+    return topicHit ? { cooled: true, reason: `${winH}h内同 ${intent}/${topic} 已说` } : { cooled: false };
   }
   return { cooled: true, reason: `${winH}h内同 ${intent} 已说` };
 }
 
 /** reply 侧 prompt 注入：列最近已说过的 intent/topic，叫她别原样复读（intent 级·非纯字符串）。 */
 export function buildIntentDedupHint(events, nowMs = Date.now()) {
-  const recent = events.filter((e) => e.intent !== 'other' && nowMs - e.ts <= 6 * 3600e3);
-  if (!recent.length) return '';
-  const seen = new Set();
+  if (!events || !events.length) return '';
+  const winMs = 6 * 3600e3;
+  let seen = null;
   const tags = [];
-  for (const e of recent) { const k = e.topic ? `${e.intent}:${e.topic}` : e.intent; if (!seen.has(k)) { seen.add(k); tags.push(k); } }
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i];
+    if (e.intent === 'other' || nowMs - e.ts > winMs) continue;
+    const k = e.topic ? `${e.intent}:${e.topic}` : e.intent;
+    if (!seen) seen = new Set();
+    if (!seen.has(k)) {
+      seen.add(k);
+      tags.push(k);
+    }
+  }
   if (!tags.length) return '';
   return `\n\n【★ 别复读】你最近几小时已经主动说过这些（intent:topic）：${tags.slice(-6).join('、')}。`
     + `他只是简短回应时，**别再原样重复同一种话**（如反复叮嘱"带齐东西"、反复说"想你"、反复问"还去吗"）——换个角度、或更简短地接一句就好。`;
@@ -154,6 +266,7 @@ const MICRO_ACK = {
 /** 取一条不与最近 assistant 文本撞的极简应答；全撞则返回第一条（仍比整段复读短得多）。 */
 export function pickMicroAck(intent, recentTexts = []) {
   const pool = MICRO_ACK[intent] || MICRO_ACK.default;
-  const used = new Set((recentTexts || []).map(normIntentText));
+  if (!recentTexts || !recentTexts.length) return pool[0];
+  const used = new Set(recentTexts.map(normIntentText));
   return pool.find((c) => !used.has(normIntentText(c))) || pool[0];
 }

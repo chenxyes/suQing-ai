@@ -11,7 +11,12 @@ import { getRecallableMemories, getMemoryRecallBarrier } from './db.mjs';
 import { isMemoryRecallable } from './memory_admission.mjs';
 import { embedTextWithDescriptor } from './ai.mjs';
 import { memoryDecayScore } from './memory_retrieval.mjs';
-import { validMemoryVector, storedMemoryVector, sameEmbeddingSpace, memoryCosine } from './memory_vectors.mjs';
+import {
+  prepareQueryVector,
+  storedMemoryVectorFast,
+  sameSpaceFast,
+  cosinePrepared,
+} from './memory_vectors.mjs';
 
 // ─── Allowed enumerations ──────────────────────────────────────────────────────
 
@@ -36,8 +41,12 @@ const LEGACY_TYPE_TO_LAYER = {
   monthly_summary: 'summary',
 };
 
+const MEMORY_LAYER_SET = new Set(MEMORY_LAYERS);
+const RE_CTX_CLEAN = /[^一-龥a-zA-Z0-9]/g;
+const RE_WS = /\s+/;
+
 export function normalizeMemoryLayer(layer) {
-  if (MEMORY_LAYERS.includes(layer)) return layer;
+  if (MEMORY_LAYER_SET.has(layer)) return layer;
   if (LEGACY_TYPE_TO_LAYER[layer]) return LEGACY_TYPE_TO_LAYER[layer];
   return 'event';
 }
@@ -75,30 +84,43 @@ export function computeMemoryDecay(memory, now = new Date()) {
  */
 export function rankMemoriesForRecall(memories, context = '') {
   const ctx = (context || '').toLowerCase();
+  const words = ctx ? ctx.replace(RE_CTX_CLEAN, ' ').split(RE_WS).filter(w => w.length >= 2) : null;
+  const hasWords = !!(words && words.length);
+  const now = new Date();
+  const out = [];
 
-  return memories
-    .filter(isMemoryRecallable)
-    .map(m => {
-      const decay   = computeMemoryDecay(m);
-      const weight  = normalizeMemoryWeight(m.memory_weight ?? 3) / 5;
-      const imp     = ((m.importance ?? 5) / 10);
-      const pin     = m.pinned  ? 0.15 : 0;
-      const locked  = m.locked  ? 0.10 : 0;
+  for (let i = 0; i < memories.length; i++) {
+    const m = memories[i];
+    if (!isMemoryRecallable(m)) continue;
+    const decay = memoryDecayScore(m, now);
+    const weight = normalizeMemoryWeight(m.memory_weight ?? 3) / 5;
+    const imp = ((m.importance ?? 5) / 10);
+    const pin = m.pinned ? 0.15 : 0;
+    const locked = m.locked ? 0.10 : 0;
 
-      // context keyword boost
-      let ctxBoost = 0;
-      if (ctx && m.content) {
-        const words = ctx.replace(/[^一-龥a-zA-Z0-9]/g, ' ').split(/\s+/).filter(w => w.length >= 2);
-        if (words.some(w => m.content.includes(w))) ctxBoost = 0.20;
+    let ctxBoost = 0;
+    if (hasWords && m.content) {
+      for (let j = 0; j < words.length; j++) {
+        if (m.content.includes(words[j])) {
+          ctxBoost = 0.20;
+          break;
+        }
       }
+    }
 
-      const score = weight * 0.3 + imp * 0.2 + decay * 0.2 + pin + locked + ctxBoost;
-      return { ...m, _recall_score: score };
-    })
-    .sort((a, b) => b._recall_score - a._recall_score);
+    const score = weight * 0.3 + imp * 0.2 + decay * 0.2 + pin + locked + ctxBoost;
+    out.push({ ...m, _recall_score: score });
+  }
+
+  return out.sort((a, b) => b._recall_score - a._recall_score);
 }
 
 // ─── Deduplication ────────────────────────────────────────────────────────────
+
+function knownSubject(memory) {
+  const subject = memory.memory_subject ?? memory.subject;
+  return (subject === 'user' || subject === 'companion' || subject === 'shared') ? subject : null;
+}
 
 /**
  * Simple deduplication: returns a subset where content is not "too similar".
@@ -107,32 +129,35 @@ export function rankMemoriesForRecall(memories, context = '') {
  */
 export function dedupeMemories(memories) {
   const keep = [];
-  for (const m of memories.filter(isMemoryRecallable)) {
-    const isDup = keep.some(k => {
-      if (k.companion_id !== m.companion_id || k.user_id !== m.user_id) return false;
-      if (k.memory_layer !== m.memory_layer) return false;
-      if (!sameKnownSubject(k, m)) return false;
-      return Boolean(k.content) && k.content === m.content;
-    });
-    if (!isDup) keep.push(m);
+  // Nested Maps preserve strict === semantics for companion_id / user_id / memory_layer / subject.
+  const seen = new Map();
+  for (let i = 0; i < memories.length; i++) {
+    const m = memories[i];
+    if (!isMemoryRecallable(m)) continue;
+    const subject = knownSubject(m);
+    if (!subject || !m.content) {
+      keep.push(m);
+      continue;
+    }
+    let byUser = seen.get(m.companion_id);
+    if (!byUser) { byUser = new Map(); seen.set(m.companion_id, byUser); }
+    let byLayer = byUser.get(m.user_id);
+    if (!byLayer) { byLayer = new Map(); byUser.set(m.user_id, byLayer); }
+    let bySubj = byLayer.get(m.memory_layer);
+    if (!bySubj) { bySubj = new Map(); byLayer.set(m.memory_layer, bySubj); }
+    let contents = bySubj.get(subject);
+    if (!contents) { contents = new Set(); bySubj.set(subject, contents); }
+    if (contents.has(m.content)) continue;
+    contents.add(m.content);
+    keep.push(m);
   }
   return keep;
 }
 
-function knownSubject(memory) {
-  const subject = memory.memory_subject ?? memory.subject;
-  return ['user', 'companion', 'shared'].includes(subject) ? subject : null;
-}
-
-function sameKnownSubject(a, b) {
-  const subject = knownSubject(a);
-  return subject !== null && subject === knownSubject(b);
-}
-
 function tokenSimilarity(a, b) {
   if (!a || !b) return 0;
-  const ta = new Set(a.replace(/[^一-龥a-zA-Z0-9]/g, ' ').split(/\s+/).filter(Boolean));
-  const tb = new Set(b.replace(/[^一-龥a-zA-Z0-9]/g, ' ').split(/\s+/).filter(Boolean));
+  const ta = new Set(a.replace(RE_CTX_CLEAN, ' ').split(RE_WS).filter(Boolean));
+  const tb = new Set(b.replace(RE_CTX_CLEAN, ' ').split(RE_WS).filter(Boolean));
   if (ta.size === 0 || tb.size === 0) return 0;
   let common = 0;
   for (const t of ta) { if (tb.has(t)) common++; }
@@ -150,6 +175,47 @@ export function shouldWriteBackDecay(memory, newDecay) {
   return Math.abs(stored - newDecay) >= 0.02;
 }
 
+const DECAY_STMT_CACHE = new WeakMap();
+const DECAY_SELECT_SQL = `
+  SELECT id, companion_id, memory_weight, memory_status, locked, pinned,
+         last_used_at, created_at, decay_score
+  FROM companion_memories
+  WHERE memory_status = 'active'
+    AND id > ? AND id <= ?
+    AND COALESCE(do_not_mention, 0) = 0
+    AND COALESCE(recall_blocked, 0) = 0
+    AND (locked IS NULL OR locked = 0)
+    AND (pinned IS NULL OR pinned = 0)
+  ORDER BY id ASC
+  LIMIT ?
+`;
+const DECAY_UPDATE_SQL = `
+  UPDATE companion_memories SET decay_score = ?, updated_at = ? WHERE id = ?
+`;
+
+function getDecayStmts(db) {
+  let entry = DECAY_STMT_CACHE.get(db);
+  if (!entry) {
+    const select = db.prepare(DECAY_SELECT_SQL);
+    const update = db.prepare(DECAY_UPDATE_SQL);
+    const runBatch = db.transaction((rows, now, nowIso) => {
+      let written = 0;
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        const newDecay = memoryDecayScore(row, now);
+        if (shouldWriteBackDecay(row, newDecay)) {
+          update.run(newDecay, nowIso, row.id);
+          written++;
+        }
+      }
+      return written;
+    });
+    entry = { select, runBatch };
+    DECAY_STMT_CACHE.set(db, entry);
+  }
+  return entry;
+}
+
 /**
  * Batch-compute and write back decay scores to the DB.
  * Processes up to batchSize active, non-locked, non-pinned memories at a time.
@@ -159,39 +225,11 @@ export function applyMemoryDecayBatch(db, options = {}) {
   const afterId = options.afterId ?? 0;
   const upperId = options.upperId ?? Number.MAX_SAFE_INTEGER;
   const now = options.now ?? new Date();
-
-  const rows = db.prepare(`
-    SELECT id, companion_id, memory_weight, memory_status, locked, pinned,
-           last_used_at, created_at, decay_score
-    FROM companion_memories
-    WHERE memory_status = 'active'
-      AND id > ? AND id <= ?
-      AND COALESCE(do_not_mention, 0) = 0
-      AND COALESCE(recall_blocked, 0) = 0
-      AND (locked IS NULL OR locked = 0)
-      AND (pinned IS NULL OR pinned = 0)
-    ORDER BY id ASC
-    LIMIT ?
-  `).all(afterId, upperId, batchSize);
-
-  const update = db.prepare(`
-    UPDATE companion_memories SET decay_score = ?, updated_at = ? WHERE id = ?
-  `);
-
-  const runBatch = db.transaction((rows) => {
-    let written = 0;
-    for (const row of rows) {
-      const newDecay = computeMemoryDecay(row, now);
-      if (shouldWriteBackDecay(row, newDecay)) {
-        update.run(newDecay, now.toISOString(), row.id);
-        written++;
-      }
-    }
-    return written;
-  });
+  const { select, runBatch } = getDecayStmts(db);
+  const rows = select.all(afterId, upperId, batchSize);
 
   try {
-    const written = runBatch(rows);
+    const written = runBatch(rows, now, now.toISOString());
     log('info', `[MemoryDecay] 批次衰减写回 checked=${rows.length} written=${written}`);
     const nextCursor = rows.at(-1)?.id ?? afterId;
     return { checked: rows.length, written, nextCursor, done: rows.length < batchSize || nextCursor >= upperId };
@@ -224,20 +262,28 @@ export async function findSimilarMemoryByEmbedding(companionId, content, options
   } catch { /* embedding unavailable → use token fallback */ }
   if (getMemoryRecallBarrier(companionId, options.userId).revision !== revision) return null;
 
-  const candidates = getRecallableMemories(companionId, options.userId)
-    .filter(row => knownSubject(row) === subject)
-    .filter(row => !layer || row.memory_layer === layer)
+  const recallable = getRecallableMemories(companionId, options.userId);
+  const filtered = [];
+  for (let i = 0; i < recallable.length; i++) {
+    const row = recallable[i];
+    if (knownSubject(row) === subject && (!layer || row.memory_layer === layer)) {
+      filtered.push(row);
+    }
+  }
+  const candidates = filtered
     .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
     .slice(0, 500);
 
   if (candidates.length === 0) return null;
 
-  if (validMemoryVector(queryEmb, content)) {
+  const queryVec = prepareQueryVector(queryEmb, content);
+  if (queryVec) {
     let bestSim = -1, bestRow = null;
-    for (const row of candidates) {
-      const rowEmb = storedMemoryVector(row);
-      if (!rowEmb || !sameEmbeddingSpace(queryEmb.descriptor, rowEmb.descriptor)) continue;
-      const sim = memoryCosine(queryEmb.vector, rowEmb.vector);
+    for (let i = 0; i < candidates.length; i++) {
+      const row = candidates[i];
+      const rowFast = storedMemoryVectorFast(row);
+      if (!rowFast || !sameSpaceFast(queryVec.descriptor, rowFast.descriptor)) continue;
+      const sim = cosinePrepared(queryVec, rowFast);
       if (sim == null) continue;
       if (sim > bestSim) { bestSim = sim; bestRow = row; }
     }
@@ -245,7 +291,8 @@ export async function findSimilarMemoryByEmbedding(companionId, content, options
   }
 
   // Token fallback
-  for (const row of candidates) {
+  for (let i = 0; i < candidates.length; i++) {
+    const row = candidates[i];
     if (tokenSimilarity(row.content || '', content) > 0.7) return row;
   }
   return null;
