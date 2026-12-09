@@ -58,8 +58,27 @@ const DEFAULT_STATE = {
   mood_intensity:  0,      // v1.14.3 (C) 当前情绪强度 0-100；切换看强度、衰减归零回 neutral
 };
 
-// Clamp helpers
-const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, Math.round(v)));
+// Clamp helpers & finite dimension coercion
+const NUMERIC_DIMS = [
+  'affection', 'trust', 'dependency', 'possessiveness', 'security',
+  'energy', 'patience', 'excitement', 'annoyance', 'gratitude',
+  'attention', 'mood_intensity',
+];
+const clamp = (v, lo, hi, fallback = lo) => {
+  const n = Number.isFinite(v) ? v : fallback;
+  return Math.min(hi, Math.max(lo, Math.round(n)));
+};
+const finiteDim = (state, key) => {
+  const raw = state?.[key];
+  return Number.isFinite(raw) ? raw : DEFAULT_STATE[key];
+};
+function sanitizeNonFiniteUpdate(currentState, update) {
+  for (const k of NUMERIC_DIMS) {
+    if (currentState?.[k] !== undefined && !Number.isFinite(currentState[k]) && update[k] === undefined) {
+      update[k] = DEFAULT_STATE[k];
+    }
+  }
+}
 
 // ─── v1.5.2 PR D: Saturation dampening 防刷 ──────────────────────────────
 // 内存级 LRU-ish map：key = "{companionId}:{dim}:{sign}"，value = { lastAt, count }
@@ -227,8 +246,8 @@ export function updateEmotionFromUserMessage(companionId, currentState, userText
   const update = {};
 
   // v1.14.4 (D-2) 维度耦合：情绪维度相互影响（更新前调制 rawDelta，保守幅度）。
-  const _sec0 = currentState.security ?? DEFAULT_STATE.security;
-  const _trust0 = currentState.trust ?? DEFAULT_STATE.trust;
+  const _sec0 = finiteDim(currentState, 'security');
+  const _trust0 = finiteDim(currentState, 'trust');
   if (_sec0 < 25) {   // 低安全感 → 更易醋、更易躁（不安全依恋放大负面敏感）
     if (rawDelta.possessiveness > 0) rawDelta.possessiveness = Math.round(rawDelta.possessiveness * 1.5);
     if (rawDelta.annoyance > 0)      rawDelta.annoyance      = Math.round(rawDelta.annoyance * 1.5);
@@ -244,16 +263,18 @@ export function updateEmotionFromUserMessage(companionId, currentState, userText
     if (rawDelta[dim] !== undefined) {
       // v1.5.2 PR D: saturation dampening — 同向同维度 30min 内重复加成衰减
       const dampened = _dampenIfRepeated(companionId, dim, rawDelta[dim]);
-      update[dim] = clamp((currentState[dim] ?? DEFAULT_STATE[dim]) + dampened, 0, 100);
+      const safeDelta = Number.isFinite(dampened) ? dampened : 0;
+      update[dim] = clamp(finiteDim(currentState, dim) + safeDelta, 0, 100);
     }
   }
 
   // v1.13.x 真人感#5：被反复戳(repeatLevel≥1)直接累积 annoyance / 砸 patience，不走
   // dampening —— 让重复挑衅单向升级、能累积到低能量模式阈值(ann≥70 / pat≤20)。
-  const repeatLevel = Number(context.repeatLevel) || 0;
+  const repeatLevelRaw = Number(context.repeatLevel);
+  const repeatLevel = Number.isFinite(repeatLevelRaw) ? repeatLevelRaw : 0;
   if (repeatLevel >= 1) {
-    const baseAnn = currentState.annoyance ?? DEFAULT_STATE.annoyance;
-    const basePat = currentState.patience ?? DEFAULT_STATE.patience;
+    const baseAnn = finiteDim(currentState, 'annoyance');
+    const basePat = finiteDim(currentState, 'patience');
     update.annoyance = clamp((update.annoyance ?? baseAnn) + 14 * repeatLevel, 0, 100);
     update.patience  = clamp((update.patience  ?? basePat) - 10 * repeatLevel, 0, 100);
   }
@@ -261,7 +282,7 @@ export function updateEmotionFromUserMessage(companionId, currentState, userText
   // v1.14.3 (C) mood 惯性：强情绪不被弱刺激一句话切换；同情绪叠加；更强情绪可覆盖；否则只被撼动一点。
   if (rawDelta.mood && MOOD_STATES.includes(rawDelta.mood)) {
     const _cm = currentState.mood || 'neutral';
-    const _ci = currentState.mood_intensity ?? 0;
+    const _ci = finiteDim(currentState, 'mood_intensity');
     const _nm = rawDelta.mood;
     const _ni = MOOD_INTENSITY0[_nm] ?? 40;
     if (_cm === _nm) {
@@ -278,8 +299,8 @@ export function updateEmotionFromUserMessage(companionId, currentState, userText
   // v1.14.2 (A) 信任负性偏差：失信/重度冷漠 → 信任快速崩塌（绕过 dampening，直接扣、会累积记仇）。
   // 心理学：信任崩塌 ≈ 建立 3×；下方互动每次约 +1.5，失信一次 −6 ≈ 抹掉 4 次互动的积累。
   if (rawDelta.betrayal) {
-    const _bt = currentState.trust    ?? DEFAULT_STATE.trust;
-    const _bs = currentState.security ?? DEFAULT_STATE.security;
+    const _bt = finiteDim(currentState, 'trust');
+    const _bs = finiteDim(currentState, 'security');
     const _buf = _bt > 80 ? 0.6 : 1;   // D-2: 高信任缓冲背叛冲击（厚信任更抗辜负）
     update.trust    = clamp((update.trust    ?? _bt) - Math.round(6 * _buf), 0, 100);
     update.security = clamp((update.security ?? _bs) - Math.round(4 * _buf), 0, 100);
@@ -287,15 +308,16 @@ export function updateEmotionFromUserMessage(companionId, currentState, userText
     // v1.14.1：信任/安全感靠"互动"积累 —— 每次用户来消息朝"关系深度目标"小步漂移（失信时跳过）。
     const _aff = Number.isFinite(context.companion?.affection_level)
       ? context.companion.affection_level
-      : (currentState.affection ?? DEFAULT_STATE.affection);
-    const _curTrust = update.trust ?? currentState.trust ?? DEFAULT_STATE.trust;
+      : finiteDim(currentState, 'affection');
+    const _curTrust = update.trust ?? finiteDim(currentState, 'trust');
     const _trustTarget = clamp(42 + _aff * 0.5, 30, 92);
     update.trust = clamp(_curTrust + (_trustTarget - _curTrust) * 0.06, 0, 100);
-    const _curSec = update.security ?? currentState.security ?? DEFAULT_STATE.security;
+    const _curSec = update.security ?? finiteDim(currentState, 'security');
     const _secTarget = clamp(40 + _aff * 0.45, 25, 90);
     update.security = clamp(_curSec + (_secTarget - _curSec) * 0.05, 0, 100);
   }
 
+  sanitizeNonFiniteUpdate(currentState, update);
   if (Object.keys(update).length === 0) return currentState;
 
   try {
@@ -315,32 +337,33 @@ export function updateEmotionFromAssistantReply(companionId, currentState, reply
 
   // Energy recovers slightly after sending a warm reply
   if (reply && (reply.includes('😊') || reply.includes('哈哈') || reply.length > 50)) {
-    const cur = currentState.energy ?? DEFAULT_STATE.energy;
+    const cur = finiteDim(currentState, 'energy');
     if (cur < 80) update.energy = clamp(cur + 2, 0, 100);
   }
 
   // v1.14.3 (C) mood 按强度消退退出（负面慢、正面快），取代随机骰子 —— 气消了才不气。
   const mood = currentState.mood || 'neutral';
   if (mood !== 'neutral') {
-    const _ci = currentState.mood_intensity ?? 0;
+    const _ci = finiteDim(currentState, 'mood_intensity');
     const _dec = MOOD_IS_NEG(mood) ? 8 : 18;              // 负面退得慢、正面快
     const _ni = _ci - _dec;
     if (_ni <= 0) { update.mood = 'neutral'; update.mood_intensity = 0; }
-    else update.mood_intensity = _ni;
+    else update.mood_intensity = clamp(_ni, 0, 100);
   }
 
   // Clingy if dependency high（高依赖时黏糊浮现；给中低强度，易被其它情绪盖过）
-  const dep = currentState.dependency ?? DEFAULT_STATE.dependency;
+  const dep = finiteDim(currentState, 'dependency');
   if (dep >= 70 && (update.mood === 'neutral' || (mood === 'neutral' && update.mood === undefined))) {
     update.mood = 'clingy'; update.mood_intensity = 35;
   }
 
   // v1.6: excitement / annoyance 短期情绪每次回复后自然回归（衰减）
-  const exc = currentState.excitement ?? DEFAULT_STATE.excitement;
+  const exc = finiteDim(currentState, 'excitement');
   if (exc > 30) update.excitement = clamp(exc - 5, 0, 100);
-  const ann = currentState.annoyance ?? DEFAULT_STATE.annoyance;
+  const ann = finiteDim(currentState, 'annoyance');
   if (ann > 0)  update.annoyance  = clamp(ann - 3, 0, 100);
 
+  sanitizeNonFiniteUpdate(currentState, update);
   if (Object.keys(update).length === 0) return currentState;
   try {
     upsertEmotionState(companionId, update);
@@ -358,11 +381,11 @@ export function updateEmotionFromAssistantReply(companionId, currentState, reply
  * @param {number} idleMinutes - minutes since last user message
  */
 export function updateEmotionFromIdle(companionId, currentState, idleMinutes, affectionLevel = null) {
-  if (idleMinutes < 30) return currentState;
+  if (!Number.isFinite(idleMinutes) || idleMinutes < 30) return currentState;
   const update = {};
 
-  const dep = currentState.dependency ?? DEFAULT_STATE.dependency;
-  const sec = currentState.security   ?? DEFAULT_STATE.security;
+  const dep = finiteDim(currentState, 'dependency');
+  const sec = finiteDim(currentState, 'security');
 
   // v1.14.1: idle 只负责 dependency(想念) + mood(情绪转向)；trust/security 的衰减统一交给
   // 下方"生疏漂移"处理（不再断崖式 -7/-8/-10，改平滑向下漂移，更符合"安全感不是断崖式掉"）。
@@ -401,24 +424,24 @@ export function updateEmotionFromIdle(companionId, currentState, idleMinutes, af
       : idleMinutes >= 10080 ? 38                                  // long_gone：退潮中
       : MOOD_IS_NEG(update.mood) ? 52 : 40;                        // 24h-7天：中等强度
   } else if (idleMinutes < 720 && currentState.mood && currentState.mood !== 'neutral') {
-    const _ci = currentState.mood_intensity ?? 0;                  // 互动情绪过 30min 平复一截
+    const _ci = finiteDim(currentState, 'mood_intensity');          // 互动情绪过 30min 平复一截
     const _dec = MOOD_IS_NEG(currentState.mood) ? 12 : 24;         // 负面慢、正面快
     const _ni = _ci - _dec;
     if (_ni <= 0) { update.mood = 'neutral'; update.mood_intensity = 0; }
-    else update.mood_intensity = _ni;
+    else update.mood_intensity = clamp(_ni, 0, 100);
   }
 
   // v1.x 修(#6)：energy 跟昼夜节律自然起伏，让情绪曲线"活"起来（之前 energy 从不变 → 平到离谱）。
   const hr = (new Date().getUTCHours() + 8) % 24;  // 上海时（UTC+8，无 DST）
   const target = hr < 6 ? 32 : hr < 9 ? 55 : hr < 12 ? 78 : hr < 15 ? 58 : hr < 18 ? 70 : hr < 22 ? 62 : 44;
-  const curEnergy = currentState.energy ?? DEFAULT_STATE.energy;
+  const curEnergy = finiteDim(currentState, 'energy');
   const noise = Math.floor(Math.random() * 7) - 3;  // ±3 自然抖动
   update.energy = clamp(Math.round(curEnergy + (target - curEnergy) * 0.3 + noise), 0, 100);
 
   // v1.14.2 (B) 短期/可变情绪按真实时间朝基线回归（每 30min idle tick 一截，不依赖"她是否回复"）。
   // 心理学：情绪自然回归基线；正面衰减快(excitement)、负面慢(annoyance 持久)。
   const _toward = (cur, base, rate, def) => {
-    const c = cur ?? def;
+    const c = Number.isFinite(cur) ? cur : def;
     const n = clamp(Math.round(c + (base - c) * rate), 0, 100);
     return n !== c ? n : undefined;
   };
@@ -437,12 +460,18 @@ export function updateEmotionFromIdle(companionId, currentState, idleMinutes, af
   else if (idleMinutes >= 5760) { _drift = 0.020; _trustFloor = 40; _secFloor = 30; }  // withdrawn
   else if (idleMinutes >= 2880) { _drift = 0.012; _trustFloor = 46; _secFloor = 36; }  // disappointed
   else if (idleMinutes >= 1440) { _drift = 0.006; _trustFloor = 52; _secFloor = 42; }  // uneasy
-  // <24h：trust/security 持平（不写 → 不涨不跌，关系还在）
+  // <24h：trust/security 持平（不写 → 不涨不跌，关系还在）；≥24h 仅向下漂移且不高于当前值
   if (_drift > 0) {
-    const _ct = currentState.trust ?? DEFAULT_STATE.trust;
-    update.trust    = clamp(Math.round(_ct + (_trustFloor - _ct) * _drift + (Math.floor(Math.random() * 3) - 1)), 0, 100);
-    update.security = clamp(Math.round(sec + (_secFloor   - sec) * _drift + (Math.floor(Math.random() * 3) - 1)), 0, 100);
+    const _ct = finiteDim(currentState, 'trust');
+    if (_ct > _trustFloor) {
+      update.trust = clamp(Math.round(_ct + (_trustFloor - _ct) * _drift + (Math.floor(Math.random() * 3) - 1)), 0, Math.min(100, _ct));
+    }
+    if (sec > _secFloor) {
+      update.security = clamp(Math.round(sec + (_secFloor - sec) * _drift + (Math.floor(Math.random() * 3) - 1)), 0, Math.min(100, sec));
+    }
   }
+
+  sanitizeNonFiniteUpdate(currentState, update);
 
   try {
     upsertEmotionState(companionId, update);
@@ -648,7 +677,6 @@ const MOOD_HINTS = {
 // ─── Emotion History snapshot ─────────────────────────────────────────────────
 
 const MIN_SNAPSHOT_GAP_MS = 15 * 60_000; // 15 minutes
-const _MAX_SNAPSHOTS_PER_DAY = 96;        // ~1 per 15min safety cap
 
 /**
  * Record a snapshot of the emotion state into companion_emotion_history.
