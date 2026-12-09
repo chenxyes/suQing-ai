@@ -11,11 +11,6 @@ body { background:
 
 /* 樱花花瓣装饰 */
 .petal { position:absolute; top:-40px; pointer-events:none; animation: petal-fall linear infinite; opacity:0; will-change: transform; }
-@keyframes petal-fall {
-  0% { transform: translate3d(0,-40px,0) rotate(0deg); opacity:0; }
-  10% { opacity:.35; } 90% { opacity:.35; }
-  100% { transform: translate3d(40px,110vh,0) rotate(360deg); opacity:0; }
-}
 
 /* 数据进度条：心动渐变 + shimmer 流光 */
 .stat-bar { background: linear-gradient(90deg, #FFB6D9, #FF8FB8); height: 100%; transition: width .8s cubic-bezier(.16,1,.3,1); position:relative; overflow:hidden; }
@@ -24,7 +19,6 @@ body { background:
   background: linear-gradient(90deg, transparent 0%, rgba(255,255,255,.45) 50%, transparent 100%);
   animation: shimmer 2.5s ease-in-out infinite;
 }
-@keyframes shimmer { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }
 
 .mood-pill { background: linear-gradient(135deg, #FFE8F2, #FFD3E5); color:#FF8FB8; }
 
@@ -179,7 +173,6 @@ body { background:
 }
 .ms-btn-ghost:hover:not(:disabled) { background: #F3F4F6; color: #1D1D1F; }
 .ms-btn-ghost:disabled { opacity: .5; cursor: not-allowed; }
-.ms-section { padding: 16px; border-radius: 14px; background: #FAFAFA; margin-bottom: 12px; }
 .ms-label { font-size: 12px; font-weight: 600; color: #1D1D1F; margin-bottom: 6px; display: block; }
 .ms-input {
   width: 100%; padding: 9px 13px; font-size: 14px;
@@ -211,21 +204,6 @@ body { background:
 .ms-status-chip { font-size:11px; font-weight:600; padding:3px 10px; border-radius:9999px; }
 .ms-status-ok   { background:#E3F8E5; color:#28A745; }
 .ms-status-off  { background:#F5F5F7; color:#86868B; }
-/* Header 上的 ⚙ 模型按钮 */
-.header-model-btn {
-  display: flex; align-items: center; gap: 6px;
-  padding: 6px 12px; border-radius: 9999px;
-  background: #FFE8F2; color: #FF6FA3;
-  font-size: 12px; font-weight: 600; transition: all .15s;
-  max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  flex-shrink: 0;
-}
-.header-model-btn:hover { background: #FFD1E5; }
-/* v1.9.7: 手机窄屏（<640px）model 按钮只显示图标，省横向空间 */
-@media (max-width: 639px) {
-  .header-model-btn { padding: 6px 8px; }
-  #header-model-label { display: none; }
-}
 
 .btn-primary { background: linear-gradient(135deg, #FFB6D9 0%, #FF8FB8 100%); transition: all .25s; }
 .btn-primary:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 12px 32px rgba(255,143,184,.32); }
@@ -257,7 +235,6 @@ body { background:
 #silent-orb:hover::after { opacity: 1; }
 
 /* ── Dashboard 暗色模式补充 ──────────────────────────────────────────────── */
-@keyframes spin { to { transform: rotate(360deg); } }
 
 html[data-theme="dark"] .mood-pill {
   background: rgba(255, 143, 184, 0.16);
@@ -285,41 +262,18 @@ html[data-theme="dark"] .ms-detail-close { background: #202028; border-color: #3
 html[data-theme="dark"] .ms-detail-close:hover { color: #F4F4F6; border-color: #FF8FB8; }
 html[data-theme="dark"] .ms-btn-ghost { color: #A0A0A8; }
 html[data-theme="dark"] .ms-btn-ghost:hover:not(:disabled) { background: rgba(255, 255, 255, 0.07); color: #F4F4F6; }
-html[data-theme="dark"] .ms-section { background: #1F1F26; border: 1px solid rgba(255, 255, 255, 0.06); }
 html[data-theme="dark"] .ms-label { color: #E8E8EC; }
 html[data-theme="dark"] .ms-input { background: #141419; border-color: #2E2E36; color: #F4F4F6; }
 html[data-theme="dark"] .ms-status-ok { background: rgba(34, 197, 94, 0.18); color: #4ADE80; }
 html[data-theme="dark"] .ms-status-off { background: #2A2A32; color: #A0A0A8; }
 html[data-theme="dark"] .ms-btn-outline:hover:not(:disabled) { background: rgba(255, 143, 184, 0.14); }
-html[data-theme="dark"] .header-model-btn { background: rgba(255, 143, 184, 0.16); color: #FFB6D9; }
-html[data-theme="dark"] .header-model-btn:hover { background: rgba(255, 143, 184, 0.25); }
 html[data-theme="dark"] .proactive-slider {
   background: linear-gradient(90deg, #FF8FB8 var(--fill, 33%), #2E2E36 var(--fill, 33%));
 }
 html[data-theme="dark"] #dial-arc { stroke: #FFB6D9; }
 html[data-theme="dark"] #dial-duration { fill: #F4F4F6; }
 
-/* ── 控制台首屏 4 宫格快捷入口 + 3 分区 Tab + 手风琴设置清单 ─────────────── */
-.dash-shortcut-card {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 12px 13px;
-  border-radius: 16px;
-  background: rgba(250, 250, 252, 0.9);
-  border: 1.5px solid #EFEFF3;
-  transition: all 0.2s cubic-bezier(.16, 1, .3, 1);
-}
-.dash-shortcut-card:hover {
-  background: #FFF4F9;
-  border-color: rgba(255, 182, 217, 0.85);
-  transform: translateY(-1.5px);
-}
-.dash-shortcut-icon { font-size: 18px; line-height: 1; margin-bottom: 4px; }
-.dash-shortcut-title { font-size: 13px; font-weight: 700; color: var(--ink, #1D1D1F); }
-.dash-shortcut-sub { font-size: 11px; color: var(--ink-mute, #6E6E73); }
-
+/* ── 控制台 5 分区 Tab + 手风琴设置清单 ─────────────────────────────────── */
 .dash-tabs {
   display: flex;
   gap: 8px;
@@ -348,22 +302,6 @@ html[data-theme="dark"] #dial-duration { fill: #F4F4F6; }
   background: linear-gradient(135deg, #FF7EB3 0%, #F45B96 100%);
   border-color: transparent;
   box-shadow: 0 8px 22px -8px rgba(244, 91, 150, 0.52);
-}
-.dash-model-pill {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: rgba(255, 143, 184, 0.16);
-  color: #FF6FA3;
-  max-width: 140px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-html[data-theme="dark"] .dash-model-pill {
-  background: rgba(255, 143, 184, 0.22);
-  color: #FFB6D9;
 }
 
 .dash-acc-list {
@@ -519,14 +457,6 @@ html[data-theme="dark"] .dash-action-pill.is-danger:hover {
   background: rgba(244, 63, 94, 0.24);
 }
 
-html[data-theme="dark"] .dash-shortcut-card {
-  background: rgba(28, 28, 35, 0.85);
-  border-color: rgba(255, 255, 255, 0.06);
-}
-html[data-theme="dark"] .dash-shortcut-card:hover {
-  background: rgba(255, 143, 184, 0.14);
-  border-color: rgba(255, 143, 184, 0.45);
-}
 html[data-theme="dark"] .dash-tab {
   background: rgba(28, 28, 35, 0.85);
   border-color: rgba(255, 255, 255, 0.08);
@@ -625,56 +555,6 @@ html[data-theme="dark"] .dash-acc-body { border-color: #2A2A32; }
   .dash-tab-scroll > .dash-tab-panel {
     margin-top: 4px;
   }
-}
-
-/* 左侧栏紧凑快捷胶囊 */
-.dash-side-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 7px 10px;
-  border-radius: 12px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink, #1D1D1F);
-  background: rgba(248, 248, 251, 0.92);
-  border: 1px solid #EFEFF3;
-  cursor: pointer;
-  transition: all 0.16s cubic-bezier(.16, 1, .3, 1);
-  white-space: nowrap;
-}
-.dash-side-pill:hover {
-  background: #FFF0F7;
-  border-color: rgba(255, 182, 217, 0.85);
-  color: #FF6FA3;
-}
-
-/* 左侧栏底部「角色与微信管理」默认收起折叠卡 */
-.dash-side-manage {
-  overflow: hidden;
-}
-.dash-side-manage-head {
-  list-style: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 13px 16px;
-  cursor: pointer;
-  user-select: none;
-  transition: background 0.15s ease;
-}
-.dash-side-manage-head::-webkit-details-marker { display: none; }
-.dash-side-manage-head:hover { background: rgba(255, 240, 247, 0.45); }
-.dash-side-manage-arrow {
-  font-size: 16px;
-  line-height: 1;
-  color: #A1A1AA;
-  transition: transform 0.2s cubic-bezier(.16, 1, .3, 1), color 0.2s;
-}
-.dash-side-manage[open] .dash-side-manage-arrow {
-  color: #FF6FA3;
-  transform: rotate(90deg);
 }
 
 /* 右侧陪伴设置顶部 3 项子页直达卡（调整人设 / 记忆管理 / 她的日记） */
@@ -810,19 +690,6 @@ html[data-theme="dark"] .dash-quick-link:hover {
 }
 
 /* 方案 2 暗色模式适配 */
-html[data-theme="dark"] .dash-side-pill {
-  background: rgba(255, 255, 255, 0.06);
-  border-color: rgba(255, 255, 255, 0.08);
-  color: #ECECEF;
-}
-html[data-theme="dark"] .dash-side-pill:hover {
-  background: rgba(255, 143, 184, 0.16);
-  border-color: rgba(255, 143, 184, 0.45);
-  color: #FFB6D9;
-}
-html[data-theme="dark"] .dash-side-manage-head:hover {
-  background: rgba(255, 255, 255, 0.04);
-}
 html[data-theme="dark"] .dash-switch-tile {
   background: rgba(26, 26, 33, 0.82);
   border-color: rgba(255, 255, 255, 0.08);

@@ -17,8 +17,6 @@
 import { arcLog } from './arc_log_sink.mjs';
 
 export const ARC_STATES = ['normal', 'hurt', 'cold', 'withdrawing', 'repairing', 'normal_with_scar'];
-export const ARC_EVENT_TYPES = ['taboo_hit', 'harsh_words', 'neglect', 'pressure_spam'];
-export const ARC_REPAIR_STATUS = ['open', 'repairing', 'resolved', 'stale'];
 
 // ─── 参数（env 可调，docs/CONFLICT_ARC.md §7 速查）───────────────────────────
 const _n = (env, def) => { const v = Number(process.env[env]); return Number.isFinite(v) && v > 0 ? v : def; };

@@ -184,16 +184,6 @@ export async function activityToPhotoPrompt(activity, { timeSlot = 'afternoon', 
   }
 }
 
-export async function generateScenePhoto({ activity, timeSlot, mood }) {
-  let prompt = await activityToPhotoPrompt(activity, { timeSlot, mood });
-  if (!prompt) {
-    prompt = `A smartphone snapshot of a peaceful everyday scene, ${timeSlot} natural light, casual angle, no people visible, photorealistic, real-world photo, soft depth of field.`;
-  }
-  const finalPrompt = `${prompt}. Real photograph, smartphone candid, NOT anime, NOT illustration, NOT digital art.`;
-  log('info', `[scene] prompt: ${finalPrompt.slice(0, 120)}`);
-  const url = await generateImage(finalPrompt, { size: '1024x1024' });
-  return { url, prompt: finalPrompt };
-}
 
 /**
  * 给一个 companion 生成完整的"人生背景"元认知。

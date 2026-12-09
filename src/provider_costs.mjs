@@ -31,11 +31,6 @@ export function loadProviderPricing() {
   }
 }
 
-// Exported for testing — reset the in-memory cache
-export function _resetPricingCache() {
-  _pricingCache = null;
-}
-
 /**
  * Estimate cost for a usage record against a loaded pricing config.
  *

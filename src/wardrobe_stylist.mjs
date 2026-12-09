@@ -25,6 +25,7 @@ import {
   getAllActiveCompanions,
 } from './db.mjs';
 import { extractStructuredInfo } from './ai.mjs';
+import { parseLooseJson } from './utils/common.mjs';
 import {
   listPoses,
   listOutfitPresets,
@@ -177,7 +178,7 @@ export async function classifyWardrobeTalkIntentSmart(text = '', deps = {}) {
       callStructured(systemPrompt, prompt, { maxTokens: 80, temperature: 0 }),
       new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 5000)),
     ]);
-    const parsed = parseStylistJson(typeof raw === 'string' ? raw : JSON.stringify(raw || ''));
+    const parsed = parseLooseJson(typeof raw === 'string' ? raw : JSON.stringify(raw || ''));
     if (parsed?.kind === 'today_ootd_photo') {
       log('info', `[WardrobeStylist] LLM 意图兜底命中 today_ootd_photo text="${s.slice(0, 40)}"`);
       return { kind: 'today_ootd_photo', viaLlm: true };
@@ -517,16 +518,6 @@ function pickBalancedPresetPool(seasonalPresets = [], fallbackPresets = [], limi
   }
   return picked;
 }
-function parseStylistJson(raw) {
-  if (!raw || typeof raw !== 'string') return null;
-  const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
-  try { return JSON.parse(cleaned); } catch { /* ignore */ }
-  const m = cleaned.match(/\{[\s\S]*\}/);
-  if (m) {
-    try { return JSON.parse(m[0]); } catch { /* ignore */ }
-  }
-  return null;
-}
 
 /**
  * 由苏晴作为衣橱主理人自主决策今天的穿搭组合、拍照姿势与搭配笔记，并立即换上生效。
@@ -627,7 +618,7 @@ export async function decideSuQingOutfitAndPose(companion, {
 
     try {
       const raw = await callStructured(stylistSystemPrompt, prompt, { maxTokens: 320, temperature: 0.7 });
-      const parsed = parseStylistJson(typeof raw === 'string' ? raw : JSON.stringify(raw || ''));
+      const parsed = parseLooseJson(typeof raw === 'string' ? raw : JSON.stringify(raw || ''));
       if (parsed && typeof parsed === 'object') {
         const parsedSetId = parsed.set_id != null && suitableSets.some(s => s.id === Number(parsed.set_id))
           ? Number(parsed.set_id)

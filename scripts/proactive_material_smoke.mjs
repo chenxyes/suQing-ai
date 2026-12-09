@@ -10,10 +10,11 @@
  *      对话召回（bot.mjs / playground.mjs）零引用——她接不住用户聊的梗是事故
  *   5. reminder 豁免与 fail-open 挂载形态（静态断言 proactive.mjs 源码）
  */
-process.env.DB_PATH = '/tmp/material_smoke.db';
+import { readFileSync } from 'node:fs';
+import { createCheckRunner, createTempEnv } from './lib/test_helpers.mjs';
+
+const { cleanup } = createTempEnv('proactive-material-');
 delete process.env.PROACTIVE_MATERIAL_DEDUP_DAYS;
-import { unlinkSync, readFileSync } from 'node:fs';
-for (const suf of ['', '-wal', '-shm']) { try { unlinkSync(process.env.DB_PATH + suf); } catch {} }
 
 const {
   insertProactiveMaterialLog, getRecentlyUsedMaterialIds, getRecentProactiveTexts,
@@ -25,8 +26,7 @@ const {
 } = await import('../src/proactive_material.mjs');
 const { workMaterialId } = await import('../src/current_works.mjs');   // v1.21.4 PR-W2 work: 命名空间
 
-let pass = 0, fail = 0;
-const ok = (cond, name) => { if (cond) { pass++; } else { fail++; console.log('  ✗', name); } };
+const { ok, finish } = createCheckRunner('proactive_material_smoke');
 
 // ── 1. 归因锚匹配：生产案例「橘猫像小汤圆」──────────────────────────────
 const tangyuanMem = { id: 'mem:101', content: '他家的橘猫圆滚滚的，特别像个小汤圆' };
@@ -142,6 +142,4 @@ for (const [name, src] of [['bot.mjs', botSrc], ['playground.mjs', pgSrc]]) {
 ok(proactiveSrc.includes('countRecentMaterialUse(') && proactiveSrc.includes('pickProactiveWork('),
    'proactive.mjs：work 主动供给挂了冷却+周上限双闸');
 
-console.log(`\nproactive_material_smoke: ${pass} passed, ${fail} failed`);
-for (const suf of ['', '-wal', '-shm']) { try { unlinkSync(process.env.DB_PATH + suf); } catch {} }
-process.exit(fail ? 1 : 0);
+finish(cleanup);

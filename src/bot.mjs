@@ -77,7 +77,6 @@ import { readBehaviorState, observeBehaviorInput, recordBehaviorDelivery } from 
 
 
 const APP_URL = process.env.APP_URL || 'http://localhost:3000';
-const _PHOTO_REQUEST_ENABLED = !['0', 'false', 'no', 'off'].includes(String(process.env.PHOTO_REQUEST_ENABLED ?? 'true').toLowerCase());
 const PHOTO_REQUEST_FALLBACKS = [
   '刚才没拍好，等我一下',
   '现在有点乱，等我拍好点',

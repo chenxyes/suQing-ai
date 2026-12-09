@@ -28,8 +28,6 @@
     .btn-primary { background: linear-gradient(135deg, #FFB6D9 0%, #FF8FB8 100%); }
     .btn-primary:hover:not(:disabled) { box-shadow: 0 16px 48px rgba(255,143,184,.32); transform: translateY(-1px); }
     .btn-primary:disabled { opacity:.6; cursor: not-allowed; }
-    .spinner { animation: spin .8s linear infinite; }
-    @keyframes spin { to { transform: rotate(360deg); } }
     .auth-card { backdrop-filter: blur(20px); background: rgba(255,255,255,0.85); }
   </style>
   <!-- v1.10.10: Cloudflare Turnstile（找回密码发码同样需要人机验证） -->
@@ -58,12 +56,6 @@
     <svg class="petal" style="position:absolute; top:-40px; left:42%; width:20px; animation: petal-fall 18s linear infinite; animation-delay:4s;"><use href="#petal-f"/></svg>
     <svg class="petal" style="position:absolute; top:-40px; left:72%; width:16px; animation: petal-fall 15s linear infinite; animation-delay:7s;"><use href="#petal-f"/></svg>
   </div>
-  <style>
-    @keyframes petal-fall {
-      0% { transform: translate3d(0,-40px,0) rotate(0deg); opacity:0; }
-      10% { opacity:.4; } 90% { opacity:.4; }
-      100% { transform: translate3d(60px,110vh,0) rotate(420deg); opacity:0; }
-    }
   </style>
 
   <header class="relative z-10 px-6 lg:px-10 py-5">

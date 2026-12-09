@@ -1,4 +1,5 @@
 import { isChatFallback } from './chat_response.mjs';
+import { decodeDataUrlImage } from './utils/common.mjs';
 import { CUSTOM_CAPABILITIES, readProviderSetting, customProviderStatus, saveCustomProviderConfig, testCustomProvider } from './providers/custom.mjs';
 /**
  * REST API 服务
@@ -132,6 +133,26 @@ import { getCompanionAchievements, tryAchievement } from './achievements.mjs';
 import { getCompanionEventGraph, processMemoryForGraph } from './event_graph.mjs';
 import { loadProviderPricing, estimateProviderCost } from './provider_costs.mjs';
 
+const PERSONA_FACT_CATEGORIES = [
+  'childhood', 'school', 'family', 'neighbors', 'teachers',
+  'friends', 'first_crush', 'pets', 'important_events',
+  'values', 'love_view', 'fears',
+  'food_taste', 'music_taste', 'place_attachment',
+  'habits', 'secrets', 'linguistic_quirks', 'worldview',
+];
+
+function flattenPersonaFacts(data) {
+  const facts = [];
+  for (const cat of PERSONA_FACT_CATEGORIES) {
+    const list = Array.isArray(data[cat]) ? data[cat] : [];
+    for (const item of list) {
+      const content = String(item || '').trim();
+      if (content) facts.push({ category: cat, content });
+    }
+  }
+  return facts;
+}
+
 // 异步生成元认知（不阻塞主响应）。所有 category 数组扁平化为 facts 列表存表
 async function asyncGeneratePersonaFacts(companion) {
   try {
@@ -140,21 +161,7 @@ async function asyncGeneratePersonaFacts(companion) {
       log('warn', `[Persona] generate 返回空 companion=${companion.id}`);
       return;
     }
-    const facts = [];
-    // v1.5.2: 类目 12 → 19（加 neighbors/teachers/first_crush/food_taste/music_taste/place_attachment/worldview）
-    for (const cat of [
-      'childhood', 'school', 'family', 'neighbors', 'teachers',
-      'friends', 'first_crush', 'pets', 'important_events',
-      'values', 'love_view', 'fears',
-      'food_taste', 'music_taste', 'place_attachment',
-      'habits', 'secrets', 'linguistic_quirks', 'worldview',
-    ]) {
-      const list = Array.isArray(data[cat]) ? data[cat] : [];
-      for (const item of list) {
-        const content = String(item || '').trim();
-        if (content) facts.push({ category: cat, content });
-      }
-    }
+    const facts = flattenPersonaFacts(data);
     if (facts.length === 0) {
       log('warn', `[Persona] 解析出 0 条 facts companion=${companion.id}`);
       return;
@@ -166,11 +173,6 @@ async function asyncGeneratePersonaFacts(companion) {
   }
 }
 import { sendVerificationEmail } from './email.mjs';
-// 支付/订阅模块在开源版本中未包含。如需启用，请自行接入支付宝/微信支付等并实现 billing.mjs。
-// import {
-//   PLAN_CATALOG, isAlipayConfigured, buildPagePayUrl,
-//   verifyNotifySignature, queryTrade,
-// } from './billing.mjs';
 import {
   getCompanionById, getCompanion, ensureCompanion, createCompanion, createCompanionForAccount, updateCompanion, patchCompanion,
   saveMemory, saveMemories, recallMemories,
@@ -208,15 +210,13 @@ import {
   getDailyThought, getRecentDailyThoughts,
   getAppSetting, setAppSetting, deleteAppSetting,
   getArcState, getOpenRelationshipEvent, listRelationshipEvents, listArcSignalLog,  // v1.21 冲突弧 debug
+  insertTimeCapsule, listTimeCapsulesForCompanion, getTimeCapsule, deleteTimeCapsule,
+  listRelationalDiariesForCompanion, getRelationalDiaryById, updateRelationalDiaryBody, softDeleteRelationalDiary,
 } from './db.mjs';
 import { MEMORY_LAYERS, MEMORY_STATUSES, MEMORY_SOURCES, normalizeMemoryLayer, normalizeMemoryWeight } from './memory_v2.mjs';
 import { getEmotionTrend, getEmotionStateWithDefaults, getMissingLevel, getMissingLabel } from './emotion_state.mjs';
 import { generateDailyThoughtForCompanion } from './thoughts.mjs';
 import { generateOfflineLetter, renderLetterToText, parseLetterText, verifyLetterSignature } from './letter.mjs';
-import {
-  insertTimeCapsule, listTimeCapsulesForCompanion, getTimeCapsule, deleteTimeCapsule,
-  listRelationalDiariesForCompanion, getRelationalDiaryById, updateRelationalDiaryBody, softDeleteRelationalDiary,
-} from './db.mjs';
 import { openOneCapsule } from './time_capsule.mjs';
 import { generateRelationalDiaryForCompanion } from './relational_diary.mjs';
 // v1.9.9 Bug 1：让 dashboard 打开时如果今天日程缺失就立即触发生成
@@ -261,13 +261,8 @@ const CODE_TTL_MS = 5 * 60 * 1000;
 const RESEND_COOLDOWN_MS = 60 * 1000;
 const RATE_WINDOW_MS = 10 * 60 * 1000;
 const RATE_MAX_SENDS = 5;
-const _WECHAT_QR_TTL_MS = 5 * 60 * 1000;
 const scryptAsync = promisify(crypto.scrypt);
 const wechatLoginSessions = new Map();
-const ILINK_PLUGIN_VERSION = '2.4.4';
-const ILINK_BOT_TYPE = '3';
-const [ilinkVmaj, ilinkVmin, ilinkVpat] = ILINK_PLUGIN_VERSION.split('.').map(Number);
-const ILINK_CLIENT_VERSION = String(((ilinkVmaj & 0xff) << 16) | ((ilinkVmin & 0xff) << 8) | (ilinkVpat & 0xff));
 
 function normalizeEmail(email) {
   return typeof email === 'string' ? email.trim().toLowerCase() : '';
@@ -301,14 +296,6 @@ function ilinkConfig() {
   };
 }
 
-function ilinkCommonHeaders() {
-  return {
-    'Content-Type': 'application/json',
-    'iLink-App-Id': 'bot',
-    'iLink-App-ClientVersion': ILINK_CLIENT_VERSION,
-  };
-}
-
 function requestIp(req) {
   return String(req.ip || req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
 }
@@ -338,67 +325,6 @@ function canAnonymousSetupTest(req) {
   return isLocalhostRequest(req) && isLocalMode && userCount === 0;
 }
 
-async function postIlinkLogin(pathname, body) {
-  const { baseUrl } = ilinkConfig();
-  const response = await fetch(`${baseUrl}${pathname}`, {
-    method: 'POST',
-    headers: ilinkCommonHeaders(),
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(15_000),
-  });
-  const raw = await response.text();
-  let data = {};
-  if (raw) {
-    try { data = JSON.parse(raw); } catch { data = { raw }; }
-  }
-  if (!response.ok) {
-    const e = new Error(`iLink HTTP ${response.status}: ${raw.slice(0, 200)}`);
-    e.status = response.status;
-    e.data = data;
-    throw e;
-  }
-  return data;
-}
-
-async function getIlinkLogin(pathname, timeoutMs = 37_000) {
-  const { baseUrl } = ilinkConfig();
-  let response;
-  try {
-    response = await fetch(`${baseUrl}${pathname}`, {
-      method: 'GET',
-      headers: ilinkCommonHeaders(),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-  } catch (e) {
-    if (e.name === 'AbortError' || e.name === 'TimeoutError') return { status: 'wait' };
-    throw e;
-  }
-  const raw = await response.text();
-  let data = {};
-  if (raw) {
-    try { data = JSON.parse(raw); } catch { data = { raw }; }
-  }
-  if (!response.ok) {
-    const e = new Error(`iLink HTTP ${response.status}: ${raw.slice(0, 200)}`);
-    e.status = response.status;
-    e.data = data;
-    throw e;
-  }
-  return data;
-}
-
-async function _getIlinkBotQr() {
-  const data = await postIlinkLogin(`/ilink/bot/get_bot_qrcode?bot_type=${ILINK_BOT_TYPE}`, {
-    local_token_list: [],
-  });
-  const qrUrl = data.qrcode_img_content || data.qr_url || data.url || null;
-  return {
-    raw: data,
-    qrUrl,
-    qrImage: await toQrImageDataUrl(qrUrl, null),
-  };
-}
-
 async function toQrImageDataUrl(qrUrl, qrBase64) {
   if (qrBase64) {
     return String(qrBase64).startsWith('data:')
@@ -417,69 +343,33 @@ async function toQrImageDataUrl(qrUrl, qrBase64) {
   });
 }
 
-async function _getWechatStatusFromIlink(session) {
-  const { token } = ilinkConfig();
-  if (session.mode === 'openclaw') {
-    const data = await getIlinkLogin(`/ilink/bot/get_qrcode_status?qrcode=${encodeURIComponent(session.uuid)}`, 3_500);
-    return normalizeWechatStatus(data);
+async function serveLocalOrR2(res, {
+  localPath = null,
+  r2Ref = null,
+  contentType = 'image/png',
+  cacheControl = 'no-cache',
+  downloadName = null,
+  notFoundMsg = null,
+  notFoundCode = 404,
+} = {}) {
+  if (downloadName) res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
+  if (cacheControl) res.setHeader('Cache-Control', cacheControl);
+  if (localPath && existsSync(localPath)) {
+    return res.sendFile(path.basename(localPath), { root: path.dirname(localPath) });
   }
-  const data = await postIlinkLogin('/cgi-bin/im/getLoginStatus', { token, uuid: session.uuid });
-  return normalizeWechatStatus(data);
-}
-
-function deepFind(obj, keys) {
-  if (!obj || typeof obj !== 'object') return undefined;
-  for (const key of keys) {
-    if (obj[key] !== undefined && obj[key] !== null && obj[key] !== '') return obj[key];
+  if (r2Ref) {
+    try {
+      const { isR2Configured, readAssetBuffer } = await import('./storage.mjs');
+      if (isR2Configured()) {
+        const asset = await readAssetBuffer(r2Ref);
+        if (asset?.buffer?.length) {
+          res.setHeader('Content-Type', asset.contentType || contentType);
+          return res.send(asset.buffer);
+        }
+      }
+    } catch { /* fall through */ }
   }
-  for (const value of Object.values(obj)) {
-    const found = deepFind(value, keys);
-    if (found !== undefined && found !== null && found !== '') return found;
-  }
-  return undefined;
-}
-
-function _normalizeQrPayload(data) {
-  return {
-    uuid: String(deepFind(data, ['uuid', 'qr_uuid', 'qrcode_uuid', 'session_id']) || ''),
-    qrUrl: deepFind(data, ['qrcode_url', 'qr_code_url', 'qr_url', 'url']),
-    qrBase64: deepFind(data, ['qrcode_base64', 'qr_code_base64', 'qr_base64', 'base64']),
-  };
-}
-
-function normalizeWechatStatus(data) {
-  const rawStatus = deepFind(data, ['status', 'state', 'login_status', 'scan_status']);
-  const code = deepFind(data, ['code', 'errcode']);
-  const text = String(rawStatus ?? code ?? '').toLowerCase();
-  let status = 'pending';
-
-  if (['expired', 'timeout', '4', '408'].includes(text) || /expire|timeout|过期/.test(text)) {
-    status = 'expired';
-  } else if (['confirmed', 'success', 'ok', 'login', '2', '200'].includes(text) || /confirm|success|登录成功|确认/.test(text)) {
-    status = 'confirmed';
-  } else if (['scanned', 'scaned', 'scan', '1'].includes(text) || /scan|扫码|已扫/.test(text)) {
-    status = 'scanned';
-  }
-
-  const wechatUserId = deepFind(data, [
-    'wechat_user_id', 'wechatUserId', 'ilink_user_id', 'ilinkUserId',
-    'user_id', 'userId', 'openid', 'open_id',
-  ]);
-  if (wechatUserId && status !== 'expired') status = 'confirmed';
-
-  return {
-    status,
-    wechatUserId: wechatUserId ? String(wechatUserId) : null,
-    displayName: deepFind(data, ['display_name', 'displayName', 'nickname', 'nick_name']),
-    avatarUrl: deepFind(data, ['avatar_url', 'avatarUrl', 'headimgurl']),
-  };
-}
-
-function _cleanupWechatSessions() {
-  const now = Date.now();
-  for (const [sessionId, session] of wechatLoginSessions.entries()) {
-    if (session.expiresAtMs <= now) wechatLoginSessions.delete(sessionId);
-  }
+  return notFoundMsg ? err(res, notFoundMsg, notFoundCode) : res.status(notFoundCode).end();
 }
 
 async function hashPassword(password) {
@@ -500,36 +390,21 @@ async function verifyPassword(password, passwordHash) {
   return stored.length === derived.length && crypto.timingSafeEqual(stored, derived);
 }
 
-function isValidRegisterCode(email, code) {
+function verifyEmailCode(email, purpose, code, { consume = false } = {}) {
   if (!/^\d{6}$/.test(code)) return false;
-  const record = getVerificationCode(email, 'register');
+  const record = getVerificationCode(email, purpose);
   if (!record || record.expires_at_ms < Date.now()) {
-    if (record) deleteVerificationCode(email, 'register');
+    if (record) deleteVerificationCode(email, purpose);
     return false;
   }
-  const receivedHash = hashCode(email, 'register', code);
-  const ok = crypto.timingSafeEqual(Buffer.from(receivedHash), Buffer.from(record.code_hash));
-  if (!ok) bumpVerificationAttempt(email, 'register');  // v1.11.0 安全(M1)
-  return ok;
-}
-
-function isValidResetCode(email, code) {
-  if (!/^\d{6}$/.test(code)) return false;
-  const record = getVerificationCode(email, 'reset_password');
-  if (!record || record.expires_at_ms < Date.now()) {
-    if (record) deleteVerificationCode(email, 'reset_password');
+  const receivedHash = hashCode(email, purpose, code);
+  const matched = crypto.timingSafeEqual(Buffer.from(receivedHash), Buffer.from(record.code_hash));
+  if (!matched) {
+    bumpVerificationAttempt(email, purpose);  // v1.11.0 安全(M1)
     return false;
   }
-  const receivedHash = hashCode(email, 'reset_password', code);
-  const ok = crypto.timingSafeEqual(Buffer.from(receivedHash), Buffer.from(record.code_hash));
-  if (!ok) bumpVerificationAttempt(email, 'reset_password');  // v1.11.0 安全(M1)
-  return ok;
-}
-
-function _requireCompanion(res, id) {
-  const c = getCompanionById(id);
-  if (!c) { err(res, 'companion 不存在', 404); return null; }
-  return c;
+  if (consume) deleteVerificationCode(email, purpose);
+  return true;
 }
 
 function requireOwnedCompanion(req, res, id) {
@@ -540,6 +415,14 @@ function requireOwnedCompanion(req, res, id) {
     return null;
   }
   return c;
+}
+
+function requireOwnedCompanionRoute(handler) {
+  return (req, res, next) => {
+    const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+    const c = requireOwnedCompanion(req, res, id); if (!c) return;
+    return handler(req, res, id, c, next);
+  };
 }
 
 function fallbackText(value, fallback = '') {
@@ -787,19 +670,9 @@ router.post('/auth/verify-code',
   const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
   if (!EMAIL_RE.test(email)) return authErr(res, '邮箱格式不正确');
   if (!isValidPurpose(purpose)) return authErr(res, 'purpose 无效');
-  if (!/^\d{6}$/.test(code)) return authErr(res, '验证码错误或已过期');
-
-  const record = getVerificationCode(email, purpose);
-  if (!record || record.expires_at_ms < Date.now()) {
-    if (record) deleteVerificationCode(email, purpose);
+  if (!verifyEmailCode(email, purpose, code, { consume: true })) {
     return authErr(res, '验证码错误或已过期');
   }
-
-  const receivedHash = hashCode(email, purpose, code);
-  const okHash = crypto.timingSafeEqual(Buffer.from(receivedHash), Buffer.from(record.code_hash));
-  if (!okHash) { bumpVerificationAttempt(email, purpose); return authErr(res, '验证码错误或已过期'); }
-
-  deleteVerificationCode(email, purpose);
   return authOk(res, '验证成功');
 });
 
@@ -824,7 +697,7 @@ router.post('/auth/register',
 
   if (getUserAccountByUsername(username)) return authErr(res, '用户名已存在', 409);
   if (getUserAccountByEmail(email)) return authErr(res, '邮箱已存在', 409);
-  if (!isValidRegisterCode(email, code)) return authErr(res, '邮箱验证码错误或已过期');
+  if (!verifyEmailCode(email, 'register', code)) return authErr(res, '邮箱验证码错误或已过期');
 
   try {
     const passwordHash = await hashPassword(password);
@@ -926,7 +799,7 @@ router.post('/auth/reset-password',
 
   if (!EMAIL_RE.test(email)) return authErr(res, '邮箱格式不正确');
   if (newPassword.length < 8) return authErr(res, '新密码至少 8 位');
-  if (!isValidResetCode(email, code)) return authErr(res, '验证码错误或已过期');
+  if (!verifyEmailCode(email, 'reset_password', code)) return authErr(res, '验证码错误或已过期');
 
   const account = getUserAccountByEmail(email);
   if (!account) {
@@ -1062,13 +935,6 @@ router.delete('/me/account', requireAuth, (req, res) => {
   });
   tx();
 
-  // 通知 pool 把对应 botId 摘掉
-  if (botPoolHandle?.unregisterBotAccount) {
-    for (const b of bindings) if (b.wechat_user_id) {
-      // bindings 里有 bot_id？让我们再查一次
-    }
-  }
-
   log('info', `[API] account deleted account=${accountId} bindings=${wechatUserIds.length}`);
   return ok(res, { deleted: true });
 });
@@ -1088,160 +954,6 @@ router.get('/me/plan', requireAuth, (req, res) => {
     limits: PLAN_LIMITS.pro, // 开源版所有 limits 都按 pro 给（无限）
   });
 });
-
-// ─── BILLING (开源版默认禁用) ────────────────────────────────────────────────
-// 下面的路由块需要 billing.mjs（实现支付宝/微信支付）。
-// 启用方式：实现 src/billing.mjs，恢复上方 import，再删除下面的 /* ... */ 注释块。
-/* BILLING_DISABLED_BEGIN
-// GET /api/billing/plans — 套餐目录（前端读这里渲染价格）
-router.get('/billing/plans', (req, res) => {
-  return ok(res, {
-    plans: PLAN_CATALOG,
-    alipay_configured: isAlipayConfigured(),
-  });
-});
-
-// POST /api/billing/create-order
-//   body: { user_id, period: 'monthly' | 'yearly' }
-//   resp: { order_no, amount_cny, pay_url, status }
-router.post('/billing/create-order', requireAuth, (req, res) => {
-  const accountId = req.authUser.id;
-  const period = String(req.body?.period || 'monthly');
-  const planSpec = PLAN_CATALOG[period];
-  if (!planSpec) return err(res, 'period 无效（monthly / yearly）');
-
-  const account = getUserAccountById(accountId);
-  if (!account) return err(res, '用户不存在', 404);
-
-  // 防刷：同一账号 60 秒内最多创建 3 个 pending 订单
-  const recent = listBillingOrdersByAccount(accountId, 10)
-    .filter(o => o.status === 'pending' && Date.now() - new Date(o.created_at.replace(' ', 'T') + 'Z').getTime() < 60_000);
-  if (recent.length >= 3) return err(res, '请稍后再试', 429);
-
-  const orderNo = `xyu${Date.now()}${crypto.randomBytes(3).toString('hex')}`;
-  const { pay_url, raw_params } = buildPagePayUrl({
-    outTradeNo: orderNo,
-    totalAmount: planSpec.amount_cny,
-    subject: planSpec.subject,
-  });
-
-  createBillingOrder({
-    orderNo, accountId,
-    plan: planSpec.plan, period: planSpec.period,
-    amountCny: planSpec.amount_cny,
-    provider: pay_url ? 'alipay' : 'stub',
-    payUrl: pay_url,
-    rawCreateResp: raw_params ? JSON.stringify({ gateway_params: '<<signed>>' }) : null,
-  });
-
-  log('info', `[Billing] order created account=${accountId} period=${period} order=${orderNo} alipay=${!!pay_url}`);
-  return ok(res, {
-    order_no: orderNo,
-    plan: planSpec.plan,
-    period: planSpec.period,
-    amount_cny: planSpec.amount_cny,
-    pay_url: pay_url || null,
-    status: 'pending',
-    note: pay_url ? null : '支付宝密钥尚未配置，请联系运营手动升级（保留订单号）',
-  });
-});
-
-// GET /api/billing/orders — 当前用户订单列表
-router.get('/billing/orders', requireAuth, (req, res) => {
-  const orders = listBillingOrdersByAccount(req.authUser.id, 50)
-    .map(o => ({
-      order_no: o.order_no, plan: o.plan, period: o.period,
-      amount_cny: o.amount_cny, status: o.status,
-      pay_url: o.status === 'pending' ? o.pay_url : null,
-      paid_at: o.paid_at, created_at: o.created_at,
-    }));
-  return ok(res, { orders });
-});
-
-// GET /api/billing/orders/:orderNo — 查单（也用作支付完成后前端轮询）
-router.get('/billing/orders/:orderNo', requireAuth, (req, res) => {
-  const order = getBillingOrder(req.params.orderNo);
-  if (!order || order.account_id !== req.authUser.id) return err(res, '订单不存在', 404);
-  return ok(res, {
-    order_no: order.order_no, plan: order.plan, period: order.period,
-    amount_cny: order.amount_cny, status: order.status,
-    pay_url: order.status === 'pending' ? order.pay_url : null,
-    paid_at: order.paid_at, created_at: order.created_at,
-  });
-});
-
-// POST /api/billing/alipay/notify — 支付宝异步通知（重要：必须验签）
-//   支付宝以 application/x-www-form-urlencoded 推送；express 默认能解析
-router.post('/billing/alipay/notify', (req, res) => {
-  const params = { ...(req.body || {}) };
-  log('info', `[Billing] alipay notify order=${params.out_trade_no} status=${params.trade_status}`);
-
-  if (!verifyNotifySignature(params)) {
-    log('warn', `[Billing] alipay notify 签名校验失败 order=${params.out_trade_no}`);
-    return res.status(200).send('failure');
-  }
-
-  const orderNo = params.out_trade_no;
-  const order = getBillingOrder(orderNo);
-  if (!order) {
-    log('warn', `[Billing] alipay notify 未找到订单 order=${orderNo}`);
-    return res.status(200).send('success'); // 让支付宝停止重试
-  }
-
-  // 金额校验
-  const notifyAmount = Number(params.total_amount);
-  if (Math.abs(notifyAmount - order.amount_cny) > 0.001) {
-    log('error', `[Billing] alipay notify 金额不一致 order=${orderNo} notify=${notifyAmount} expected=${order.amount_cny}`);
-    return res.status(200).send('failure');
-  }
-
-  const tradeStatus = params.trade_status;
-  if (tradeStatus === 'TRADE_SUCCESS' || tradeStatus === 'TRADE_FINISHED') {
-    const ok = markOrderPaid(orderNo, {
-      providerTradeNo: params.trade_no,
-      rawNotify: JSON.stringify(params),
-    });
-    if (ok) {
-      const planSpec = PLAN_CATALOG[order.period];
-      grantProToAccount(order.account_id, planSpec.days);
-      log('info', `[Billing] order paid + pro granted account=${order.account_id} order=${orderNo} days=${planSpec.days}`);
-    }
-  } else if (tradeStatus === 'TRADE_CLOSED') {
-    updateOrderStatus(orderNo, 'closed', JSON.stringify(params));
-  }
-
-  return res.status(200).send('success');
-});
-
-// POST /api/billing/alipay/query/:orderNo — 主动查单（前端跳回后轮询时调用）
-router.post('/billing/alipay/query/:orderNo', requireAuth, async (req, res) => {
-  const order = getBillingOrder(req.params.orderNo);
-  if (!order || order.account_id !== req.authUser.id) return err(res, '订单不存在', 404);
-  if (order.status !== 'pending') return ok(res, { status: order.status });
-
-  if (!isAlipayConfigured()) return ok(res, { status: order.status, note: 'alipay 未配置' });
-
-  try {
-    const r = await queryTrade(order.order_no);
-    const status = r?.trade_status;
-    if (status === 'TRADE_SUCCESS' || status === 'TRADE_FINISHED') {
-      const okFlag = markOrderPaid(order.order_no, {
-        providerTradeNo: r.trade_no,
-        rawNotify: JSON.stringify(r),
-      });
-      if (okFlag) {
-        const planSpec = PLAN_CATALOG[order.period];
-        grantProToAccount(order.account_id, planSpec.days);
-      }
-      return ok(res, { status: 'paid' });
-    }
-    return ok(res, { status: 'pending', alipay_status: status });
-  } catch (e) {
-    log('error', `[Billing] alipay query 异常 order=${order.order_no}: ${e.message}`);
-    return err(res, '查询失败', 500);
-  }
-});
-BILLING_DISABLED_END */
 
 // 内测期：返回一个简单的 stub 给前端，告诉它"现在是内测期免费"
 router.get('/billing/plans', (req, res) => {
@@ -1877,45 +1589,22 @@ router.get('/stickers', requireAuth, async (_req, res) => {
   }
 });
 
-router.get('/stickers/file/:fname', async (req, res) => {
-  const { resolveStickerFilePath, getStickerR2Key, safeFilename } = await import('./sticker_studio.mjs');
-  const full = resolveStickerFilePath(req.params.fname, { candidate: false });
-  res.setHeader('Cache-Control', 'public, max-age=86400');
-  if (full) return res.sendFile(path.basename(full), { root: path.dirname(full) });
-  const safe = safeFilename(req.params.fname);
-  if (!safe) return res.status(404).end();
-  try {
-    const { isR2Configured, readAssetBuffer } = await import('./storage.mjs');
-    if (isR2Configured()) {
-      const asset = await readAssetBuffer(`r2://${getStickerR2Key(safe, { candidate: false })}`);
-      if (asset?.buffer?.length) {
-        res.setHeader('Content-Type', asset.contentType || 'image/png');
-        return res.send(asset.buffer);
-      }
-    }
-  } catch { /* fall through */ }
-  return res.status(404).end();
-});
-
-router.get('/stickers/candidate/:fname', async (req, res) => {
-  const { resolveStickerFilePath, getStickerR2Key, safeFilename } = await import('./sticker_studio.mjs');
-  const full = resolveStickerFilePath(req.params.fname, { candidate: true });
-  res.setHeader('Cache-Control', 'no-cache');
-  if (full) return res.sendFile(path.basename(full), { root: path.dirname(full) });
-  const safe = safeFilename(req.params.fname);
-  if (!safe) return res.status(404).end();
-  try {
-    const { isR2Configured, readAssetBuffer } = await import('./storage.mjs');
-    if (isR2Configured()) {
-      const asset = await readAssetBuffer(`r2://${getStickerR2Key(safe, { candidate: true })}`);
-      if (asset?.buffer?.length) {
-        res.setHeader('Content-Type', asset.contentType || 'image/png');
-        return res.send(asset.buffer);
-      }
-    }
-  } catch { /* fall through */ }
-  return res.status(404).end();
-});
+for (const [routePath, candidate, cacheControl] of [
+  ['/stickers/file/:fname', false, 'public, max-age=86400'],
+  ['/stickers/candidate/:fname', true, 'no-cache'],
+]) {
+  router.get(routePath, async (req, res) => {
+    const { resolveStickerFilePath, getStickerR2Key, safeFilename } = await import('./sticker_studio.mjs');
+    const localPath = resolveStickerFilePath(req.params.fname, { candidate });
+    const safe = safeFilename(req.params.fname);
+    if (!localPath && !safe) return res.status(404).end();
+    return serveLocalOrR2(res, {
+      localPath,
+      r2Ref: safe ? `r2://${getStickerR2Key(safe, { candidate })}` : null,
+      cacheControl,
+    });
+  });
+}
 
 router.post('/stickers/upload', requireAuth, blockIfHosted, async (req, res) => {
   try {
@@ -2103,16 +1792,12 @@ router.get('/companions/user/:uid', requireAuth, (req, res) => {
 });
 
 // GET /api/companions/:id/summary
-router.get('/companions/:id/summary', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/summary', requireAuth, requireOwnedCompanionRoute((req, res, id, c) => {
   return ok(res, companionSummary(c));
-});
+}));
 
 // GET /api/companions/:id/persona — 看她的人生背景
-router.get('/companions/:id/persona', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/persona', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const facts = getPersonaFacts(id);
   // 按 category 分组
   const grouped = {};
@@ -2121,22 +1806,18 @@ router.get('/companions/:id/persona', requireAuth, (req, res) => {
     grouped[f.category].push(f.content);
   }
   return ok(res, { companion_id: id, total: facts.length, facts: grouped });
-});
+}));
 
 // GET /api/companions/:id/shaping — 你们的默契（共建留痕）
-router.get('/companions/:id/shaping', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/shaping', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const rows = listShaping(id);
   const grouped = { nickname: [], style: [], taboo: [], pact: [], fact: [], lexicon: [] };
   for (const r of rows) (grouped[r.kind] ||= []).push({ id: r.id, content: r.content });
   return ok(res, { companion_id: id, total: rows.length, shaping: grouped });
-});
+}));
 
 // GET /api/companions/:id/avatar/suggest — 从预生成池里匹配 top 4
-router.get('/companions/:id/avatar/suggest', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/avatar/suggest', requireAuth, requireOwnedCompanionRoute(async (req, res, id, c) => {
   const stats = countAvatarPresets();
   if (stats.enabled === 0) {
     return err(res, '预设池为空，请先跑 scripts/gen_avatar_presets.mjs', 503);
@@ -2157,12 +1838,10 @@ router.get('/companions/:id/avatar/suggest', requireAuth, async (req, res) => {
   const matches = matchAvatarPresets(c, qEmb, 4);
   log('info', `[Avatar] suggest companion=${id} matches=${matches.length} pool=${stats.enabled}`);
   return ok(res, { matches, pool_size: stats.enabled, query_text: queryText });
-});
+}));
 
 // POST /api/companions/:id/avatar/select-preset — 选用预设头像
-router.post('/companions/:id/avatar/select-preset', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/avatar/select-preset', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   const fileName = typeof req.body?.file_name === 'string' ? req.body.file_name.trim() : '';
   if (!fileName || !/^[a-zA-Z0-9_\-.]+\.webp$/.test(fileName)) return err(res, 'file_name 无效');
   // 验证文件存在
@@ -2172,12 +1851,10 @@ router.post('/companions/:id/avatar/select-preset', requireAuth, async (req, res
   patchCompanion(id, { avatar_url: avatarUrl });
   log('info', `[Avatar] companion=${id} 选用预设 ${fileName}`);
   return ok(res, { avatar_url: avatarUrl });
-});
+}));
 
 // POST /api/companions/:id/avatar/generate — 用 AI 自动生成 4 张候选头像
-router.post('/companions/:id/avatar/generate', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/avatar/generate', requireAuth, requireOwnedCompanionRoute(async (req, res, id, c) => {
   try {
     const { prompt, urls } = await generateAvatarCandidates(c, 4);
     if (urls.length === 0) return err(res, '生成失败，请稍后重试', 502);
@@ -2187,12 +1864,32 @@ router.post('/companions/:id/avatar/generate', requireAuth, async (req, res) => 
     log('error', `[Avatar] AI generate 失败 companion=${id}: ${e.message}`);
     return err(res, e.message || '生成失败', 500);
   }
-});
+}));
+
+async function saveCompanionAvatarWebp(id, buf, extSuffix, resizeArgs) {
+  const AVATAR_DIR = process.env.AVATAR_DIR || path.resolve(process.cwd(), 'public/avatars');
+  if (!existsSync(AVATAR_DIR)) mkdirSync(AVATAR_DIR, { recursive: true });
+  const ts = Date.now();
+  const tmpPath = path.join(AVATAR_DIR, `_tmp_${id}_${ts}${extSuffix ? `.${extSuffix}` : ''}`);
+  const outName = `${id}_${ts}.webp`;
+  const outPath = path.join(AVATAR_DIR, outName);
+  writeFileSync(tmpPath, buf);
+  try {
+    await new Promise((resolve, reject) => {
+      const proc = spawn('convert', [tmpPath, '-auto-orient', ...resizeArgs, '-strip', '-quality', '85', outPath]);
+      proc.on('close', code => (code === 0 ? resolve() : reject(new Error('convert failed code=' + code))));
+      proc.on('error', reject);
+    });
+  } finally {
+    try { unlinkSync(tmpPath); } catch {}
+  }
+  const avatarUrl = `/avatars/${outName}`;
+  patchCompanion(id, { avatar_url: avatarUrl });
+  return avatarUrl;
+}
 
 // POST /api/companions/:id/avatar/from-url — 从 URL 下载图片并保存为头像
-router.post('/companions/:id/avatar/from-url', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/avatar/from-url', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   const url = typeof req.body?.url === 'string' ? req.body.url : '';
   if (!/^https?:\/\//.test(url)) return err(res, 'url 无效');
   try {
@@ -2201,112 +1898,48 @@ router.post('/companions/:id/avatar/from-url', requireAuth, async (req, res) => 
       maxBytes: 5 * 1024 * 1024,
       maxRedirects: 3,
     });
-
-    const AVATAR_DIR = process.env.AVATAR_DIR || path.resolve(process.cwd(), 'public/avatars');
-    if (!existsSync(AVATAR_DIR)) mkdirSync(AVATAR_DIR, { recursive: true });
-    const ts = Date.now();
-    const tmpPath = path.join(AVATAR_DIR, `_tmp_${id}_${ts}`);
-    const outName = `${id}_${ts}.webp`;
-    const outPath = path.join(AVATAR_DIR, outName);
-    writeFileSync(tmpPath, buf);
     // 切顶部去水印（针对 AI 生成图，对真实图也无害——只稍微 zoom 13%）
-    await new Promise((resolve, reject) => {
-      const proc = spawn('convert', [
-        tmpPath, '-auto-orient',
-        '-resize', '578x578^',
-        '-gravity', 'north',
-        '-crop', '512x512+0+0', '+repage',
-        '-strip', '-quality', '85', outPath,
-      ]);
-      proc.on('close', code => code === 0 ? resolve() : reject(new Error('convert code=' + code)));
-      proc.on('error', reject);
-    });
-    try { unlinkSync(tmpPath); } catch {}
-    const avatarUrl = `/avatars/${outName}`;
-    patchCompanion(id, { avatar_url: avatarUrl });
+    const avatarUrl = await saveCompanionAvatarWebp(id, buf, '', [
+      '-resize', '578x578^', '-gravity', 'north', '-crop', '512x512+0+0', '+repage',
+    ]);
     log('info', `[Avatar] from-url 完成 companion=${id} → ${avatarUrl}`);
     return ok(res, { avatar_url: avatarUrl });
   } catch (e) {
     log('error', `[Avatar] from-url 失败: ${e.message}`);
     return err(res, e.expose ? e.message : '保存失败', e.statusCode || 500);
   }
-});
+}));
 
 // POST /api/companions/:id/avatar — 上传头像（base64），自动转 512x512 webp
-router.post('/companions/:id/avatar', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/avatar', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   const dataUrl = typeof req.body?.image_base64 === 'string' ? req.body.image_base64 : '';
   if (dataUrl.length < 100) return err(res, '缺少图片数据');
 
-  const m = dataUrl.match(/^data:(image\/(?:png|jpe?g|webp|gif));base64,(.+)$/i);
-  if (!m) return err(res, '图片格式无效（需 png/jpg/webp/gif）');
-  const buf = Buffer.from(m[2], 'base64');
-  if (buf.length > 5 * 1024 * 1024) return err(res, '图片过大（>5MB）', 413);
-  if (buf.length < 200) return err(res, '图片数据异常');
+  const decoded = decodeDataUrlImage(dataUrl, { allowedSubtypes: ['png', 'jpeg', 'jpg', 'webp', 'gif'] });
+  if (!decoded) return err(res, '图片格式无效（需 png/jpg/webp/gif）');
+  if (decoded.buffer.length > 5 * 1024 * 1024) return err(res, '图片过大（>5MB）', 413);
+  if (decoded.buffer.length < 200) return err(res, '图片数据异常');
 
   // 存到 nginx 静态目录，让 nginx 直接 serve（不经过 node）
-  const AVATAR_DIR = process.env.AVATAR_DIR || path.resolve(process.cwd(), 'public/avatars');
-  if (!existsSync(AVATAR_DIR)) mkdirSync(AVATAR_DIR, { recursive: true });
-  const ts = Date.now();
-  const ext = m[1].split('/')[1].replace('jpeg', 'jpg');
-  const tmpPath = path.join(AVATAR_DIR, `_tmp_${id}_${ts}.${ext}`);
-  const outName = `${id}_${ts}.webp`;
-  const outPath = path.join(AVATAR_DIR, outName);
-  writeFileSync(tmpPath, buf);
-
-  // 调 imagemagick 转 512x512 webp（裁剪居中）
   try {
-    await new Promise((resolve, reject) => {
-      const proc = spawn('convert', [
-        tmpPath,
-        '-auto-orient',
-        '-resize', '512x512^',
-        '-gravity', 'center',
-        '-extent', '512x512',
-        '-strip',
-        '-quality', '85',
-        outPath,
-      ]);
-      proc.on('close', code => code === 0 ? resolve() : reject(new Error('convert failed code=' + code)));
-      proc.on('error', reject);
-    });
-    try { unlinkSync(tmpPath); } catch {}
+    const avatarUrl = await saveCompanionAvatarWebp(id, decoded.buffer, decoded.ext, [
+      '-resize', '512x512^', '-gravity', 'center', '-extent', '512x512',
+    ]);
+    log('info', `[Avatar] companion=${id} 上传完成 → ${avatarUrl}`);
+    return ok(res, { avatar_url: avatarUrl });
   } catch (e) {
-    try { unlinkSync(tmpPath); } catch {}
     log('error', `[Avatar] 转换失败 companion=${id}: ${e.message}`);
     return err(res, '图片处理失败', 500);
   }
-
-  const avatarUrl = `/avatars/${outName}`;
-  patchCompanion(id, { avatar_url: avatarUrl });
-  log('info', `[Avatar] companion=${id} 上传完成 → ${avatarUrl}`);
-  return ok(res, { avatar_url: avatarUrl });
-});
+}));
 
 // POST /api/companions/:id/persona/regenerate — 重新生成人生背景
-router.post('/companions/:id/persona/regenerate', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/persona/regenerate', requireAuth, requireOwnedCompanionRoute(async (req, res, id, c) => {
   // 同步生成（让前端能 spinner 一下）
   try {
     const data = await generatePersonaFacts(c);
     if (!data) return err(res, '生成失败，请稍后重试', 500);
-    const facts = [];
-    // v1.5.2: 类目 12 → 19（加 neighbors/teachers/first_crush/food_taste/music_taste/place_attachment/worldview）
-    for (const cat of [
-      'childhood', 'school', 'family', 'neighbors', 'teachers',
-      'friends', 'first_crush', 'pets', 'important_events',
-      'values', 'love_view', 'fears',
-      'food_taste', 'music_taste', 'place_attachment',
-      'habits', 'secrets', 'linguistic_quirks', 'worldview',
-    ]) {
-      const list = Array.isArray(data[cat]) ? data[cat] : [];
-      for (const item of list) {
-        const content = String(item || '').trim();
-        if (content) facts.push({ category: cat, content });
-      }
-    }
+    const facts = flattenPersonaFacts(data);
     savePersonaFacts(id, facts);
     log('info', `[Persona] 重生成 companion=${id} ${facts.length} 条 by=${req.authUser.id}`);
     return ok(res, { companion_id: id, total: facts.length });
@@ -2314,7 +1947,7 @@ router.post('/companions/:id/persona/regenerate', requireAuth, async (req, res) 
     log('error', `[Persona] 重生成异常: ${e.message}`);
     return err(res, '生成失败', 500);
   }
-});
+}));
 
 // ─── Setup Wizard API ─────────────────────────────────────────────────────────
 
@@ -2917,9 +2550,7 @@ router.post('/setup/test-chat',
 router.post('/companions/:id/playground-chat',
   requireAuth,
   rateLimit({ scope: 'playground-chat', maxPerWindow: 30, windowMs: 60_000, message: '聊太快了，等一会儿再发' }),
-  async (req, res) => {
-    const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-    const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  requireOwnedCompanionRoute(async (req, res, id, c) => {
     const text = String(req.body?.text ?? req.body?.message ?? '').trim();
     const rawImage = typeof req.body?.image === 'string' ? req.body.image.trim() : '';
     const imagePurpose = typeof req.body?.image_purpose === 'string' ? req.body.image_purpose.trim() : 'auto';
@@ -2927,11 +2558,10 @@ router.post('/companions/:id/playground-chat',
     if (text.length > 2000) return err(res, '消息过长（>2000 字）');
     const inboundImages = [];
     if (rawImage) {
-      const m = rawImage.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
-      if (!m) return err(res, '图片格式无效（支持 JPG / PNG / WebP）', 400);
-      const buf = Buffer.from(m[2].replace(/\s+/g, ''), 'base64');
-      if (buf.length > 8 * 1024 * 1024) return err(res, '图片大小需在 8MB 以内', 400);
-      if (buf.length >= 64) inboundImages.push({ buffer: buf, mime: m[1].toLowerCase() });
+      const img = decodeDataUrlImage(rawImage, { allowedSubtypes: ['jpeg', 'jpg', 'png', 'webp'] });
+      if (!img) return err(res, '图片格式无效（支持 JPG / PNG / WebP）', 400);
+      if (img.buffer.length > 8 * 1024 * 1024) return err(res, '图片大小需在 8MB 以内', 400);
+      if (img.buffer.length >= 64) inboundImages.push({ buffer: img.buffer, mime: img.mime });
     }
     try {
       const { playgroundChat } = await import('./playground.mjs');
@@ -2941,13 +2571,11 @@ router.post('/companions/:id/playground-chat',
       log('error', `[API] playground-chat companion=${id}: ${e.message}`);
       return err(res, e.message || 'AI 生成失败', 500);
     }
-  }
+  })
 );
 
 // GET /api/companions/:id/today — 她今天的日程 + 当前情绪段 + 此刻状态
-router.get('/companions/:id/today', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/today', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const todayKey = shanghaiDateKey();
   const sched = getDailySchedule(id, todayKey);
   // v1.9.9 Bug 1：今天日程缺失时**异步**触发生成（不 await，避免阻塞响应）。
@@ -2996,55 +2624,45 @@ router.get('/companions/:id/today', requireAuth, (req, res) => {
     mood_arc: sched?.mood_arc || null,
     items: sched?.items || [],
   });
-});
+}));
 
 // GET /api/companions/:id/timeline — 我们的故事
-router.get('/companions/:id/timeline', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/timeline', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const limit = Math.min(Math.max(Number(req.query.limit) || 30, 1), 100);
   const data = getCompanionTimeline(id, limit);
   if (!data) return err(res, 'companion 不存在', 404);
   return ok(res, data);
-});
+}));
 
 // GET /api/companions/:id/prompt
-router.get('/companions/:id/prompt', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/prompt', requireAuth, requireOwnedCompanionRoute((req, res, id, c) => {
   const userProfile = getUserProfileForRecall(c.user_id, id);
   const memories    = recallMemories(id, c.user_id, '', 10);
   const recentTurns = getConversationContext(id, 10);
   const prompt = buildSystemPrompt(c, { memories, userProfile, recentTurns });
   return ok(res, { companion_id: id, name: c.name, prompt });
-});
+}));
 
 // POST /api/companions/:id/locale — 设置该 companion 的语言（'zh' | 'en'），AI 回复语言随之切换（v1.13 双语）
-router.post('/companions/:id/locale', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/locale', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const locale = req.body?.locale === 'en' ? 'en' : 'zh';
   patchCompanion(id, { locale });
   return ok(res, { companion_id: id, locale });
-});
+}));
 
 // GET /api/companions/:id/context
-router.get('/companions/:id/context', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/context', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const lim = Math.min(Math.max(Number(req.query.limit) || 10, 1), 50);
   const turns = getConversationContext(id, lim);
   return ok(res, { companion_id: id, total: turns.length, turns });
-});
+}));
 
 // DELETE /api/companions/:id/context
-router.delete('/companions/:id/context', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.delete('/companions/:id/context', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const deleted = clearConversationContext(id);
   log('info', `[API] 清空最近上下文 companion=${id} deleted=${deleted}`);
   return ok(res, { companion_id: id, cleared: true, deleted });
-});
+}));
 
 // GET /api/companions/:id
 router.get('/companions/:id', requireAuth, (req, res) => {
@@ -3052,17 +2670,6 @@ router.get('/companions/:id', requireAuth, (req, res) => {
   const c  = requireOwnedCompanion(req, res, id); if (!c) return;
   return ok(res, c);
 });
-
-// 找到拥有该 wechat_user_id 的 web account_id（用于 plan / 配额查询）
-function _resolveAccountIdByWechat(wechatUserId) {
-  if (!wechatUserId) return null;
-  const row = getDb().prepare(`
-    SELECT account_id FROM wechat_accounts
-    WHERE wechat_user_id = ? AND is_active = 1
-    ORDER BY updated_at DESC LIMIT 1
-  `).get(wechatUserId);
-  return row?.account_id || null;
-}
 
 const MIN_COMPANION_AGE = 16;
 const ADULT_COMPANION_AGE = 18;
@@ -3267,9 +2874,7 @@ router.delete('/companions/:id/preferences', requireAuth, (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 // GET /api/companions/:id/status
-router.get('/companions/:id/status', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/status', requireAuth, requireOwnedCompanionRoute((req, res, id, c) => {
   const db = getDb();
   const memCount = db.prepare('SELECT COUNT(*) as n FROM companion_memories WHERE companion_id = ?').get(id)?.n ?? 0;
   return ok(res, {
@@ -3285,37 +2890,31 @@ router.get('/companions/:id/status', requireAuth, (req, res) => {
     intimacy_level:     c.intimacy_level,
     updated_at:         c.updated_at,
   });
-});
+}));
 
 // PUT /api/companions/:id/mood
-router.put('/companions/:id/mood', requireAuth, (req, res) => {
-  const id  = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c   = requireOwnedCompanion(req, res, id); if (!c) return;
+router.put('/companions/:id/mood', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const { mood } = req.body || {};
   const allowed = ['开心','平静','委屈','想念','兴奋'];
   if (!mood || !allowed.includes(mood)) return err(res, `mood 必须是：${allowed.join('/')}`);
   patchCompanion(id, { current_mood: mood, mood_updated_at: new Date().toISOString() });
   log('info', `[API] 手动设置心情 id=${id} mood=${mood}`);
   return ok(res, { companion_id: id, current_mood: mood });
-});
+}));
 
 // PUT /api/companions/:id/scene
-router.put('/companions/:id/scene', requireAuth, (req, res) => {
-  const id    = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c     = requireOwnedCompanion(req, res, id); if (!c) return;
+router.put('/companions/:id/scene', requireAuth, requireOwnedCompanionRoute((req, res, id, c) => {
   const { scene } = req.body || {};
   if (!scene) return err(res, '缺少 scene 字段');
   const history = [...(c.scene_history || []), { scene: c.current_scene, time: new Date().toISOString() }].slice(-10);
   patchCompanion(id, { current_scene: scene, scene_history: JSON.stringify(history) });
   log('info', `[API] 切换场景 id=${id} → ${scene}`);
   return ok(res, { companion_id: id, current_scene: scene, scene_history: history });
-});
+}));
 
 // ─── v1.10.0 作息与睡眠 ──────────────────────────────────────────────────────
 // GET /api/companions/:id/sleep — 当前作息 + 状态
-router.get('/companions/:id/sleep', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/sleep', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   try {
     const { getSleepStatus } = await import('./sleep.mjs');
     return ok(res, getSleepStatus(id));
@@ -3323,13 +2922,11 @@ router.get('/companions/:id/sleep', requireAuth, async (req, res) => {
     log('error', `[Sleep] get failed id=${id}: ${e.message}`);
     return err(res, e.message || '读取失败', 500);
   }
-});
+}));
 
 // PUT /api/companions/:id/sleep — 用户手动设置作息
 //   body: { enabled?: boolean, bed_time?: "HH:MM", wake_time?: "HH:MM", jitter_min?: 0-90 }
-router.put('/companions/:id/sleep', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.put('/companions/:id/sleep', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   try {
     const { setUserSchedule, getSleepStatus } = await import('./sleep.mjs');
     setUserSchedule(id, req.body || {});
@@ -3339,7 +2936,7 @@ router.put('/companions/:id/sleep', requireAuth, async (req, res) => {
     log('error', `[Sleep] put failed id=${id}: ${e.message}`);
     return err(res, e.message || '保存失败', 400);
   }
-});
+}));
 
 // POST /api/companions/:id/sleep/wake — 打电话叫醒
 router.post('/companions/:id/sleep/wake', requireAuth, async (req, res) => {
@@ -3401,9 +2998,7 @@ ${r.prompt_hint}`;
 });
 
 // POST /api/companions/:id/sleep/reset-learn — 重置学习期（清空样本，回 observing）
-router.post('/companions/:id/sleep/reset-learn', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/sleep/reset-learn', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   try {
     const { resetLearn, getSleepStatus } = await import('./sleep.mjs');
     resetLearn(id);
@@ -3413,7 +3008,7 @@ router.post('/companions/:id/sleep/reset-learn', requireAuth, async (req, res) =
     log('error', `[Sleep] reset-learn failed id=${id}: ${e.message}`);
     return err(res, e.message || '重置失败', 500);
   }
-});
+}));
 
 // v1.10.43: 一次生成 4 张候选自拍 — 让用户挑最满意的一张锁为 reference，
 // 避免第一张丑图永久指挥后续生图。
@@ -3421,9 +3016,7 @@ router.post('/companions/:id/sleep/reset-learn', requireAuth, async (req, res) =
 router.post('/companions/:id/visual-identity/generate-candidates',
   rateLimit({ scope: 'identity-candidates', maxPerWindow: 5, windowMs: 60 * 60 * 1000, message: '形象重生请求过于频繁，请 1 小时后再试' }),
   requireAuth,
-  async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  requireOwnedCompanionRoute(async (req, res, id) => {
   try {
     const { generateIdentityCandidates } = await import('./visual_identity_candidates.mjs');
     const companion = getCompanionById(id);
@@ -3437,12 +3030,10 @@ router.post('/companions/:id/visual-identity/generate-candidates',
     log('error', `[API] identity candidates failed id=${id}: ${e.message}`);
     return err(res, e.message || '生成失败', 500);
   }
-});
+}));
 
 // v1.10.46: 候选图磁盘 → URL serve（替代发 4 张 base64 给前端，12MB JSON 撑爆 Safari）
-router.get('/companions/:id/visual-identity/candidate-image/:fname', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/visual-identity/candidate-image/:fname', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   try {
     const { candidatePath } = await import('./visual_identity.mjs');
     const full = candidatePath(id, req.params.fname);
@@ -3452,7 +3043,7 @@ router.get('/companions/:id/visual-identity/candidate-image/:fname', requireAuth
   } catch (e) {
     return err(res, e.message || 'serve 失败', 500);
   }
-});
+}));
 
 async function mirrorCompanionReferenceToR2(companionId, refPath) {
   if (!companionId || !refPath || !existsSync(refPath)) return null;
@@ -3480,9 +3071,7 @@ async function mirrorCompanionReferenceToR2(companionId, refPath) {
 router.post('/companions/:id/visual-identity/lock',
   rateLimit({ scope: 'identity-lock', maxPerWindow: 20, windowMs: 60 * 60 * 1000, message: '锁定请求过于频繁，请稍后再试' }),
   requireAuth,
-  async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  requireOwnedCompanionRoute(async (req, res, id) => {
   const fname = String(req.body?.fname || req.body?.candidate || '').trim();
   if (!fname) return err(res, 'fname 缺失');
   try {
@@ -3499,18 +3088,16 @@ router.post('/companions/:id/visual-identity/lock',
     log('error', `[API] identity lock failed id=${id}: ${e.message}`);
     return err(res, e.message || '锁定失败', 500);
   }
-});
+}));
 
 // GET /api/companions/:id/visual-identity/status
-router.get('/companions/:id/visual-identity/status', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/visual-identity/status', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   const { getVisualIdentity } = await import('./visual_identity.mjs');
   const identity = getVisualIdentity(id);
   const refs = Array.isArray(identity?.referenceImages) ? identity.referenceImages : [];
   const referencePublicUrl = getAppSetting(`visual_ref_public_url:${id}`) || null;
   return ok(res, { locked: refs.length > 0, reference_count: refs.length, reference_public_url: referencePublicUrl });
-});
+}));
 
 // POST /api/companions/:id/visual-identity/upload-reference
 // 上传自定义人物定妆参考图（base64 / data URL），直接锁定为 referenceImages 供后续换装与发图锁脸
@@ -3518,9 +3105,7 @@ router.post('/companions/:id/visual-identity/upload-reference',
   express.json({ limit: '10mb' }),
   rateLimit({ scope: 'identity-lock', maxPerWindow: 20, windowMs: 60 * 60 * 1000, message: '上传过于频繁，请稍后再试' }),
   requireAuth,
-  async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  requireOwnedCompanionRoute(async (req, res, id) => {
   const rawImage = String(req.body?.image || req.body?.data_url || '').trim();
   const replace = req.body?.replace !== false;
   if (!rawImage) return err(res, '缺少 image（data URL 或 base64）');
@@ -3545,34 +3130,20 @@ router.post('/companions/:id/visual-identity/upload-reference',
     log('error', `[API] custom visual reference upload failed id=${id}: ${e.message}`);
     return err(res, e.message || '上传失败', 500);
   }
-});
+}));
 
 // GET /api/companions/:id/visual-identity/reference-image — 返回已锁定的伴侣定妆参考图（供大舞台展示）
-router.get('/companions/:id/visual-identity/reference-image', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/visual-identity/reference-image', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   const { selectReferenceImage } = await import('./visual_identity.mjs');
-  const refPath = selectReferenceImage(id);
-  res.setHeader('Cache-Control', 'no-cache');
-  if (refPath) return res.sendFile(path.basename(refPath), { root: path.dirname(refPath) });
-  const r2Ref = getAppSetting(`visual_ref_r2_ref:${id}`) || null;
-  if (r2Ref) {
-    try {
-      const { readAssetBuffer } = await import('./storage.mjs');
-      const asset = await readAssetBuffer(r2Ref);
-      if (asset?.buffer?.length) {
-        res.setHeader('Content-Type', asset.contentType || 'image/png');
-        return res.send(asset.buffer);
-      }
-    } catch { /* fall through */ }
-  }
-  return err(res, '尚未上传人物参考图', 404);
-});
+  return serveLocalOrR2(res, {
+    localPath: selectReferenceImage(id),
+    r2Ref: getAppSetting(`visual_ref_r2_ref:${id}`) || null,
+    notFoundMsg: '尚未上传人物参考图',
+  });
+}));
 
 // GET/POST/DELETE /api/companions/:id/user-visual-reference — 本人形象照（双人约会合影锁脸）
-router.get('/companions/:id/user-visual-reference', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/user-visual-reference', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   const { getUserPortraitReference, getUserPortraitPublicUrl } = await import('./date_mode.mjs');
   const ref = getUserPortraitReference(id);
   const publicUrl = getUserPortraitPublicUrl(id);
@@ -3582,64 +3153,48 @@ router.get('/companions/:id/user-visual-reference', requireAuth, async (req, res
     image_url: locked ? `/api/companions/${id}/user-visual-reference/image?t=${Date.now()}` : null,
     public_url: locked ? publicUrl : null,
   });
-});
+}));
 
-router.post('/companions/:id/user-visual-reference', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/user-visual-reference', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   const rawImage = typeof req.body?.image === 'string' ? req.body.image.trim() : '';
-  const match = rawImage.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
-  if (!match) return err(res, '请上传有效的本人照片（JPG / PNG / WebP）', 400);
-  const buf = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
-  if (!buf.length || buf.length > 8 * 1024 * 1024) return err(res, '照片大小需在 8MB 以内', 400);
+  const img = decodeDataUrlImage(rawImage, { allowedSubtypes: ['jpeg', 'jpg', 'png', 'webp'] });
+  if (!img) return err(res, '请上传有效的本人照片（JPG / PNG / WebP）', 400);
+  if (img.buffer.length > 8 * 1024 * 1024) return err(res, '照片大小需在 8MB 以内', 400);
+  const { buffer: buf, mime } = img;
   const { saveUserPortraitReference, mirrorUserPortraitToR2 } = await import('./date_mode.mjs');
-  const saved = saveUserPortraitReference(id, buf, match[1].toLowerCase());
+  const saved = saveUserPortraitReference(id, buf, mime);
   if (!saved) return err(res, '保存本人形象照失败', 500);
-  const r2 = await mirrorUserPortraitToR2(id, buf, match[1].toLowerCase()).catch(() => null);
+  const r2 = await mirrorUserPortraitToR2(id, buf, mime).catch(() => null);
   log('info', `[API] user portrait reference uploaded companion=${id} r2=${Boolean(r2?.storageRef)}`);
   return ok(res, {
     locked: true,
     image_url: `/api/companions/${id}/user-visual-reference/image?t=${Date.now()}`,
     public_url: r2?.publicUrl || null,
   }, 201);
-});
+}));
 
-router.delete('/companions/:id/user-visual-reference', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.delete('/companions/:id/user-visual-reference', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   const { clearUserPortraitReference } = await import('./date_mode.mjs');
   clearUserPortraitReference(id);
   return ok(res, { locked: false });
-});
+}));
 
-router.get('/companions/:id/user-visual-reference/image', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/user-visual-reference/image', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   const { getUserPortraitReference, getUserPortraitR2Ref } = await import('./date_mode.mjs');
   const ref = getUserPortraitReference(id);
-  res.setHeader('Cache-Control', 'no-cache');
-  if (ref?.fullPath) return res.sendFile(path.basename(ref.fullPath), { root: path.dirname(ref.fullPath) });
-  const r2Ref = getUserPortraitR2Ref(id);
-  if (r2Ref) {
-    try {
-      const { readAssetBuffer } = await import('./storage.mjs');
-      const asset = await readAssetBuffer(r2Ref);
-      if (asset?.buffer?.length) {
-        res.setHeader('Content-Type', asset.contentType || 'image/jpeg');
-        return res.send(asset.buffer);
-      }
-    } catch { /* fall through */ }
-  }
-  return err(res, '尚未上传本人形象照', 404);
-});
+  return serveLocalOrR2(res, {
+    localPath: ref?.fullPath || null,
+    r2Ref: getUserPortraitR2Ref(id),
+    contentType: 'image/jpeg',
+    notFoundMsg: '尚未上传本人形象照',
+  });
+}));
 
 // POST /api/companions/:id/reset-to-crush  (v1.4.2)
 // 把 companion 一键拉回「她暗恋你」的默认起步状态。
 // 影响：affection=35 / stage='暧昧' / mood='shy' / dependency=40。
 // 不动：记忆 / 对话历史 / 日记 / 想念记录 —— 历史情感保留。
-router.post('/companions/:id/reset-to-crush', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/reset-to-crush', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   try {
     patchCompanion(id, { affection_level: 35, relationship_stage: '暧昧', current_mood: '害羞' });
     // 顺手把情绪状态也拨回"暗恋"基线
@@ -3650,15 +3205,13 @@ router.post('/companions/:id/reset-to-crush', requireAuth, (req, res) => {
     log('error', `[API] reset-to-crush 失败 id=${id}: ${e.message}`);
     return err(res, e.message || '重置失败', 500);
   }
-});
+}));
 
 // POST /api/companions/:id/age-attestation  (v1.20 安全收尾 Issue #3)
 // 解除未成年人安全模式的**唯一**通道：要求显式提交出生年份声明。
 // safe_mode 故意不在 ALLOWED_FIELDS（通用 PATCH 改不了），粘性由此保证。
 // 用户说"骗你的其实我成年了"不会自动解除——必须来这里正式声明一次。
-router.post('/companions/:id/age-attestation', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/age-attestation', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const birthYear = parseInt(req.body?.birth_year, 10);
   const confirmed = req.body?.confirm_adult === true;
   const nowYear = new Date().getFullYear();
@@ -3681,12 +3234,10 @@ router.post('/companions/:id/age-attestation', requireAuth, (req, res) => {
     log('error', `[API] age-attestation 失败 id=${id}: ${e.message}`);
     return err(res, e.message || '解除失败', 500);
   }
-});
+}));
 
 // PUT /api/companions/:id/affection
-router.put('/companions/:id/affection', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.put('/companions/:id/affection', requireAuth, requireOwnedCompanionRoute((req, res, id, c) => {
   const { delta, set } = req.body || {};
   let newVal;
   if (set !== undefined) {
@@ -3700,19 +3251,17 @@ router.put('/companions/:id/affection', requireAuth, (req, res) => {
   patchCompanion(id, { affection_level: newVal, relationship_stage: stage });
   log('info', `[API] 调整好感度 id=${id} → ${newVal} stage=${stage}`);
   return ok(res, { companion_id: id, affection_level: newVal, relationship_stage: stage });
-});
+}));
 
 // PUT /api/companions/:id/chat-mode
-router.put('/companions/:id/chat-mode', requireAuth, (req, res) => {
-  const id   = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c    = requireOwnedCompanion(req, res, id); if (!c) return;
+router.put('/companions/:id/chat-mode', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const { mode } = req.body || {};
   const allowed = ['日常聊天','角色扮演','睡前故事','早安问候','情感倾诉'];
   if (!mode || !allowed.includes(mode)) return err(res, `mode 必须是：${allowed.join('/')}`);
   patchCompanion(id, { chat_mode_active: mode });
   log('info', `[API] 切换对话模式 id=${id} → ${mode}`);
   return ok(res, { companion_id: id, chat_mode_active: mode });
-});
+}));
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 礼物系统
@@ -3724,18 +3273,14 @@ router.get('/gifts/catalog', (_req, res) => {
 });
 
 // GET /api/companions/:id/gifts
-router.get('/companions/:id/gifts', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/gifts', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const lim = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200);
   const gifts = getCompanionGifts(id, lim);
   return ok(res, { companion_id: id, total: gifts.length, gifts });
-});
+}));
 
 // POST /api/companions/:id/gifts
-router.post('/companions/:id/gifts', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/gifts', requireAuth, requireOwnedCompanionRoute((req, res, id, c) => {
   const giftId = typeof req.body?.gift_id === 'string' ? req.body.gift_id.trim() : '';
   const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
   const gift = getGiftById(giftId);
@@ -3761,7 +3306,7 @@ router.post('/companions/:id/gifts', requireAuth, (req, res) => {
     affection: newAffection,
     reaction_text: reactionText,
   });
-});
+}));
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 数字衣橱系统（衣服 / 外套 / 裙子 / 鞋袜 / 包包 / 配饰）
@@ -3819,9 +3364,7 @@ router.post('/image-profiles/:profileId/test', requireAuth, async (req, res) => 
 });
 
 // GET /api/companions/:id/wardrobe
-router.get('/companions/:id/wardrobe', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/wardrobe', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   const status = typeof req.query.status === 'string' && req.query.status.trim() ? req.query.status.trim() : null;
   const slot = typeof req.query.slot === 'string' && req.query.slot.trim() ? req.query.slot.trim() : null;
   const seasonGroup = typeof req.query.season_group === 'string' && WARDROBE_SEASONS.includes(req.query.season_group.trim())
@@ -3930,12 +3473,10 @@ router.get('/companions/:id/wardrobe', requireAuth, async (req, res) => {
     stylist_note: stylistNote,
     reference_public_url: referencePublicUrl,
   });
-});
+}));
 
 // POST /api/companions/:id/wardrobe/stylist-pick — 由苏晴作为衣橱主理人自己决定穿搭与姿势，并可选自动拍 OOTD
-router.post('/companions/:id/wardrobe/stylist-pick', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/wardrobe/stylist-pick', requireAuth, requireOwnedCompanionRoute(async (req, res, id, c) => {
   try {
     const occasion = typeof req.body?.occasion === 'string' ? req.body.occasion.trim().slice(0, 80) : '';
     const autoTryon = req.body?.auto_tryon !== false;
@@ -3986,12 +3527,10 @@ router.post('/companions/:id/wardrobe/stylist-pick', requireAuth, async (req, re
     log('error', `[API] stylist-pick failed companion=${id}: ${e.message}`);
     return err(res, e.message || '自主搭配失败', 500);
   }
-});
+}));
 
 // GET /api/companions/:id/wardrobe/sets — 列出自由组合套装
-router.get('/companions/:id/wardrobe/sets', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/wardrobe/sets', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const seasonGroup = typeof req.query.season_group === 'string' && WARDROBE_SEASONS.includes(req.query.season_group.trim())
     ? req.query.season_group.trim()
     : null;
@@ -4000,12 +3539,10 @@ router.get('/companions/:id/wardrobe/sets', requireAuth, (req, res) => {
     : null;
   const sets = listWardrobeOutfitSets(id, { seasonGroup, occasion });
   return ok(res, { companion_id: id, sets });
-});
+}));
 
 // POST /api/companions/:id/wardrobe/sets — 赛博朋克式「保存为套装」
-router.post('/companions/:id/wardrobe/sets', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/wardrobe/sets', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const body = req.body || {};
   let itemIds = Array.isArray(body.item_ids)
     ? body.item_ids.map(Number).filter(n => Number.isInteger(n) && n > 0)
@@ -4033,7 +3570,7 @@ router.post('/companions/:id/wardrobe/sets', requireAuth, (req, res) => {
   if (!created) return err(res, '保存套装失败：未找到有效单品', 400);
   log('info', `[API] wardrobe set saved companion=${id} set=#${created.id} name="${created.name}" items=[${created.item_ids.join(',')}]`);
   return ok(res, { set: created }, 201);
-});
+}));
 
 // PATCH /api/companions/:id/wardrobe/sets/:setId — 一键换穿整套或更新套装信息
 router.patch('/companions/:id/wardrobe/sets/:setId', requireAuth, (req, res) => {
@@ -4072,9 +3609,7 @@ router.delete('/companions/:id/wardrobe/sets/:setId', requireAuth, (req, res) =>
 });
 
 // POST /api/companions/:id/wardrobe
-router.post('/companions/:id/wardrobe', express.json({ limit: '10mb' }), requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/wardrobe', express.json({ limit: '10mb' }), requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   try {
     const {
       normalizeWardrobeSlot,
@@ -4088,9 +3623,10 @@ router.post('/companions/:id/wardrobe', express.json({ limit: '10mb' }), require
     let analyzed = null;
 
     if (typeof body.image === 'string' && body.image.trim()) {
-      const m = body.image.trim().match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
-      const mime = m ? m[1] : 'image/jpeg';
-      const buf = Buffer.from(m ? m[2] : body.image.trim(), 'base64');
+      const rawImg = body.image.trim();
+      const decoded = decodeDataUrlImage(rawImg);
+      const mime = decoded?.mime || 'image/jpeg';
+      const buf = decoded?.buffer || Buffer.from(rawImg, 'base64');
       if (buf.length >= 64) {
         sourceImagePath = saveWardrobeProductImage(id, buf, mime);
         if (sourceImagePath) {
@@ -4137,7 +3673,7 @@ router.post('/companions/:id/wardrobe', express.json({ limit: '10mb' }), require
     log('error', `[API] wardrobe create failed companion=${id}: ${e.message}`);
     return err(res, e.message || '新增衣橱单品失败', 500);
   }
-});
+}));
 
 // PATCH /api/companions/:id/wardrobe/:itemId
 router.patch('/companions/:id/wardrobe/:itemId', requireAuth, async (req, res) => {
@@ -4219,9 +3755,7 @@ router.delete('/companions/:id/wardrobe/:itemId', requireAuth, async (req, res) 
 });
 
 // POST /api/companions/:id/wardrobe/batch-delete — 批量删除伴侣个人衣橱单品
-router.post('/companions/:id/wardrobe/batch-delete', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/wardrobe/batch-delete', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   const rawIds = Array.isArray(req.body?.item_ids) ? req.body.item_ids : [];
   const itemIds = [...new Set(rawIds.map(x => intId(x)).filter(Boolean))].slice(0, 200);
   if (!itemIds.length) {
@@ -4238,18 +3772,9 @@ router.post('/companions/:id/wardrobe/batch-delete', requireAuth, async (req, re
   }
   log('info', `[API] wardrobe batch delete companion=${id} deleted=${deletedIds.length}`);
   return ok(res, { deleted_count: deletedIds.length, deleted_ids: deletedIds });
-});
+}));
 
-function decodeCatalogDataUrl(raw) {
-  if (typeof raw !== 'string') return null;
-  const m = raw.trim().match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
-  if (!m) return null;
-  const mime = m[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : m[1].toLowerCase();
-  const buffer = Buffer.from(m[2].replace(/\s+/g, ''), 'base64');
-  if (!buffer.length || buffer.length > 8 * 1024 * 1024) return null;
-  const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
-  return { buffer, mime, ext };
-}
+const CATALOG_UPLOAD_OPTS = { maxBytes: 8 * 1024 * 1024, allowedSubtypes: ['png', 'jpeg', 'jpg', 'webp'] };
 
 // GET /api/storage/status — 查看对象存储状态（Cloudflare R2 或本地磁盘，不暴露任何密钥）
 router.get('/storage/status', requireAuth, async (_req, res) => {
@@ -4304,7 +3829,7 @@ router.get('/wardrobe/catalog/asset/:kind/:assetId', requireAuth, async (req, re
 
 // POST /api/wardrobe/catalog/poses — 上传自定义单人/双人姿势参考实图（Vision 自动解析 + R2/本地存储）
 router.post('/wardrobe/catalog/poses', requireAuth, async (req, res) => {
-  const img = decodeCatalogDataUrl(req.body?.image);
+  const img = decodeDataUrlImage(req.body?.image, CATALOG_UPLOAD_OPTS);
   if (!img) return err(res, '请上传有效的姿势参考图片（PNG/JPG/WebP，≤8MB）', 400);
   const kind = req.body?.kind === 'couple' ? 'couple' : 'solo';
   const rawLabel = typeof req.body?.label === 'string' ? req.body.label.trim() : '';
@@ -4352,22 +3877,26 @@ router.post('/wardrobe/catalog/poses', requireAuth, async (req, res) => {
   }
 });
 
-// DELETE /api/wardrobe/catalog/poses/:poseId — 删除自定义姿势（同步清理 R2/本地）
-router.delete('/wardrobe/catalog/poses/:poseId', requireAuth, async (req, res) => {
-  const poseId = String(req.params.poseId || '').trim();
-  const { deleteCustomPose } = await import('./db.mjs');
-  const removed = deleteCustomPose(poseId);
-  if (!removed) return err(res, '自定义姿势不存在', 404);
-  if (removed.imageRef) {
-    const { deleteAsset } = await import('./storage.mjs');
-    deleteAsset(removed.imageRef).catch(() => {});
-  }
-  return ok(res, { deleted: true, id: removed.id });
-});
+for (const [subPath, paramKey, deleteKey, errLabel] of [
+  ['poses/:poseId', 'poseId', 'deleteCustomPose', '自定义姿势不存在'],
+  ['expressions/:exprId', 'exprId', 'deleteCustomExpression', '表情参考不存在'],
+]) {
+  router.delete(`/wardrobe/catalog/${subPath}`, requireAuth, async (req, res) => {
+    const targetId = String(req.params[paramKey] || '').trim();
+    const dbMod = await import('./db.mjs');
+    const removed = dbMod[deleteKey](targetId);
+    if (!removed) return err(res, errLabel, 404);
+    if (removed.imageRef) {
+      const { deleteAsset } = await import('./storage.mjs');
+      deleteAsset(removed.imageRef).catch(() => {});
+    }
+    return ok(res, { deleted: true, id: removed.id });
+  });
+}
 
 // POST /api/wardrobe/catalog/expressions — 上传自定义表情参考图（存 R2/本地）
 router.post('/wardrobe/catalog/expressions', requireAuth, async (req, res) => {
-  const img = decodeCatalogDataUrl(req.body?.image);
+  const img = decodeDataUrlImage(req.body?.image, CATALOG_UPLOAD_OPTS);
   if (!img) return err(res, '请上传有效的表情参考图片（PNG/JPG/WebP，≤8MB）', 400);
   const rawLabel = typeof req.body?.label === 'string' ? req.body.label.trim() : '';
   const rawEmotion = typeof req.body?.emotion === 'string' ? req.body.emotion.trim() : '';
@@ -4407,22 +3936,9 @@ router.post('/wardrobe/catalog/expressions', requireAuth, async (req, res) => {
   }
 });
 
-// DELETE /api/wardrobe/catalog/expressions/:exprId — 删除表情参考图（同步清理 R2/本地）
-router.delete('/wardrobe/catalog/expressions/:exprId', requireAuth, async (req, res) => {
-  const exprId = String(req.params.exprId || '').trim();
-  const { deleteCustomExpression } = await import('./db.mjs');
-  const removed = deleteCustomExpression(exprId);
-  if (!removed) return err(res, '表情参考不存在', 404);
-  if (removed.imageRef) {
-    const { deleteAsset } = await import('./storage.mjs');
-    deleteAsset(removed.imageRef).catch(() => {});
-  }
-  return ok(res, { deleted: true, id: removed.id });
-});
-
 // POST /api/wardrobe/catalog/extract-preview — 截图一键扒同款 Step 1：Vision 拆解截图中的所有单品（零生图费）
 router.post('/wardrobe/catalog/extract-preview', requireAuth, async (req, res) => {
-  const img = decodeCatalogDataUrl(req.body?.image);
+  const img = decodeDataUrlImage(req.body?.image, CATALOG_UPLOAD_OPTS);
   if (!img) return err(res, '请先上传一张穿搭截图（PNG/JPG/WebP，≤8MB）', 400);
   try {
     const { detectOutfitsInScreenshot } = await import('./garment_extractor.mjs');
@@ -4437,7 +3953,7 @@ router.post('/wardrobe/catalog/extract-preview', requireAuth, async (req, res) =
 // POST /api/wardrobe/catalog/extract-save — 截图一键扒同款 Step 2：
 // 支持 raw（零生图费快速入库）与 flatlay（去人去背景重构纯白底电商平铺图）双模式，自动存 R2/本地并可选直接加入伴侣展示柜
 router.post('/wardrobe/catalog/extract-save', requireAuth, async (req, res) => {
-  const img = decodeCatalogDataUrl(req.body?.image);
+  const img = decodeDataUrlImage(req.body?.image, CATALOG_UPLOAD_OPTS);
   if (!img) return err(res, '请先上传穿搭截图', 400);
   const rawItems = Array.isArray(req.body?.items) ? req.body.items.slice(0, 5) : [];
   if (!rawItems.length) return err(res, '请至少勾选一件要提取的单品', 400);
@@ -4611,10 +4127,34 @@ router.post('/wardrobe/catalog/presets/batch-delete', requireAuth, async (req, r
   });
 });
 
+function backfillExistingPresetItem(companionId, preset) {
+  const existing = findWardrobeItemByPreset(companionId, preset);
+  if (!existing) return null;
+  const backfill = {};
+  if (!existing.preset_id) backfill.presetId = preset.id;
+  if (!existing.source_public_url && preset.publicUrl) backfill.sourcePublicUrl = preset.publicUrl;
+  return Object.keys(backfill).length
+    ? (updateWardrobeItem(companionId, existing.id, backfill) || existing)
+    : existing;
+}
+
+async function attachPresetSourceImage(companionId, preset, logPrefix) {
+  if (!preset.imageRef) return null;
+  try {
+    const { readAssetBuffer } = await import('./storage.mjs');
+    const { saveWardrobeProductImage } = await import('./wardrobe.mjs');
+    const asset = await readAssetBuffer(preset.imageRef);
+    if (asset?.buffer?.length) {
+      return saveWardrobeProductImage(companionId, asset.buffer, asset.contentType || 'image/jpeg');
+    }
+  } catch (e) {
+    log('warn', `${logPrefix} preset=${preset.id}: ${e.message}`);
+  }
+  return null;
+}
+
 // POST /api/companions/:id/wardrobe/preset — 从精选服装灵感库一键加入展示柜（自定义实图预设自动携带商品原图）
-router.post('/companions/:id/wardrobe/preset', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/wardrobe/preset', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   const presetId = String(req.body?.preset_id || '').trim();
   const { getOutfitPresetById } = await import('./pose_outfit_library.mjs');
   const preset = getOutfitPresetById(presetId);
@@ -4630,15 +4170,9 @@ router.post('/companions/:id/wardrobe/preset', requireAuth, async (req, res) => 
     : null;
 
   // 幂等去重：展柜里已有同一预设单品时不重复建档；点「立即穿上」则直接穿上已有单品
-  const existing = findWardrobeItemByPreset(id, preset);
-  if (existing) {
-    let targetItem = existing;
-    const backfill = {};
-    if (!existing.preset_id) backfill.presetId = preset.id;
-    if (!existing.source_public_url && preset.publicUrl) backfill.sourcePublicUrl = preset.publicUrl;
-    if (Object.keys(backfill).length) {
-      targetItem = updateWardrobeItem(id, existing.id, backfill) || existing;
-    }
+  const backfilled = backfillExistingPresetItem(id, preset);
+  if (backfilled) {
+    let targetItem = backfilled;
     if (status === 'wearing') {
       targetItem = wearWardrobeItem(id, targetItem.id, { replaceAllWearing, replaceSlots }) || targetItem;
       log('info', `[API] wardrobe preset reused & worn companion=${id} preset=${preset.id} item=#${targetItem.id} replaceAll=${replaceAllWearing}`);
@@ -4648,19 +4182,7 @@ router.post('/companions/:id/wardrobe/preset', requireAuth, async (req, res) => 
     return ok(res, { item: targetItem, preset, already_in_cabinet: true, replaced_all: false }, 200);
   }
 
-  let sourceImagePath = null;
-  if (preset.imageRef) {
-    try {
-      const { readAssetBuffer } = await import('./storage.mjs');
-      const { saveWardrobeProductImage } = await import('./wardrobe.mjs');
-      const asset = await readAssetBuffer(preset.imageRef);
-      if (asset?.buffer?.length) {
-        sourceImagePath = saveWardrobeProductImage(id, asset.buffer, asset.contentType || 'image/jpeg');
-      }
-    } catch (e) {
-      log('warn', `[API] preset image attach failed preset=${preset.id}: ${e.message}`);
-    }
-  }
+  const sourceImagePath = await attachPresetSourceImage(id, preset, '[API] preset image attach failed');
 
   const item = createWardrobeItem({
     companionId: id,
@@ -4682,12 +4204,10 @@ router.post('/companions/:id/wardrobe/preset', requireAuth, async (req, res) => 
   });
   log('info', `[API] wardrobe preset added companion=${id} preset=${preset.id} item=#${item.id} status=${item.status} replaceAll=${replaceAllWearing} hasSource=${Boolean(sourceImagePath)}`);
   return ok(res, { item, preset, already_in_cabinet: false, replaced_all: replaceAllWearing }, 201);
-});
+}));
 
 // POST /api/companions/:id/wardrobe/presets/batch — 批量从服装灵感库收入展柜（并可选保存为套装）
-router.post('/companions/:id/wardrobe/presets/batch', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/wardrobe/presets/batch', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   const rawIds = Array.isArray(req.body?.preset_ids) ? req.body.preset_ids : [];
   const presetIds = [...new Set(rawIds.map(x => String(x || '').trim()).filter(Boolean))].slice(0, 30);
   if (!presetIds.length) {
@@ -4697,8 +4217,7 @@ router.post('/companions/:id/wardrobe/presets/batch', requireAuth, async (req, r
   const targetStatus = req.body?.status === 'wearing' ? 'wearing' : 'owned';
   const saveAsSet = req.body?.save_as_set === true;
   const { getOutfitPresetById } = await import('./pose_outfit_library.mjs');
-  const { isFullOutfitItem, saveWardrobeProductImage } = await import('./wardrobe.mjs');
-  const { readAssetBuffer } = await import('./storage.mjs');
+  const { isFullOutfitItem } = await import('./wardrobe.mjs');
 
   const resultingItems = [];
   const skippedIds = [];
@@ -4711,31 +4230,14 @@ router.post('/companions/:id/wardrobe/presets/batch', requireAuth, async (req, r
       skippedIds.push(presetId);
       continue;
     }
-    const existing = findWardrobeItemByPreset(id, preset);
+    const existing = backfillExistingPresetItem(id, preset);
     if (existing) {
-      let targetItem = existing;
-      const backfill = {};
-      if (!existing.preset_id) backfill.presetId = preset.id;
-      if (!existing.source_public_url && preset.publicUrl) backfill.sourcePublicUrl = preset.publicUrl;
-      if (Object.keys(backfill).length) {
-        targetItem = updateWardrobeItem(id, existing.id, backfill) || existing;
-      }
-      resultingItems.push(targetItem);
+      resultingItems.push(existing);
       reusedCount++;
       continue;
     }
 
-    let sourceImagePath = null;
-    if (preset.imageRef) {
-      try {
-        const asset = await readAssetBuffer(preset.imageRef);
-        if (asset?.buffer?.length) {
-          sourceImagePath = saveWardrobeProductImage(id, asset.buffer, asset.contentType || 'image/jpeg');
-        }
-      } catch (e) {
-        log('warn', `[API] batch preset image attach failed preset=${preset.id}: ${e.message}`);
-      }
-    }
+    const sourceImagePath = await attachPresetSourceImage(id, preset, '[API] batch preset image attach failed');
 
     const isFullOutfit = isFullOutfitItem(preset);
     const tax = inferWardrobeTaxonomy(preset);
@@ -4800,13 +4302,11 @@ router.post('/companions/:id/wardrobe/presets/batch', requireAuth, async (req, r
     skipped_ids: skippedIds,
     set: createdSet,
   }, 201);
-});
+}));
 
 // POST /api/companions/:id/wardrobe/outfit-tryon
 // 多部位叠穿 / 整套 OOTD 大片（默认取当前所有 wearing 单品，也支持传 item_ids 自由组合与 pose_id 控姿）
-router.post('/companions/:id/wardrobe/outfit-tryon', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/wardrobe/outfit-tryon', requireAuth, requireOwnedCompanionRoute(async (req, res, id, c) => {
   try {
     const rawIds = Array.isArray(req.body?.item_ids)
       ? req.body.item_ids.map(x => intId(x)).filter(Boolean)
@@ -4847,12 +4347,10 @@ router.post('/companions/:id/wardrobe/outfit-tryon', requireAuth, async (req, re
     log('error', `[API] wardrobe outfit try-on failed companion=${id}: ${e.message}`);
     return err(res, e.message || '叠穿试穿图生成失败', 500);
   }
-});
+}));
 
 // GET /api/companions/:id/wardrobe/outfit-image/:fname
-router.get('/companions/:id/wardrobe/outfit-image/:fname', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/wardrobe/outfit-image/:fname', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   const fname = path.basename(String(req.params.fname || ''));
   if (!fname || !/^[a-zA-Z0-9._-]+$/.test(fname)) return err(res, '文件名无效', 400);
   const { wardrobeDirFor, resolveWardrobeImagePath } = await import('./wardrobe.mjs');
@@ -4861,7 +4359,7 @@ router.get('/companions/:id/wardrobe/outfit-image/:fname', requireAuth, async (r
   if (!safePath) return err(res, '图片不存在', 404);
   res.setHeader('Cache-Control', 'no-cache');
   return res.sendFile(path.basename(safePath), { root: path.dirname(safePath) });
-});
+}));
 
 // POST /api/companions/:id/wardrobe/:itemId/tryon
 router.post('/companions/:id/wardrobe/:itemId/tryon', requireAuth, async (req, res) => {
@@ -4918,9 +4416,7 @@ router.get('/companions/:id/wardrobe/:itemId/image', requireAuth, async (req, re
 // ─── 衣橱 3D 旋转展示（Veo 360° 环拍 + Flow 视频直传 + .glb 3D 模型）──────────
 
 // GET /api/companions/:id/wardrobe/3d-capabilities
-router.get('/companions/:id/wardrobe/3d-capabilities', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/wardrobe/3d-capabilities', requireAuth, requireOwnedCompanionRoute(async (req, res) => {
   const { getVeoConfig } = await import('./wardrobe_3d.mjs');
   const { isR2Configured } = await import('./storage.mjs');
   const veo = getVeoConfig();
@@ -4931,27 +4427,20 @@ router.get('/companions/:id/wardrobe/3d-capabilities', requireAuth, async (req, 
     max_upload_mb: 40,
     supported_3d_formats: ['splat', 'glb'],
   });
-});
+}));
 
-// GET /api/wardrobe/colab-notebook — 下载 Google Colab Pro GPU 批量生成单品 .glb 模型脚本
-router.get('/wardrobe/colab-notebook', requireAuth, (_req, res) => {
-  const __dir = path.dirname(fileURLToPath(import.meta.url));
-  const nbPath = path.resolve(__dir, '..', 'scripts', 'colab_wardrobe_3d.ipynb');
-  if (!existsSync(nbPath)) return err(res, 'Colab 脚本文件不存在', 404);
-  res.setHeader('Content-Type', 'application/x-ipynb+json; charset=utf-8');
-  res.setHeader('Content-Disposition', 'attachment; filename="suqing_wardrobe_3d_colab.ipynb"');
-  return res.sendFile(path.basename(nbPath), { root: path.dirname(nbPath) });
-});
-
-// GET /api/wardrobe/colab-3dgs-notebook — 下载 Google Colab Pro L4 路线 B（Flow 视频 → 3DGS .splat）脚本
-router.get('/wardrobe/colab-3dgs-notebook', requireAuth, (_req, res) => {
-  const __dir = path.dirname(fileURLToPath(import.meta.url));
-  const nbPath = path.resolve(__dir, '..', 'scripts', 'colab_wardrobe_3dgs.ipynb');
-  if (!existsSync(nbPath)) return err(res, 'Colab 3DGS 脚本文件不存在', 404);
-  res.setHeader('Content-Type', 'application/x-ipynb+json; charset=utf-8');
-  res.setHeader('Content-Disposition', 'attachment; filename="suqing_wardrobe_3dgs_colab.ipynb"');
-  return res.sendFile(path.basename(nbPath), { root: path.dirname(nbPath) });
-});
+for (const [routePath, scriptName, downloadName, errLabel] of [
+  ['/wardrobe/colab-notebook', 'colab_wardrobe_3d.ipynb', 'suqing_wardrobe_3d_colab.ipynb', 'Colab 脚本文件不存在'],
+  ['/wardrobe/colab-3dgs-notebook', 'colab_wardrobe_3dgs.ipynb', 'suqing_wardrobe_3dgs_colab.ipynb', 'Colab 3DGS 脚本文件不存在'],
+]) {
+  router.get(routePath, requireAuth, (_req, res) => {
+    const nbPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', scriptName);
+    if (!existsSync(nbPath)) return err(res, errLabel, 404);
+    res.setHeader('Content-Type', 'application/x-ipynb+json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
+    return res.sendFile(path.basename(nbPath), { root: path.dirname(nbPath) });
+  });
+}
 
 // POST /api/companions/:id/wardrobe/:itemId/turntable-veo
 router.post('/companions/:id/wardrobe/:itemId/turntable-veo', requireAuth, async (req, res) => {
@@ -5147,9 +4636,7 @@ router.get('/companions/:id/wardrobe/:itemId/asset', requireAuth, async (req, re
 // ─────────────────────────────────────────────────────────────────────────────
 
 // PUT /api/companions/:id/presence-mode
-router.put('/companions/:id/presence-mode', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.put('/companions/:id/presence-mode', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   const rawMode = String(req.body?.presence_mode || '').trim().toLowerCase();
   const { PRESENCE_MODES, setCompanionPresenceMode } = await import('./date_mode.mjs');
   if (!PRESENCE_MODES.includes(rawMode)) {
@@ -5158,20 +4645,16 @@ router.put('/companions/:id/presence-mode', requireAuth, async (req, res) => {
   const mode = setCompanionPresenceMode(id, rawMode);
   log('info', `[API] presence_mode updated companion=${id} mode=${mode}`);
   return ok(res, { presence_mode: mode });
-});
+}));
 
 // GET /api/companions/:id/date-mode
-router.get('/companions/:id/date-mode', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/date-mode', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   const { getDateModeOverview } = await import('./date_mode.mjs');
   return ok(res, getDateModeOverview(id));
-});
+}));
 
 // POST /api/companions/:id/date-mode/start
-router.post('/companions/:id/date-mode/start', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/date-mode/start', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   try {
     const { startDateSession } = await import('./date_mode.mjs');
     const session = startDateSession(id, {
@@ -5185,7 +4668,7 @@ router.post('/companions/:id/date-mode/start', requireAuth, async (req, res) => 
     log('error', `[API] date session start failed companion=${id}: ${e.message}`);
     return err(res, e.message || '开启约会剧场失败', 500);
   }
-});
+}));
 
 // POST /api/companions/:id/date-mode/end
 router.post('/api/companions/:id/date-mode/end', requireAuth, async (req, res) => {
@@ -5206,24 +4689,24 @@ router.post('/api/companions/:id/date-mode/end', requireAuth, async (req, res) =
   }
 });
 
-// POST /api/companions/:id/date-mode/photo
-router.post('/companions/:id/date-mode/photo', requireAuth, async (req, res) => {
+async function handleDatePhotoRequest(req, res, { mode, requireSession = false, sceneImg = null, logTag = 'date photo', errMsg = '约会打卡照生成失败' }) {
   const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
   const c = requireOwnedCompanion(req, res, id); if (!c) return;
   try {
     const { getFreshActiveDateSession, generateDatePhoto } = await import('./date_mode.mjs');
     const session = getFreshActiveDateSession(id);
-    if (!session) return err(res, '请先开启约会剧场再拍约会打卡照', 400);
+    if (requireSession && !session) return err(res, '请先开启约会剧场再拍约会打卡照', 400);
     const poseId = typeof req.body?.pose_id === 'string' && req.body.pose_id.trim() ? req.body.pose_id.trim() : null;
     const expressionId = typeof req.body?.expression_id === 'string' && req.body.expression_id.trim() ? req.body.expression_id.trim() : null;
     const out = await generateDatePhoto(c, session, {
-      mode: 'date_scene',
+      mode,
+      ...(sceneImg ? { sceneImageBuffer: sceneImg.buffer, sceneMime: sceneImg.mime } : {}),
       includeUser: req.body?.include_user !== false,
       userText: typeof req.body?.note === 'string' ? req.body.note : '',
       poseId,
       expressionId,
     });
-    if (!out.ok) return err(res, out.error || '约会打卡照生成失败', 500);
+    if (!out.ok) return err(res, out.error || errMsg, 500);
     return ok(res, {
       image_url: out.imageUrl,
       public_url: out.publicUrl || null,
@@ -5232,82 +4715,41 @@ router.post('/companions/:id/date-mode/photo', requireAuth, async (req, res) => 
       has_user_ref: out.hasUserRef,
     });
   } catch (e) {
-    log('error', `[API] date photo failed companion=${id}: ${e.message}`);
-    return err(res, e.message || '约会打卡照生成失败', 500);
+    log('error', `[API] ${logTag} failed companion=${id}: ${e.message}`);
+    return err(res, e.message || errMsg, 500);
   }
-});
+}
+
+// POST /api/companions/:id/date-mode/photo
+router.post('/companions/:id/date-mode/photo', requireAuth, (req, res) => (
+  handleDatePhotoRequest(req, res, { mode: 'date_scene', requireSession: true })
+));
 
 // POST /api/companions/:id/date-mode/cyber-photo
-router.post('/companions/:id/date-mode/cyber-photo', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
-  const rawImage = typeof req.body?.image === 'string' ? req.body.image.trim() : '';
-  const match = rawImage.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
-  if (!match) return err(res, '请上传有效的图片（JPG / PNG / WebP）', 400);
-  const sceneBuf = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
-  if (!sceneBuf.length || sceneBuf.length > 8 * 1024 * 1024) {
-    return err(res, '环境照大小需在 8MB 以内', 400);
-  }
-  try {
-    const { getFreshActiveDateSession, generateDatePhoto } = await import('./date_mode.mjs');
-    const session = getFreshActiveDateSession(id);
-    const poseId = typeof req.body?.pose_id === 'string' && req.body.pose_id.trim() ? req.body.pose_id.trim() : null;
-    const expressionId = typeof req.body?.expression_id === 'string' && req.body.expression_id.trim() ? req.body.expression_id.trim() : null;
-    const out = await generateDatePhoto(c, session, {
-      mode: 'cyber_group',
-      sceneImageBuffer: sceneBuf,
-      sceneMime: match[1].toLowerCase(),
-      includeUser: req.body?.include_user !== false,
-      userText: typeof req.body?.note === 'string' ? req.body.note : '',
-      poseId,
-      expressionId,
-    });
-    if (!out.ok) return err(res, out.error || '赛博合影生成失败', 500);
-    return ok(res, {
-      image_url: out.imageUrl,
-      public_url: out.publicUrl || null,
-      file_name: out.fileName,
-      used_multi_ref: out.usedMultiRef,
-      has_user_ref: out.hasUserRef,
-    });
-  } catch (e) {
-    log('error', `[API] cyber photo failed companion=${id}: ${e.message}`);
-    return err(res, e.message || '赛博合影生成失败', 500);
-  }
+router.post('/companions/:id/date-mode/cyber-photo', requireAuth, (req, res) => {
+  const img = decodeDataUrlImage(typeof req.body?.image === 'string' ? req.body.image : '', { allowedSubtypes: ['jpeg', 'jpg', 'png', 'webp'] });
+  if (!img) return err(res, '请上传有效的图片（JPG / PNG / WebP）', 400);
+  if (img.buffer.length > 8 * 1024 * 1024) return err(res, '环境照大小需在 8MB 以内', 400);
+  return handleDatePhotoRequest(req, res, { mode: 'cyber_group', sceneImg: img, logTag: 'cyber photo', errMsg: '赛博合影生成失败' });
 });
 
 // GET /api/companions/:id/date-mode/image/:fname
-router.get('/companions/:id/date-mode/image/:fname', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/date-mode/image/:fname', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   const { resolveDateImagePath } = await import('./date_mode.mjs');
-  const safePath = resolveDateImagePath(id, req.params.fname);
-  res.setHeader('Cache-Control', 'no-cache');
-  if (safePath) return res.sendFile(path.basename(safePath), { root: path.dirname(safePath) });
   const base = path.basename(String(req.params.fname || ''));
-  if (/^[a-zA-Z0-9._-]+$/.test(base)) {
-    try {
-      const { isR2Configured, readAssetBuffer } = await import('./storage.mjs');
-      if (isR2Configured()) {
-        const asset = await readAssetBuffer(`r2://companions/${id}/dates/${base}`);
-        if (asset?.buffer?.length) {
-          res.setHeader('Content-Type', asset.contentType || 'image/png');
-          return res.send(asset.buffer);
-        }
-      }
-    } catch { /* fall through */ }
-  }
-  return err(res, '图片不存在', 404);
-});
+  return serveLocalOrR2(res, {
+    localPath: resolveDateImagePath(id, req.params.fname),
+    r2Ref: /^[a-zA-Z0-9._-]+$/.test(base) ? `r2://companions/${id}/dates/${base}` : null,
+    notFoundMsg: '图片不存在',
+  });
+}));
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 图片反应记忆
 // ─────────────────────────────────────────────────────────────────────────────
 
 // POST /api/companions/:id/image-reaction
-router.post('/companions/:id/image-reaction', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/image-reaction', requireAuth, requireOwnedCompanionRoute((req, res, id, c) => {
   const imageUrl = typeof req.body?.image_url === 'string' ? req.body.image_url.trim() : '';
   const imageDescription = typeof req.body?.image_description === 'string' ? req.body.image_description.trim() : '';
   const userMessage = typeof req.body?.user_message === 'string' ? req.body.user_message.trim() : '';
@@ -5339,24 +4781,20 @@ router.post('/companions/:id/image-reaction', requireAuth, (req, res) => {
     reaction_text: reactionText,
     memories_added: extracted,
   });
-});
+}));
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 节日/纪念日提醒
 // ─────────────────────────────────────────────────────────────────────────────
 
 // GET /api/companions/:id/reminders
-router.get('/companions/:id/reminders', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/reminders', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const reminders = getReminders(id, req.query.limit);
   return ok(res, { companion_id: id, total: reminders.length, reminders });
-});
+}));
 
 // GET /api/companions/:id/reminders/due
-router.get('/companions/:id/reminders/due', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/reminders/due', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const today = typeof req.query.date === 'string' ? req.query.date.trim() : undefined;
   if (today !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(today)) return err(res, 'date 必须是 YYYY-MM-DD');
   const reminders = getDueReminders(id, today);
@@ -5366,12 +4804,10 @@ router.get('/companions/:id/reminders/due', requireAuth, (req, res) => {
     total: reminders.length,
     reminders,
   });
-});
+}));
 
 // POST /api/companions/:id/reminders
-router.post('/companions/:id/reminders', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/reminders', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   try {
     const reminder = createReminder(id, req.body || {});
     log('info', `[API] 新增提醒 companion=${id} reminder=${reminder.id}`);
@@ -5381,7 +4817,7 @@ router.post('/companions/:id/reminders', requireAuth, (req, res) => {
     log('error', `[API] createReminder: ${e.message}`);
     return err(res, '服务器内部错误', 500);
   }
-});
+}));
 
 // PUT /api/companions/:id/reminders/:rid
 router.put('/companions/:id/reminders/:rid', requireAuth, (req, res) => {
@@ -5415,9 +4851,7 @@ router.delete('/companions/:id/reminders/:rid', requireAuth, (req, res) => {
 
 // GET /api/companions/:id/memories
 // query: layer, status (default 'active'), q, limit, offset
-router.get('/companions/:id/memories', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/memories', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const layer  = req.query.layer  || null;
   const status = req.query.status || 'active';
   const q      = req.query.q     || null;
@@ -5428,12 +4862,10 @@ router.get('/companions/:id/memories', requireAuth, (req, res) => {
   const effectiveStatus = status === 'all' ? null : status;
   const result = getMemoriesV2(id, { layer, status: effectiveStatus, q, limit, offset });
   return ok(res, result);
-});
+}));
 
 // POST /api/companions/:id/memories — 手动添加
-router.post('/companions/:id/memories', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/memories', requireAuth, requireOwnedCompanionRoute((req, res, id, c) => {
   const { content, memory_layer, memory_type, memory_weight, memory_source = 'user', importance = 5 } = req.body || {};
   if (!content) return err(res, '缺少 content');
   const layer  = normalizeMemoryLayer(memory_layer || memory_type || 'event');
@@ -5456,7 +4888,7 @@ router.post('/companions/:id/memories', requireAuth, (req, res) => {
     if (row.memory_subject === 'user') processMemoryForGraph(id, row.content, row.id, { memory_layer: layer });
   } catch { /* 非阻塞 */ }
   return ok(res, { companion_id: id, memory_id: row.id, memory_layer: layer, content: row.content, memory_weight: weight }, 201);
-});
+}));
 
 // PUT /api/companions/:id/memories/:memoryId — 编辑内容 / 属性
 router.put('/companions/:id/memories/:memoryId', requireAuth, (req, res) => {
@@ -5491,119 +4923,72 @@ router.delete('/companions/:id/memories/:memoryId', requireAuth, (req, res) => {
 });
 
 // DELETE /api/companions/:id/memories — 清空（软删除 active 状态）
-router.delete('/companions/:id/memories', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.delete('/companions/:id/memories', requireAuth, requireOwnedCompanionRoute((req, res, id, c) => {
   const changes = softClearMemories(id, c.user_id);
   log('info', `[API] 软清空记忆 companion=${id} changes=${changes}`);
   return ok(res, { companion_id: id, cleared: true, changes });
-});
+}));
 
-// POST /api/companions/:id/memories/:memoryId/archive
-router.post('/companions/:id/memories/:memoryId/archive', requireAuth, (req, res) => {
-  const id  = intId(req.params.id);       if (!id)  return err(res, 'id 无效');
-  const mid = intId(req.params.memoryId); if (!mid) return err(res, 'memory id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
-  archiveMemory(mid, id);
-  return ok(res, { archived: true, memory_id: mid });
-});
-
-// POST /api/companions/:id/memories/:memoryId/pin
-router.post('/companions/:id/memories/:memoryId/pin', requireAuth, (req, res) => {
-  const id  = intId(req.params.id);       if (!id)  return err(res, 'id 无效');
-  const mid = intId(req.params.memoryId); if (!mid) return err(res, 'memory id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
-  patchMemory(mid, id, { pinned: 1 });
-  // 首次置顶记忆成就（静默）
-  tryAchievement(id, 'first_pinned_memory');
-  return ok(res, { pinned: true, memory_id: mid });
-});
-
-// POST /api/companions/:id/memories/:memoryId/unpin
-router.post('/companions/:id/memories/:memoryId/unpin', requireAuth, (req, res) => {
-  const id  = intId(req.params.id);       if (!id)  return err(res, 'id 无效');
-  const mid = intId(req.params.memoryId); if (!mid) return err(res, 'memory id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
-  patchMemory(mid, id, { pinned: 0 });
-  return ok(res, { pinned: false, memory_id: mid });
-});
-
-// POST /api/companions/:id/memories/:memoryId/lock
-router.post('/companions/:id/memories/:memoryId/lock', requireAuth, (req, res) => {
-  const id  = intId(req.params.id);       if (!id)  return err(res, 'id 无效');
-  const mid = intId(req.params.memoryId); if (!mid) return err(res, 'memory id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
-  patchMemory(mid, id, { locked: 1 });
-  return ok(res, { locked: true, memory_id: mid });
-});
-
-// POST /api/companions/:id/memories/:memoryId/unlock
-router.post('/companions/:id/memories/:memoryId/unlock', requireAuth, (req, res) => {
-  const id  = intId(req.params.id);       if (!id)  return err(res, 'id 无效');
-  const mid = intId(req.params.memoryId); if (!mid) return err(res, 'memory id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
-  patchMemory(mid, id, { locked: 0 });
-  return ok(res, { locked: false, memory_id: mid });
-});
-
-// POST /api/companions/:id/memories/:memoryId/do-not-mention
-router.post('/companions/:id/memories/:memoryId/do-not-mention', requireAuth, (req, res) => {
-  const id  = intId(req.params.id);       if (!id)  return err(res, 'id 无效');
-  const mid = intId(req.params.memoryId); if (!mid) return err(res, 'memory id 无效');
-  const c = requireOwnedCompanion(req, res, id); if (!c) return;
-  const flag = req.body?.flag !== false ? 1 : 0;
-  patchMemory(mid, id, { do_not_mention: flag });
-  return ok(res, { do_not_mention: !!flag, memory_id: mid });
-});
+for (const [action, apply] of [
+  ['archive', (mid, id) => { archiveMemory(mid, id); return { archived: true }; }],
+  ['pin', (mid, id) => { patchMemory(mid, id, { pinned: 1 }); tryAchievement(id, 'first_pinned_memory'); return { pinned: true }; }],
+  ['unpin', (mid, id) => { patchMemory(mid, id, { pinned: 0 }); return { pinned: false }; }],
+  ['lock', (mid, id) => { patchMemory(mid, id, { locked: 1 }); return { locked: true }; }],
+  ['unlock', (mid, id) => { patchMemory(mid, id, { locked: 0 }); return { locked: false }; }],
+  ['do-not-mention', (mid, id, body) => {
+    const flag = body?.flag !== false ? 1 : 0;
+    patchMemory(mid, id, { do_not_mention: flag });
+    return { do_not_mention: !!flag };
+  }],
+]) {
+  router.post(`/companions/:id/memories/:memoryId/${action}`, requireAuth, (req, res) => {
+    const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+    const mid = intId(req.params.memoryId); if (!mid) return err(res, 'memory id 无效');
+    const c = requireOwnedCompanion(req, res, id); if (!c) return;
+    return ok(res, { ...apply(mid, id, req.body), memory_id: mid });
+  });
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 用户画像
 // ─────────────────────────────────────────────────────────────────────────────
 
 // GET /api/companions/:id/user-profile
-router.get('/companions/:id/user-profile', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/user-profile', requireAuth, requireOwnedCompanionRoute((req, res, id, c) => {
   const profile = getUserProfile(c.user_id, id);
   return ok(res, profile || {});
-});
+}));
 
 // PUT /api/companions/:id/user-profile
-router.put('/companions/:id/user-profile', requireAuth, (req, res) => {
-  const id   = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c    = requireOwnedCompanion(req, res, id); if (!c) return;
+router.put('/companions/:id/user-profile', requireAuth, requireOwnedCompanionRoute((req, res, id, c) => {
   const data = req.body || {};
   if (Object.keys(data).length === 0) return err(res, '请求体为空');
   const profile = upsertUserProfile(c.user_id, id, data, { manual: true });
   log('info', `[API] 更新用户画像 companion=${id}`);
   return ok(res, profile);
-});
+}));
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 情绪趋势
 // ─────────────────────────────────────────────────────────────────────────────
 
 // GET /api/companions/:id/emotion-trend?days=7
-router.get('/companions/:id/emotion-trend', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/emotion-trend', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const days = Math.min(90, Math.max(1, parseInt(req.query.days, 10) || 7));
   const points = getEmotionTrend(id, { days });
   return ok(res, { days, points });
-});
+}));
 
 // GET /api/companions/:id/diary?limit=30&offset=0&kind=daily|weekly
 // 「她的日记」只读视图。日记由 plan_tasks 的每日/每周 cron 自动生成（src/diary.mjs）。
-router.get('/companions/:id/diary', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/diary', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const limit  = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 30));
   const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
   const kind   = (req.query.kind === 'daily' || req.query.kind === 'weekly') ? req.query.kind : null;
   const entries = getDiaryEntries(id, { limit, offset, kind });
   const total   = countDiaryEntries(id, { kind });
   return ok(res, { total, limit, offset, kind: kind || 'all', entries });
-});
+}));
 
 // GET /api/me/capabilities  (v1.4.2)
 // 给前端 dashboard/playground/diary 用的"哪些能力可用"轻量查询。
@@ -5620,9 +5005,7 @@ router.get('/me/capabilities', requireAuth, (_req, res) => {
 // GET /api/companions/:id/daily-thought  (v1.4.1)
 // 返回「今天她想对你说的话」+ 实时算出的想念档（meter）
 // 没有今日记录时，自愈触发一次生成（异步，不阻塞此次返回）。
-router.get('/companions/:id/daily-thought', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/daily-thought', requireAuth, requireOwnedCompanionRoute((req, res, id, c) => {
 
   const tz = 'Asia/Shanghai';
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' })
@@ -5651,29 +5034,25 @@ router.get('/companions/:id/daily-thought', requireAuth, (req, res) => {
     },
     recent_thoughts: recent,
   });
-});
+}));
 
 // POST /api/companions/:id/daily-thought/regenerate  (v1.4.1, dev/手动用)
 // 强制生成今日的 thought（force=true 覆盖现有）。
-router.post('/companions/:id/daily-thought/regenerate', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/daily-thought/regenerate', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   try {
     const r = await generateDailyThoughtForCompanion(id, { force: true });
     return ok(res, r);
   } catch (e) {
     return err(res, e.message || 'thought 生成失败', 500);
   }
-});
+}));
 
 // POST /api/companions/:id/tts-preview  (v1.4.0 Sprint 1)
 // body: { text: string }    text 长度限 100 字符
 // query: ?voice_id=...      可选覆盖（让 dashboard 试听任意音色）
 // 返回：audio/mpeg 字节流 (mp3)。不返 SILK——浏览器试听用 mp3 简单。
 // SILK 转码留给微信路径（Sprint 2 才接进 proactive）。
-router.post('/companions/:id/tts-preview', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/tts-preview', requireAuth, requireOwnedCompanionRoute(async (req, res, id, c) => {
   const text = String(req.body?.text || '').trim();
   if (!text) return err(res, '缺少 text');
   if (text.length > 100) return err(res, 'text 最长 100 字符');
@@ -5689,15 +5068,13 @@ router.post('/companions/:id/tts-preview', requireAuth, async (req, res) => {
     log('warn', `[API] tts-preview 失败 companion=${id}: ${e.message}`);
     return err(res, e.message || 'TTS 调用失败', 500);
   }
-});
+}));
 
 // POST /api/companions/:id/asr-transcribe  (v1.4.0 Sprint 2.5)
 // body: { audio_base64: string, mime: 'audio/webm' | 'audio/ogg' | 'audio/mp4' | ... }
 // → { ok: true, data: { text: '识别出的中文文本' } }
 // 用于 playground 录音 → 识别 → 当普通文本继续走 playground-chat。
-router.post('/companions/:id/asr-transcribe', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/asr-transcribe', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   const b64 = String(req.body?.audio_base64 || '').trim();
   const mime = String(req.body?.mime || 'audio/webm').toLowerCase();
   if (!b64) return err(res, '缺少 audio_base64');
@@ -5714,16 +5091,14 @@ router.post('/companions/:id/asr-transcribe', requireAuth, async (req, res) => {
     log('warn', `[API] asr-transcribe 失败 companion=${id}: ${e.message}`);
     return err(res, e.message || 'ASR 调用失败', 500);
   }
-});
+}));
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Prompt Debug Panel
 // ─────────────────────────────────────────────────────────────────────────────
 
 // GET /api/companions/:id/prompt-debug
-router.get('/companions/:id/prompt-debug', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/prompt-debug', requireAuth, requireOwnedCompanionRoute((req, res, id, c) => {
 
   // 普通用户只能查看自己的 companion prompt（已由 requireOwnedCompanion 保证）
   try {
@@ -5752,7 +5127,7 @@ router.get('/companions/:id/prompt-debug', requireAuth, (req, res) => {
     log('error', `[API] prompt-debug 失败 companion=${id}: ${e.message}`);
     return err(res, 'prompt-debug 生成失败', 500);
   }
-});
+}));
 
 // GET /api/companions/:id/reasoning-debug — 仅调试可见的后台思考流（内存环形缓冲，不落盘不进会话框）
 router.get('/companions/:id/reasoning-debug', requireAuth, (req, res) => {
@@ -5774,19 +5149,15 @@ router.get('/companions/:id/reasoning-debug', requireAuth, (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 // GET /api/companions/:id/plugins
-router.get('/companions/:id/plugins', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/plugins', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   return ok(res, {
     plugins: getCompanionPluginsStatus(id),
     surf_state: getSurfState(id),
   });
-});
+}));
 
 // PUT /api/companions/:id/plugins/:pluginId
-router.put('/companions/:id/plugins/:pluginId', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.put('/companions/:id/plugins/:pluginId', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const pluginId = String(req.params.pluginId || '').trim();
   if (!pluginId) return err(res, 'pluginId 不能为空');
   const { enabled, config } = req.body || {};
@@ -5804,12 +5175,10 @@ router.put('/companions/:id/plugins/:pluginId', requireAuth, (req, res) => {
     log('error', `[API] update plugin 失败 companion=${id} plugin=${pluginId}: ${e.message}`);
     return err(res, '保存插件配置失败', 500);
   }
-});
+}));
 
 // GET /api/companions/:id/feeds
-router.get('/companions/:id/feeds', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/feeds', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const status = typeof req.query.status === 'string' && req.query.status.trim() ? req.query.status.trim() : null;
   const limit = Math.max(1, Math.min(50, Number(req.query.limit) || 20));
   const includeExpired = req.query.include_expired === '1' || req.query.include_expired === 'true';
@@ -5817,15 +5186,13 @@ router.get('/companions/:id/feeds', requireAuth, (req, res) => {
     items: listCompanionFeedItems(id, { status, limit, includeExpired }),
     surf_state: getSurfState(id),
   });
-});
+}));
 
 // POST /api/companions/:id/feeds/refresh — 手动试跑一次指定或首个已启用的 Feed 插件
 router.post('/companions/:id/feeds/refresh',
   requireAuth,
   rateLimit({ scope: 'feeds-refresh', maxPerWindow: 6, windowMs: 60_000, message: '刷新过于频繁，请稍后再试' }),
-  async (req, res) => {
-    const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-    const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+  requireOwnedCompanionRoute(async (req, res, id, c) => {
     const pluginId = typeof req.body?.plugin_id === 'string' && req.body.plugin_id.trim()
       ? req.body.plugin_id.trim()
       : null;
@@ -5838,7 +5205,7 @@ router.post('/companions/:id/feeds/refresh',
       log('warn', `[API] feeds/refresh 失败 companion=${id}: ${e.message}`);
       return err(res, `冲浪刷新失败：${e.message}`, 502);
     }
-  },
+  }),
 );
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -5846,9 +5213,7 @@ router.post('/companions/:id/feeds/refresh',
 // ─────────────────────────────────────────────────────────────────────────────
 
 // GET /api/companions/:id/social/drafts
-router.get('/companions/:id/social/drafts', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/social/drafts', requireAuth, requireOwnedCompanionRoute((req, res, id, c) => {
   const gate = isPublicStudioAllowed(c);
   const status = typeof req.query.status === 'string' && req.query.status.trim() ? req.query.status.trim() : null;
   const limit = Math.max(1, Math.min(50, Number(req.query.limit) || 20));
@@ -5860,52 +5225,42 @@ router.get('/companions/:id/social/drafts', requireAuth, (req, res) => {
     drafts: listSocialDrafts(id, { platform: 'douyin', status, limit }),
     reply_logs: listSocialReplyLogs(id, 15),
   });
-});
+}));
 
 // GET /api/companions/:id/social/chibi-refs — 读取抖音工作台 Q 版人物三视图配置
-router.get('/companions/:id/social/chibi-refs', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/social/chibi-refs', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   return ok(res, { chibi_refs: getSocialChibiRefs(id) });
-});
+}));
 
 // POST /api/companions/:id/social/chibi-refs/:role — 上传苏晴/本人 Q 版小人三视图（本地 + R2 双写）
 router.post('/companions/:id/social/chibi-refs/:role',
   requireAuth,
   express.json({ limit: '10mb' }),
-  async (req, res) => {
-    const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-    const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+  requireOwnedCompanionRoute(async (req, res, id) => {
     const role = String(req.params.role || '').trim().toLowerCase();
     if (!CHIBI_REF_ROLES.includes(role)) return err(res, '仅支持 companion / user 角色三视图', 400);
-    const rawImage = typeof req.body?.image === 'string' ? req.body.image.trim() : '';
-    const match = rawImage.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
-    if (!match) return err(res, '请上传有效的图片（PNG / JPG / WebP）', 400);
-    const buf = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
-    if (!buf.length || buf.length > 8 * 1024 * 1024) return err(res, '三视图图片需在 8MB 以内', 400);
+    const img = decodeDataUrlImage(typeof req.body?.image === 'string' ? req.body.image : '', { allowedSubtypes: ['jpeg', 'jpg', 'png', 'webp'] });
+    if (!img) return err(res, '请上传有效的图片（PNG / JPG / WebP）', 400);
+    if (img.buffer.length > 8 * 1024 * 1024) return err(res, '三视图图片需在 8MB 以内', 400);
     try {
-      const saved = await saveSocialChibiRef(id, role, buf, match[1].toLowerCase());
+      const saved = await saveSocialChibiRef(id, role, img.buffer, img.mime);
       return ok(res, { ref: saved, chibi_refs: getSocialChibiRefs(id) }, 201);
     } catch (e) {
       return err(res, e.message || '保存 Q 版三视图失败', e.code === 'BAD_INPUT' ? 400 : 500);
     }
-  },
+  }),
 );
 
 // DELETE /api/companions/:id/social/chibi-refs/:role — 清除 Q 版三视图
-router.delete('/companions/:id/social/chibi-refs/:role', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.delete('/companions/:id/social/chibi-refs/:role', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const role = String(req.params.role || '').trim().toLowerCase();
   if (!CHIBI_REF_ROLES.includes(role)) return err(res, '仅支持 companion / user 角色三视图', 400);
   deleteSocialChibiRef(id, role);
   return ok(res, { deleted: true, chibi_refs: getSocialChibiRefs(id) });
-});
+}));
 
 // GET /api/companions/:id/social/chibi-refs/:role/image — 鉴权代理读取 Q 版三视图（R2 未配置或 CDN 异常兜底）
-router.get('/companions/:id/social/chibi-refs/:role/image', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/social/chibi-refs/:role/image', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   const role = String(req.params.role || '').trim().toLowerCase();
   if (!CHIBI_REF_ROLES.includes(role)) return err(res, '角色无效', 400);
   const loaded = await readSocialChibiRefBuffer(id, role);
@@ -5913,15 +5268,13 @@ router.get('/companions/:id/social/chibi-refs/:role/image', requireAuth, async (
   res.setHeader('Cache-Control', 'private, max-age=300');
   res.setHeader('Content-Type', loaded.mime || 'image/png');
   return res.send(loaded.buffer);
-});
+}));
 
 // POST /api/companions/:id/social/drafts/generate
 router.post('/companions/:id/social/drafts/generate',
   requireAuth,
   rateLimit({ scope: 'social-draft-gen', maxPerWindow: 6, windowMs: 60_000, message: '草稿生成过于频繁，请稍后再试' }),
-  async (req, res) => {
-    const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-    const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+  requireOwnedCompanionRoute(async (req, res, id, c) => {
     const format = req.body?.format === 'voice_video' ? 'voice_video' : 'image_post';
     const topicHint = typeof req.body?.topic_hint === 'string' ? req.body.topic_hint.trim().slice(0, 120) : '';
     const sourceFeedId = req.body?.source_feed_id ? intId(req.body.source_feed_id) : null;
@@ -5933,7 +5286,7 @@ router.post('/companions/:id/social/drafts/generate',
       log('warn', `[API] social/drafts/generate 失败 companion=${id}: ${e.message}`);
       return err(res, e.message || '生成草稿失败', 502);
     }
-  },
+  }),
 );
 
 // POST /api/companions/:id/social/drafts/:draftId/render
@@ -5991,34 +5344,21 @@ router.get('/companions/:id/social/media/:draftId/:filename', requireAuth, async
   const safeName = path.basename(String(req.params.filename || ''));
   if (!/^[A-Za-z0-9_.-]+$/.test(safeName)) return err(res, '文件名无效', 400);
   const mediaDir = getStudioMediaDir(id, draftId);
-  const fullPath = path.join(mediaDir, safeName);
-  if (req.query?.download === '1') {
-    res.setHeader('Content-Disposition', `attachment; filename="draft_${draftId}_${safeName}"`);
-  }
-  res.setHeader('Cache-Control', 'private, max-age=300');
-  if (existsSync(fullPath)) {
-    return res.sendFile(safeName, { root: mediaDir });
-  }
-  try {
-    const { isR2Configured, readAssetBuffer } = await import('./storage.mjs');
-    if (isR2Configured()) {
-      const asset = await readAssetBuffer(`r2://${getStudioMediaR2Key(id, draftId, safeName)}`);
-      if (asset?.buffer?.length) {
-        res.setHeader('Content-Type', asset.contentType || 'application/octet-stream');
-        return res.send(asset.buffer);
-      }
-    }
-  } catch { /* fall through to 404 */ }
-  return err(res, '文件不存在', 404);
+  return serveLocalOrR2(res, {
+    localPath: path.join(mediaDir, safeName),
+    r2Ref: `r2://${getStudioMediaR2Key(id, draftId, safeName)}`,
+    contentType: 'application/octet-stream',
+    cacheControl: 'private, max-age=300',
+    downloadName: req.query?.download === '1' ? `draft_${draftId}_${safeName}` : null,
+    notFoundMsg: '文件不存在',
+  });
 });
 
 // POST /api/companions/:id/social/reply-suggest
 router.post('/companions/:id/social/reply-suggest',
   requireAuth,
   rateLimit({ scope: 'social-reply-suggest', maxPerWindow: 12, windowMs: 60_000, message: '拟稿过于频繁，请稍后再试' }),
-  async (req, res) => {
-    const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-    const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+  requireOwnedCompanionRoute(async (req, res, id, c) => {
     const inboundKind = req.body?.inbound_kind === 'dm' ? 'dm' : 'comment';
     const inboundText = typeof req.body?.inbound_text === 'string' ? req.body.inbound_text : '';
     const screenshotBase64 = typeof req.body?.screenshot_base64 === 'string' ? req.body.screenshot_base64 : '';
@@ -6040,7 +5380,7 @@ router.post('/companions/:id/social/reply-suggest',
       log('warn', `[API] social/reply-suggest 失败 companion=${id}: ${e.message}`);
       return err(res, e.message || '生成候选回复失败', 502);
     }
-  },
+  }),
 );
 
 // POST /api/companions/:id/social/replies/:logId/backflow
@@ -6062,9 +5402,7 @@ router.post('/companions/:id/social/replies/:logId/backflow', requireAuth, (req,
 // ─── 路线 1：抖音 Sidecar 自主发稿 & 评论自动巡检回复 API ────────────────────
 
 // GET /api/companions/:id/social/autonomy
-router.get('/companions/:id/social/autonomy', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/social/autonomy', requireAuth, requireOwnedCompanionRoute((req, res, id, c) => {
   const gate = isPublicStudioAllowed(c);
   const sidecar = sanitizeSidecarConfigForClient(getDouyinSidecarConfig(id));
   return ok(res, {
@@ -6074,12 +5412,10 @@ router.get('/companions/:id/social/autonomy', requireAuth, (req, res) => {
     state: getSocialAutonomyState(id),
     comment_logs: listSocialReplyLogs(id, 25),
   });
-});
+}));
 
 // PUT /api/companions/:id/social/autonomy
-router.put('/companions/:id/social/autonomy', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.put('/companions/:id/social/autonomy', requireAuth, requireOwnedCompanionRoute((req, res, id, c) => {
   const gate = isPublicStudioAllowed(c);
   if (!gate.allowed) return err(res, gate.message || '当前人设不允许开启公域自动运行', 403);
   try {
@@ -6094,16 +5430,14 @@ router.put('/companions/:id/social/autonomy', requireAuth, (req, res) => {
   } catch (e) {
     return err(res, e.message || '保存 Sidecar 配置失败', 400);
   }
-});
+}));
 
 // POST /api/companions/:id/social/sidecar/health
-router.post('/companions/:id/social/sidecar/health', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.post('/companions/:id/social/sidecar/health', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   const sidecar = getDouyinSidecarConfig(id);
   const health = await checkSidecarHealth(sidecar.config);
   return ok(res, health);
-});
+}));
 
 // POST /api/companions/:id/social/drafts/:draftId/publish-sidecar
 router.post('/companions/:id/social/drafts/:draftId/publish-sidecar',
@@ -6130,9 +5464,7 @@ router.post('/companions/:id/social/drafts/:draftId/publish-sidecar',
 router.post('/companions/:id/social/autonomy/run-post',
   requireAuth,
   rateLimit({ scope: 'social-auto-post', maxPerWindow: 4, windowMs: 60_000, message: '自主发稿试跑过于频繁' }),
-  async (req, res) => {
-    const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-    const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+  requireOwnedCompanionRoute(async (req, res, id, c) => {
     try {
       const result = await runAutonomousDouyinPostForCompanion(c, { force: true });
       return ok(res, result);
@@ -6140,16 +5472,14 @@ router.post('/companions/:id/social/autonomy/run-post',
       if (e.code === 'FORBIDDEN') return err(res, e.message, 403);
       return err(res, e.message || '自主发稿试跑失败', 502);
     }
-  },
+  }),
 );
 
 // POST /api/companions/:id/social/autonomy/run-comments — 立即巡检并回复一次未回复评论
 router.post('/companions/:id/social/autonomy/run-comments',
   requireAuth,
   rateLimit({ scope: 'social-auto-comments', maxPerWindow: 6, windowMs: 60_000, message: '评论巡检过于频繁' }),
-  async (req, res) => {
-    const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-    const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+  requireOwnedCompanionRoute(async (req, res, id, c) => {
     try {
       const limit = Number(req.body?.limit) || 6;
       const result = await runAutonomousCommentPatrolForCompanion(c, { force: true, limit });
@@ -6158,7 +5488,7 @@ router.post('/companions/:id/social/autonomy/run-comments',
       if (e.code === 'FORBIDDEN') return err(res, e.message, 403);
       return err(res, e.message || '评论巡检失败', 502);
     }
-  },
+  }),
 );
 
 // POST /api/companions/:id/social/comments/:logId/send — 发送待批评论回复
@@ -6226,9 +5556,7 @@ router.get('/me/ai-usage', requireAdmin, (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 // GET /api/companions/:id/export
-router.get('/companions/:id/export', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/export', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   try {
     const includeMemories = req.query.include_memories === '1';
     const payload = buildCompanionExport(id, { includeMemories });
@@ -6239,7 +5567,7 @@ router.get('/companions/:id/export', requireAuth, (req, res) => {
     log('error', `[API] export 失败 companion=${id}: ${e.message}`);
     return err(res, '导出失败', 500);
   }
-});
+}));
 
 // POST /api/companions/import
 router.post('/companions/import', requireAuth, async (req, res) => {
@@ -6281,21 +5609,17 @@ router.post('/companions/import', requireAuth, async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 // GET /api/companions/:id/achievements
-router.get('/companions/:id/achievements', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/achievements', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const achievements = getCompanionAchievements(id);
   return ok(res, { achievements });
-});
+}));
 
 // ─────────────────────────────────────────────────────────────────────────────
 // P2A: Event Graph
 // ─────────────────────────────────────────────────────────────────────────────
 
 // GET /api/companions/:id/event-graph
-router.get('/companions/:id/event-graph', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/event-graph', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const options = {
     limit: parseInt(req.query.limit, 10) || 100,
     entityType: req.query.entity_type,
@@ -6307,19 +5631,17 @@ router.get('/companions/:id/event-graph', requireAuth, (req, res) => {
     log('error', `[API] event-graph 失败 companion=${id}: ${e.message}`);
     return err(res, '获取事件图谱失败', 500);
   }
-});
+}));
 
 // ─────────────────────────────────────────────────────────────────────────────
 // v1.6 PR I: 3 个月模拟时间线 backfill
 // ─────────────────────────────────────────────────────────────────────────────
 
 // GET /api/companions/:id/backfill-status
-router.get('/companions/:id/backfill-status', requireAuth, async (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/backfill-status', requireAuth, requireOwnedCompanionRoute(async (req, res, id) => {
   const { getCompanionBackfillStatus } = await import('./db.mjs');
   return ok(res, getCompanionBackfillStatus(id));
-});
+}));
 
 // POST /api/companions/:id/backfill-history
 // Explicit fictional setting generation; never triggered by creation, binding or chat.
@@ -6364,9 +5686,7 @@ router.post('/companions/:id/backfill-history',
 router.post('/companions/:id/offline-letter',
   rateLimit({ scope: 'offline-letter', maxPerWindow: 10, windowMs: 60 * 60 * 1000, message: '生成过于频繁，请稍后再试' }),
   requireAuth,
-  async (req, res) => {
-    const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-    const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+  requireOwnedCompanionRoute(async (req, res, id, c) => {
     const hint = typeof req.body?.hint === 'string' ? req.body.hint.slice(0, 200) : '';
     try {
       const letter = await generateOfflineLetter(c, { hint, accountId: req.authUser?.id || null });
@@ -6381,7 +5701,7 @@ router.post('/companions/:id/offline-letter',
       log('warn', `[API] offline-letter 失败 companion=${id}: ${e.message}`);
       return err(res, e.message || '生成失败', 500);
     }
-  },
+  }),
 );
 
 // POST /api/verify-letter   （独立，无需登录 — 任何人拿信件都能来验真）
@@ -6424,9 +5744,7 @@ router.post('/verify-letter',
 // ─────────────────────────────────────────────────────────────────────────────
 
 // GET /api/companions/:id/time-capsules?status=all|pending|opened
-router.get('/companions/:id/time-capsules', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/time-capsules', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const status = ['all', 'pending', 'opened'].includes(req.query.status) ? req.query.status : 'all';
   try {
     const rows = listTimeCapsulesForCompanion(id, { status });
@@ -6435,16 +5753,14 @@ router.get('/companions/:id/time-capsules', requireAuth, (req, res) => {
     log('error', `[API] time-capsules list failed companion=${id}: ${e.message}`);
     return err(res, '加载失败', 500);
   }
-});
+}));
 
 // POST /api/companions/:id/time-capsules
 // body: { body: string (≤2000), title?: string (≤80), unlock_at: number (seconds, future) }
 router.post('/companions/:id/time-capsules',
   rateLimit({ scope: 'time-capsule-create', maxPerWindow: 20, windowMs: 60 * 60 * 1000, message: '创建过于频繁，请稍后再试' }),
   requireAuth,
-  (req, res) => {
-    const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-    const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+  requireOwnedCompanionRoute((req, res, id) => {
     const body = typeof req.body?.body === 'string' ? req.body.body.trim() : '';
     const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 80) : null;
     const unlockAtRaw = Number(req.body?.unlock_at);
@@ -6468,7 +5784,7 @@ router.post('/companions/:id/time-capsules',
       log('error', `[API] time-capsule create failed: ${e.message}`);
       return err(res, '保存失败', 500);
     }
-  },
+  }),
 );
 
 // DELETE /api/companions/:id/time-capsules/:capsuleId  —— 只能删未开封的
@@ -6513,9 +5829,7 @@ router.post('/companions/:id/time-capsules/:capsuleId/open-now',
 // ─────────────────────────────────────────────────────────────────────────────
 
 // GET /api/companions/:id/relational-diary?limit=30
-router.get('/companions/:id/relational-diary', requireAuth, (req, res) => {
-  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-  const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+router.get('/companions/:id/relational-diary', requireAuth, requireOwnedCompanionRoute((req, res, id) => {
   const limit = Math.min(Math.max(Number(req.query.limit) || 30, 1), 200);
   try {
     const entries = listRelationalDiariesForCompanion(id, { limit });
@@ -6524,7 +5838,7 @@ router.get('/companions/:id/relational-diary', requireAuth, (req, res) => {
     log('error', `[API] relational-diary list failed companion=${id}: ${e.message}`);
     return err(res, '加载失败', 500);
   }
-});
+}));
 
 // PUT /api/companions/:id/relational-diary/:diaryId
 // body: { body: string }
@@ -6555,9 +5869,7 @@ router.delete('/companions/:id/relational-diary/:diaryId', requireAuth, (req, re
 router.post('/companions/:id/relational-diary/regenerate',
   rateLimit({ scope: 'rel-diary-regen', maxPerWindow: 5, windowMs: 60 * 60 * 1000, message: '重新生成过于频繁' }),
   requireAuth,
-  async (req, res) => {
-    const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
-    const c  = requireOwnedCompanion(req, res, id); if (!c) return;
+  requireOwnedCompanionRoute(async (req, res, id) => {
     const dateKey = typeof req.body?.date_key === 'string' ? req.body.date_key.trim() : null;
     try {
       const r = await generateRelationalDiaryForCompanion(id, {
@@ -6571,7 +5883,7 @@ router.post('/companions/:id/relational-diary/regenerate',
       log('error', `[API] relational-diary regen failed companion=${id}: ${e.message}`);
       return err(res, e.message || '生成失败', 500);
     }
-  },
+  }),
 );
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -6699,26 +6011,16 @@ router.get('/admin/user-profile/:account_id', requireAdmin, async (req, res) => 
   }
 });
 
-// POST /api/admin/accounts/:id/ban
-router.post('/admin/accounts/:id/ban', requireAdmin, (req, res) => {
-  const id = intId(req.params.id);
-  if (!id) return err(res, 'id 无效');
-  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 200) : null;
-  const okFlag = setAccountBanned(id, true, reason);
-  if (!okFlag) return err(res, '账号不存在', 404);
-  log('info', `[Admin] 封禁账号 id=${id} reason=${reason || '<无>'} by=${req.adminUser.username}`);
-  return ok(res, { id, is_banned: true, banned_reason: reason });
-});
-
-// POST /api/admin/accounts/:id/unban
-router.post('/admin/accounts/:id/unban', requireAdmin, (req, res) => {
-  const id = intId(req.params.id);
-  if (!id) return err(res, 'id 无效');
-  const okFlag = setAccountBanned(id, false, null);
-  if (!okFlag) return err(res, '账号不存在', 404);
-  log('info', `[Admin] 解封账号 id=${id} by=${req.adminUser.username}`);
-  return ok(res, { id, is_banned: false });
-});
+for (const [action, banned] of [['ban', true], ['unban', false]]) {
+  router.post(`/admin/accounts/:id/${action}`, requireAdmin, (req, res) => {
+    const id = intId(req.params.id);
+    if (!id) return err(res, 'id 无效');
+    const reason = banned && typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 200) : null;
+    if (!setAccountBanned(id, banned, reason)) return err(res, '账号不存在', 404);
+    log('info', `[Admin] ${banned ? '封禁' : '解封'}账号 id=${id}${banned ? ` reason=${reason || '<无>'}` : ''} by=${req.adminUser.username}`);
+    return ok(res, banned ? { id, is_banned: true, banned_reason: reason } : { id, is_banned: false });
+  });
+}
 
 // POST /api/admin/accounts/:id/reset-password — 生成新随机密码并返回明文（仅此一次）
 router.post('/admin/accounts/:id/reset-password', requireAdmin, async (req, res) => {
@@ -6869,18 +6171,24 @@ export function startApiServer() {
   }
 
   // Image/media upload endpoints require 10mb JSON bodies before the global 2mb limit.
-  app.post('/api/companions/:id/wardrobe', requireAuth, express.json({ limit: '10mb' }));
-  app.post('/api/companions/:id/visual-identity/upload-reference', requireAuth, express.json({ limit: '10mb' }));
-  app.post('/api/companions/:id/user-visual-reference', requireAuth, express.json({ limit: '10mb' }));
-  app.post('/api/companions/:id/date-mode/cyber-photo', requireAuth, express.json({ limit: '10mb' }));
-  app.post('/api/companions/:id/social/chibi-refs/:role', requireAuth, express.json({ limit: '10mb' }));
-  app.post('/api/companions/:id/playground-chat', requireAuth, express.json({ limit: '10mb' }));
-  app.post('/api/wardrobe/catalog/poses', requireAuth, express.json({ limit: '10mb' }));
-  app.post('/api/wardrobe/catalog/expressions', requireAuth, express.json({ limit: '10mb' }));
-  app.post('/api/wardrobe/catalog/extract-preview', requireAuth, express.json({ limit: '10mb' }));
-  app.post('/api/wardrobe/catalog/extract-save', requireAuth, express.json({ limit: '10mb' }));
-  app.post('/api/companions/:id/wardrobe/:itemId/turntable-upload', requireAuth, express.raw({ type: '*/*', limit: '42mb' }));
-  app.post('/api/companions/:id/wardrobe/:itemId/model-3d', requireAuth, express.raw({ type: '*/*', limit: '42mb' }));
+  const largeJson = express.json({ limit: '10mb' });
+  for (const routePath of [
+    '/api/companions/:id/wardrobe',
+    '/api/companions/:id/visual-identity/upload-reference',
+    '/api/companions/:id/user-visual-reference',
+    '/api/companions/:id/date-mode/cyber-photo',
+    '/api/companions/:id/social/chibi-refs/:role',
+    '/api/companions/:id/playground-chat',
+    '/api/wardrobe/catalog/poses',
+    '/api/wardrobe/catalog/expressions',
+    '/api/wardrobe/catalog/extract-preview',
+    '/api/wardrobe/catalog/extract-save',
+  ]) {
+    app.post(routePath, requireAuth, largeJson);
+  }
+  const largeRaw = express.raw({ type: '*/*', limit: '42mb' });
+  app.post('/api/companions/:id/wardrobe/:itemId/turntable-upload', requireAuth, largeRaw);
+  app.post('/api/companions/:id/wardrobe/:itemId/model-3d', requireAuth, largeRaw);
 
   // Full memory migrations may exceed the ordinary chat/config body size.
   // Authenticate before allocating the larger import body; the default stays bounded.

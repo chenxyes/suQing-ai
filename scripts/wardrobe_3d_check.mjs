@@ -3,22 +3,15 @@
  *
  * 运行：node scripts/wardrobe_3d_check.mjs
  */
-process.env.DB_PATH = '/tmp/wardrobe_3d_check.db';
-process.env.LOG_DIR = '/tmp/wardrobe_3d_logs';
-process.env.LOG_LEVEL = 'error';
-const VISUAL_TEST_ROOT = '/tmp/wardrobe_3d_visuals';
-process.env.PHOTO_VISUAL_IDENTITY_DIR = VISUAL_TEST_ROOT;
-
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createTempEnv } from './lib/test_helpers.mjs';
 
-for (const suf of ['', '-wal', '-shm']) {
-  try { unlinkSync(process.env.DB_PATH + suf); } catch {}
-}
-
-rmSync(VISUAL_TEST_ROOT, { recursive: true, force: true });
+const { tmpDir, cleanup } = createTempEnv('wardrobe-3d-');
+const VISUAL_TEST_ROOT = path.join(tmpDir, 'visuals');
+process.env.PHOTO_VISUAL_IDENTITY_DIR = VISUAL_TEST_ROOT;
 mkdirSync(VISUAL_TEST_ROOT, { recursive: true });
 
 const {
@@ -444,10 +437,7 @@ await test('dashboard.js refreshHeroStage prevents old Flow video from sticking 
   assert.match(dashHtml, /dashboard\.js\?v=54/);
 });
 
-rmSync(VISUAL_TEST_ROOT, { recursive: true, force: true });
-for (const suf of ['', '-wal', '-shm']) {
-  try { unlinkSync(process.env.DB_PATH + suf); } catch {}
-}
+cleanup();
 
 console.log(`\nwardrobe_3d_check: pass=${pass}, fail=${fail}`);
 if (fail > 0) process.exit(1);

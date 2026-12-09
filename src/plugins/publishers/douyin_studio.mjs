@@ -14,6 +14,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, readdir
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { log } from '../../logger.mjs';
+import { parseLooseJson, decodeDataUrlImage } from '../../utils/common.mjs';
 import {
   mirrorBufferToR2Quietly,
   readAssetBuffer,
@@ -288,17 +289,6 @@ function collectPrivateTokens(companion) {
   return tokens;
 }
 
-function parseJsonObject(raw) {
-  if (!raw || typeof raw !== 'string') return null;
-  try {
-    const cleaned = raw.trim().replace(/^```json\s*/i, '').replace(/\s*```$/i, '');
-    const m = cleaned.match(/\{[\s\S]*\}/);
-    return m ? JSON.parse(m[0]) : null;
-  } catch {
-    return null;
-  }
-}
-
 function buildPublicContext(companion, { sourceFeedId = null } = {}) {
   const todayKey = shanghaiDateKey(new Date());
   let dailySchedule = null;
@@ -362,7 +352,7 @@ ${topicHint ? `用户给的灵感方向：${String(topicHint).slice(0, 120)}` : 
   if (!raw || isChatFallback(raw)) {
     throw Object.assign(new Error('模型生成草稿失败，请稍后重试'), { code: 'UPSTREAM_FAIL' });
   }
-  const parsed = parseJsonObject(raw);
+  const parsed = parseLooseJson(raw);
   if (!parsed || (!parsed.title && !parsed.caption)) {
     throw Object.assign(new Error('草稿格式解析失败，请重试'), { code: 'PARSE_FAIL' });
   }
@@ -411,11 +401,9 @@ async function saveGeneratedImageToDisk(imageUrlOrDataUrl, targetFilePath) {
     throw new Error('空图片地址');
   }
   if (imageUrlOrDataUrl.startsWith('data:image/')) {
-    const comma = imageUrlOrDataUrl.indexOf(',');
-    const b64 = comma >= 0 ? imageUrlOrDataUrl.slice(comma + 1) : '';
-    const buf = Buffer.from(b64, 'base64');
-    if (!buf.length) throw new Error('无效 data URL 图片');
-    writeFileSync(targetFilePath, buf);
+    const decoded = decodeDataUrlImage(imageUrlOrDataUrl);
+    if (!decoded) throw new Error('无效 data URL 图片');
+    writeFileSync(targetFilePath, decoded.buffer);
     return targetFilePath;
   }
   const downloaded = await downloadImageWithGuards(imageUrlOrDataUrl, { timeoutMs: 20_000 });
@@ -685,7 +673,7 @@ ${combinedInbound.slice(0, 600)}
   if (!raw || isChatFallback(raw)) {
     throw Object.assign(new Error('拟稿模型暂时不可用，请稍后重试'), { code: 'UPSTREAM_FAIL' });
   }
-  const parsed = parseJsonObject(raw) || {};
+  const parsed = parseLooseJson(raw) || {};
   const privateTokens = collectPrivateTokens(companion);
   const suggestions = [
     { tone: 'friendly', label: '礼貌营业', text: sanitizePublicOutboundText(parsed.friendly || '谢谢喜欢呀～', { privateTokens }).text },

@@ -17,14 +17,11 @@
 
   const $ = (id) => document.getElementById(id);
 
-  function getToken() {
-    return localStorage.getItem('xiyu_token') || localStorage.getItem('jwt_token') || sessionStorage.getItem('jwt_token') || '';
-  }
-
-  function authHeaders(extra = {}) {
+  const getToken = () => window.XiyuUI.readToken(true);
+  const authHeaders = (extra = {}) => {
     const t = getToken();
     return { ...(t ? { Authorization: `Bearer ${t}` } : {}), ...extra };
-  }
+  };
 
   function showMsg(text, kind = 'info') {
     const el = $('msgBox');
@@ -739,7 +736,7 @@
   function bindChibiSlot(role, inputId, delId, label) {
     const inp = $(inputId);
     const delBtn = $(delId);
-    inp?.addEventListener('change', () => {
+    inp?.addEventListener('change', async () => {
       const file = inp.files?.[0];
       if (!file || !companionId) return;
       if (file.size > 8 * 1024 * 1024) {
@@ -747,26 +744,23 @@
         inp.value = '';
         return;
       }
-      const reader = new FileReader();
-      reader.onload = async () => {
-        try {
-          showMsg(`正在上传「${label}」并同步至 R2…`, 'info');
-          const r = await fetch(`/api/companions/${encodeURIComponent(companionId)}/social/chibi-refs/${role}`, {
-            method: 'POST',
-            headers: authHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ image: String(reader.result || '') }),
-          });
-          const j = await r.json().catch(() => ({}));
-          if (!r.ok || !j.ok) throw new Error(j.error || '上传失败');
-          renderChibiRefs(j.data?.chibi_refs || {});
-          showMsg(`✓ 「${label}」已保存，后续抖音人物配图将自动锁定该 Q 版形象！`, 'ok');
-        } catch (e) {
-          showMsg(e.message || '上传失败', 'err');
-        } finally {
-          inp.value = '';
-        }
-      };
-      reader.readAsDataURL(file);
+      try {
+        const dataUrl = await window.XiyuUI.readFileAsDataUrl(file);
+        showMsg(`正在上传「${label}」并同步至 R2…`, 'info');
+        const r = await fetch(`/api/companions/${encodeURIComponent(companionId)}/social/chibi-refs/${role}`, {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ image: dataUrl }),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || !j.ok) throw new Error(j.error || '上传失败');
+        renderChibiRefs(j.data?.chibi_refs || {});
+        showMsg(`✓ 「${label}」已保存，后续抖音人物配图将自动锁定该 Q 版形象！`, 'ok');
+      } catch (e) {
+        showMsg(e.message || '上传失败', 'err');
+      } finally {
+        inp.value = '';
+      }
     });
     delBtn?.addEventListener('click', async () => {
       if (!companionId) return;
@@ -887,7 +881,7 @@
   $('btnQuickAutoPost').addEventListener('click', () => triggerAutonomousPost($('btnQuickAutoPost'), '🚀 自主试跑'));
   $('btnRunAutoPost').addEventListener('click', () => triggerAutonomousPost($('btnRunAutoPost'), '试跑一次'));
 
-  $('replyScreenshot').addEventListener('change', (ev) => {
+  $('replyScreenshot').addEventListener('change', async (ev) => {
     const file = ev.target.files?.[0];
     const info = $('screenshotInfo');
     if (!file) { screenshotDataUrl = ''; info.textContent = ''; return; }
@@ -897,12 +891,8 @@
       return;
     }
     screenshotMime = file.type || 'image/jpeg';
-    const reader = new FileReader();
-    reader.onload = () => {
-      screenshotDataUrl = String(reader.result || '');
-      info.textContent = `已选：${file.name} (${Math.round(file.size / 1024)} KB)`;
-    };
-    reader.readAsDataURL(file);
+    screenshotDataUrl = await window.XiyuUI.readFileAsDataUrl(file);
+    info.textContent = `已选：${file.name} (${Math.round(file.size / 1024)} KB)`;
   });
 
   $('btnSuggest').addEventListener('click', async () => {

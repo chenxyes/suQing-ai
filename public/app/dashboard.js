@@ -95,22 +95,6 @@ function refreshProactiveQuota(target) {
 }
 refreshProactiveQuota();
 
-function getRecommendedChatMode(now = new Date()) {
-  const hour = Number(new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Shanghai',
-    hour: '2-digit',
-    hour12: false,
-  }).format(now));
-
-  if (hour >= 6 && hour < 9) return '早安问候';
-  if (hour >= 9 && hour < 12) return '日常聊天';
-  if (hour >= 12 && hour < 14) return '午间陪伴';
-  if (hour >= 14 && hour < 18) return '日常聊天';
-  if (hour >= 18 && hour < 21) return '晚间陪伴';
-  if (hour >= 21 && hour < 23) return '睡前故事';
-  return '深夜陪伴';
-}
-
 function clearCompanionCache() {
   for (const store of [localStorage, sessionStorage]) {
     store.removeItem('xiyu_companion_id');
@@ -426,11 +410,7 @@ async function load() {
   const btnCapsuleRefresh = document.getElementById('btn-capsule-refresh');
   const capsuleMsg = document.getElementById('capsule-msg');
   const capsuleList = document.getElementById('capsule-list');
-  function escapeHtmlSafe(s) {
-    return String(s).replace(/[&<>"']/g, c => (
-      { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
-    ));
-  }
+  const escapeHtmlSafe = window.XiyuUI.escapeHtml;
   function formatCapsuleTime(sec) {
     if (!sec) return '';
     const d = new Date(sec * 1000);
@@ -1145,9 +1125,7 @@ function formatDateShort(s) {
   if (diffDays < 7) return diffDays + ' 天前';
   return `${d.getMonth() + 1}月${d.getDate()}日`;
 }
-function escapeHtml(s) {
-  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-}
+const escapeHtml = window.XiyuUI.escapeHtml;
 
 // ─── CP 卡片生成 ─────────────────────────────────────────────────
 document.getElementById('btn-make-card').addEventListener('click', () => {
@@ -1360,13 +1338,7 @@ async function loadP2Section(companionId) {
   }
 }
 
-function showToast(text) {
-  const toast = document.getElementById('toast');
-  toast.textContent = text;
-  toast.classList.remove('hidden');
-  clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => toast.classList.add('hidden'), 2000);
-}
+const showToast = (text) => window.XiyuUI.showToast(text, { duration: 2000 });
 
 document.getElementById('btn-open-wechat').addEventListener('click', (e) => {
   e.preventDefault();
@@ -1809,58 +1781,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
   const cellViewMode = new Map(); // itemId -> 'tryon' | 'source'
 
   // 共享 360° 环拍视频拖拽控帧器（左主舞台与灯箱复用，左右横向拖拽即 360° 环视）
-  window.__bindDragScrubVideo = function bindDragScrubVideo(containerEl, videoEl) {
-    if (!containerEl || !videoEl || containerEl.dataset.dragScrubBound === '1') return;
-    containerEl.dataset.dragScrubBound = '1';
-    let dragging = false;
-    let startX = 0;
-    let startTime = 0;
-    let movedEnough = false;
-
-    const finishDrag = (pointerId) => {
-      if (!dragging) return;
-      dragging = false;
-      try {
-        if (pointerId != null && containerEl.hasPointerCapture?.(pointerId)) {
-          containerEl.releasePointerCapture(pointerId);
-        }
-      } catch {}
-      if (movedEnough) {
-        containerEl.dataset.wasDragged = '1';
-        setTimeout(() => { delete containerEl.dataset.wasDragged; }, 90);
-      }
-      if (videoEl.dataset.manualPause !== '1') {
-        videoEl.play().catch(() => {});
-      }
-    };
-
-    containerEl.addEventListener('pointerdown', (ev) => {
-      if (containerEl.dataset.dragScrubActive !== '1') return;
-      if (ev.button !== undefined && ev.button !== 0) return;
-      if (ev.target && ev.target.closest && ev.target.closest('button')) return;
-      dragging = true;
-      movedEnough = false;
-      startX = ev.clientX;
-      startTime = Number(videoEl.currentTime) || 0;
-      try { containerEl.setPointerCapture?.(ev.pointerId); } catch {}
-    });
-
-    containerEl.addEventListener('pointermove', (ev) => {
-      if (!dragging) return;
-      const dx = ev.clientX - startX;
-      if (Math.abs(dx) > 6) movedEnough = true;
-      if (!movedEnough) return;
-      const dur = Number(videoEl.duration);
-      if (!Number.isFinite(dur) || dur <= 0) return;
-      if (!videoEl.paused) videoEl.pause();
-      const spanPx = Math.max(200, (containerEl.clientWidth || 320) * 0.85);
-      const next = (((startTime + (dx / spanPx) * dur) % dur) + dur) % dur;
-      try { videoEl.currentTime = next; } catch {}
-    });
-
-    containerEl.addEventListener('pointerup', (ev) => finishDrag(ev.pointerId));
-    containerEl.addEventListener('pointercancel', (ev) => finishDrag(ev.pointerId));
-  };
+  window.__bindDragScrubVideo = (containerEl, videoEl) => window.XiyuUI.bindDragScrubVideo(containerEl, videoEl);
 
   // 共享姿势库与精选服装预设目录加载器（供衣橱与约会剧场复用；force=true 时强制拉最新）
   let catalogPromise = null;
@@ -1987,47 +1908,8 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     { key: 'transit', label: '📦 在途', match: it => it.status === 'in_transit' },
   ];
 
-  function fileToCompressedDataUrl(file, maxEdge = 1280) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onerror = () => reject(new Error('读取图片失败'));
-      reader.onload = () => {
-        const img = new Image();
-        img.onerror = () => resolve(String(reader.result || ''));
-        img.onload = () => {
-          const scale = Math.min(1, maxEdge / Math.max(img.width || 1, img.height || 1));
-          const w = Math.max(1, Math.round(img.width * scale));
-          const h = Math.max(1, Math.round(img.height * scale));
-          const canvas = document.createElement('canvas');
-          canvas.width = w;
-          canvas.height = h;
-          canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-          resolve(canvas.toDataURL('image/jpeg', 0.88));
-        };
-        img.src = String(reader.result || '');
-      };
-      reader.readAsDataURL(file);
-    });
-  }
-
-  async function fetchAuthedBlobUrl(url) {
-    if (!url) return '';
-    if (/^https?:\/\//i.test(url)) return url;
-    if (blobUrlCache.has(url)) return blobUrlCache.get(url);
-    try {
-      const r = await fetch(url, { headers: { Authorization: 'Bearer ' + token } });
-      if (!r.ok) return '';
-      const ct = String(r.headers.get('content-type') || '').toLowerCase();
-      if (ct && !ct.startsWith('image/') && !ct.includes('octet-stream')) return '';
-      const blob = await r.blob();
-      if (blob.size < 64) return '';
-      const objUrl = URL.createObjectURL(blob);
-      blobUrlCache.set(url, objUrl);
-      return objUrl;
-    } catch {
-      return '';
-    }
-  }
+  const fileToCompressedDataUrl = (file, maxEdge = 1280) => window.XiyuUI.compressImageFile(file, maxEdge, 0.88);
+  const fetchAuthedBlobUrl = (url) => window.XiyuUI.fetchAuthedBlobUrl(url, { token, cache: blobUrlCache, minBytes: 64, checkImageCt: true });
 
   function itemImageUrl(it, kind, { forceProxy = false } = {}) {
     if (kind === 'tryon' && (it.tryon_public_url || it.tryon_image_path)) {
@@ -4305,26 +4187,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     await loadViaProxy();
   }
 
-  function compressImageToDataUrl(file, maxEdge = 1280) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onerror = () => reject(new Error('读取图片失败'));
-      reader.onload = () => {
-        const img = new Image();
-        img.onerror = () => resolve(String(reader.result || ''));
-        img.onload = () => {
-          const ratio = Math.min(1, maxEdge / Math.max(img.width, img.height, 1));
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.max(1, Math.round(img.width * ratio));
-          canvas.height = Math.max(1, Math.round(img.height * ratio));
-          canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-          resolve(canvas.toDataURL('image/jpeg', 0.86));
-        };
-        img.src = String(reader.result || '');
-      };
-      reader.readAsDataURL(file);
-    });
-  }
+  const compressImageToDataUrl = (file, maxEdge = 1280) => window.XiyuUI.compressImageFile(file, maxEdge, 0.86);
 
   function renderPresenceMode(mode) {
     const m = PMODE_DESC[mode] ? mode : 'local';

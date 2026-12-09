@@ -108,22 +108,7 @@
     return resp;
   }
 
-  async function fetchImgBlobUrl(url) {
-    if (!url) return '';
-    if (/^https?:\/\//i.test(url)) return url;
-    if (imgBlobCache.has(url)) return imgBlobCache.get(url);
-    try {
-      const r = await apiFetch(url);
-      if (!r.ok) return '';
-      const blob = await r.blob();
-      if (blob.size < 32) return '';
-      const u = URL.createObjectURL(blob);
-      imgBlobCache.set(url, u);
-      return u;
-    } catch {
-      return '';
-    }
-  }
+  const fetchImgBlobUrl = (url) => window.XiyuUI.fetchAuthedBlobUrl(url, { token, cache: imgBlobCache, redirectUrl: '/app/auth.html' });
 
   async function fetchMediaArrayBuffer(proxyUrl, publicUrl = '') {
     if (publicUrl && /^https?:\/\//i.test(publicUrl)) {
@@ -170,38 +155,11 @@
     return /\.splat(?:$|\?)/i.test(sig);
   }
 
-  function bindDragScrubVideo(containerEl, videoEl) {
-    if (!containerEl || !videoEl || containerEl.dataset.scrubBound === '1') return;
-    containerEl.dataset.scrubBound = '1';
-    let dragging = false;
-    let startX = 0;
-    let startTime = 0;
-    containerEl.addEventListener('pointerdown', (ev) => {
-      if (containerEl.dataset.dragActive !== '1') return;
-      if (ev.target && ev.target.closest('button')) return;
-      dragging = true;
-      startX = ev.clientX;
-      startTime = Number(videoEl.currentTime) || 0;
-      try { containerEl.setPointerCapture?.(ev.pointerId); } catch {}
-    });
-    containerEl.addEventListener('pointermove', (ev) => {
-      if (!dragging) return;
-      const dx = ev.clientX - startX;
-      const dur = Number(videoEl.duration);
-      if (!Number.isFinite(dur) || dur <= 0) return;
-      if (!videoEl.paused) videoEl.pause();
-      const span = Math.max(200, (containerEl.clientWidth || 300) * 0.85);
-      const next = (((startTime + (dx / span) * dur) % dur) + dur) % dur;
-      try { videoEl.currentTime = next; } catch {}
-    });
-    const end = (ev) => {
-      if (!dragging) return;
-      dragging = false;
-      try { containerEl.releasePointerCapture?.(ev.pointerId); } catch {}
-    };
-    containerEl.addEventListener('pointerup', end);
-    containerEl.addEventListener('pointercancel', end);
-  }
+  const bindDragScrubVideo = (containerEl, videoEl) => window.XiyuUI.bindDragScrubVideo(
+    containerEl,
+    videoEl,
+    { activeAttr: 'dragActive', boundAttr: 'scrubBound', trackMoved: false },
+  );
 
   async function ensureSplatViewer() {
     if (!splatViewerPromise) {
@@ -1302,18 +1260,14 @@
       $('add-item-modal')?.classList.remove('hidden');
     });
 
-    $('add-item-file')?.addEventListener('change', (ev) => {
+    $('add-item-file')?.addEventListener('change', async (ev) => {
       const f = ev.currentTarget.files?.[0];
       if (!f) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        addItemImageDataUrl = String(reader.result || '');
-        if (addItemImageDataUrl) {
-          $('add-item-preview-img').src = addItemImageDataUrl;
-          $('add-item-preview')?.classList.remove('hidden');
-        }
-      };
-      reader.readAsDataURL(f);
+      addItemImageDataUrl = await window.XiyuUI.readFileAsDataUrl(f);
+      if (addItemImageDataUrl) {
+        $('add-item-preview-img').src = addItemImageDataUrl;
+        $('add-item-preview')?.classList.remove('hidden');
+      }
     });
 
     $('btn-confirm-add-item')?.addEventListener('click', async () => {
@@ -1452,23 +1406,20 @@
     });
 
     // Reference portrait upload
-    $('input-fitting-ref-portrait')?.addEventListener('change', (ev) => {
+    $('input-fitting-ref-portrait')?.addEventListener('change', async (ev) => {
       const f = ev.currentTarget.files?.[0];
       if (!f) return;
-      const reader = new FileReader();
-      reader.onload = async () => {
-        const r = await apiFetch('/api/companions/' + companionId + '/visual-identity/upload-reference', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ image: String(reader.result || '') }),
-        });
-        if (r.ok) {
-          setStatus('✓ 人物锁脸参考图已更新');
-          await loadRefStatus();
-          await loadWardrobe();
-        }
-      };
-      reader.readAsDataURL(f);
+      const dataUrl = await window.XiyuUI.readFileAsDataUrl(f);
+      const r = await apiFetch('/api/companions/' + companionId + '/visual-identity/upload-reference', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image: dataUrl }),
+      });
+      if (r.ok) {
+        setStatus('✓ 人物锁脸参考图已更新');
+        await loadRefStatus();
+        await loadWardrobe();
+      }
     });
 
     // Stage 360° / 3D uploads for current hero item

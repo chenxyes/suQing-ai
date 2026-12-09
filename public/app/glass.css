@@ -636,3 +636,20 @@ html[data-theme="dark"] .xiyu-lang-toggle {
   0%, 100% { box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.55); transform: scale(1); }
   50%      { box-shadow: 0 0 0 10px rgba(244, 63, 94, 0); transform: scale(1.04); }
 }
+
+/* Shared animations & tag pills across auth/dashboard/memories/diary/playground/setup */
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes shimmer { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }
+@keyframes petal-fall {
+  0% { transform: translate3d(0,-40px,0) rotate(0deg); opacity:0; }
+  10% { opacity:.4; } 90% { opacity:.4; }
+  100% { transform: translate3d(50px,110vh,0) rotate(380deg); opacity:0; }
+}
+.spinner { animation: spin .8s linear infinite; }
+.tag-btn {
+  padding: 2px 12px; border-radius: 20px; font-size: 12px; cursor: pointer;
+  border: 1px solid #e5e5e7; background: #fff; transition: all .15s;
+}
+.tag-btn.active { background: #FFB6D9; border-color: #FFB6D9; color: #fff; font-weight: 600; }
+.tag-btn:hover:not(.active) { border-color: #FFB6D9; color: #FF8FB8; }
+html[data-theme="dark"] .tag-btn { background: #1E1E26; border-color: #32323E; color: #E2E2E8; }

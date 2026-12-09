@@ -114,7 +114,6 @@
       background: linear-gradient(110deg, transparent 30%, rgba(255,255,255,0.45) 50%, transparent 70%);
       animation: shimmer 1.6s infinite;
     }
-    @keyframes shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
     .pg-sheet {
       position: fixed; bottom: 118px; left: 50%; transform: translateX(-50%);
       width: calc(100% - 24px); max-width: 720px; z-index: 30;
@@ -162,6 +161,7 @@
     html[data-theme="dark"] .pg-pose-card.is-active .pg-pose-name { color: #FFB6D9; }
   </style>
   <script src="/app/theme.js" defer></script>
+  <script src="/app/shared.js"></script>
   <script src="/app/pose-previews.js?v=41" defer></script>
   <script src="/app/i18n.js" defer></script>
 </head>
@@ -343,26 +343,7 @@
     });
 
     // ─── 图片压缩 + 鉴权图片加载 + 灯箱 ────────────────────────────────────
-    function compressFile(file, maxEdge = 1280) {
-      return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onerror = () => reject(new Error('读取图片失败'));
-        reader.onload = () => {
-          const img = new Image();
-          img.onerror = () => resolve(String(reader.result || ''));
-          img.onload = () => {
-            const ratio = Math.min(1, maxEdge / Math.max(img.width || 1, img.height || 1));
-            const c = document.createElement('canvas');
-            c.width = Math.max(1, Math.round(img.width * ratio));
-            c.height = Math.max(1, Math.round(img.height * ratio));
-            c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-            resolve(c.toDataURL('image/jpeg', 0.88));
-          };
-          img.src = String(reader.result || '');
-        };
-        reader.readAsDataURL(file);
-      });
-    }
+    const compressFile = (file, maxEdge = 1280) => window.XiyuUI.compressImageFile(file, maxEdge, 0.88);
 
     const pgLb = document.getElementById('pg-lightbox');
     const pgLbImg = document.getElementById('pg-lb-img');
@@ -374,11 +355,7 @@
       pgLb.classList.remove('hidden');
     }
 
-    async function fetchAuthedBlob(url) {
-      const r = await fetch(url, { headers: { Authorization: 'Bearer ' + token } });
-      if (!r.ok) return '';
-      return URL.createObjectURL(await r.blob());
-    }
+    const fetchAuthedBlob = (url) => window.XiyuUI.fetchAuthedBlobUrl(url, { token });
 
     // ─── Companion & Date Mode 状态同步 ────────────────────────────────────
     let activeDateSession = null;

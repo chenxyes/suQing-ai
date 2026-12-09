@@ -88,14 +88,3 @@ export function nextSolarTerm(date = new Date()) {
   return null;
 }
 
-/**
- * 节气事实短语（注入 reality facts；白天零开销原则——只在「当日是节气」或「临近(默认 ≤2 天)」
- * 才有内容，其余返回 ''，绝不每天都报"距下个节气还 N 天"的噪声）。
- */
-export function solarTermFactLine(date = new Date(), { nearDays = 2 } = {}) {
-  const on = solarTermOnDate(date);
-  if (on) return `今天是${on.name}`;
-  const nx = nextSolarTerm(date);
-  if (nx && nx.daysUntil <= nearDays) return `快到${nx.name}了（还有${nx.daysUntil}天）`;
-  return '';
-}

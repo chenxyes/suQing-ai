@@ -33,10 +33,6 @@ export const ANTI_PLASTIC_NEGATIVES = [
   '3d render', 'cgi', 'hyperreal', 'masterpiece',
 ];
 
-/** 真实肤质锚拼成 prompt 片段。 */
-export function realisticSkinPhrase() {
-  return REALISTIC_SKIN_TERMS.join(', ');
-}
 
 /** 自检：prompt 是否命中塑料黑名单（返回命中词数组，空=干净）。smoke / 出图前断言用。 */
 export function findPlasticTerms(prompt) {

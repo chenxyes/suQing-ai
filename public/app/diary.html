@@ -28,14 +28,9 @@
     .diary-card:hover { box-shadow: 0 6px 24px rgba(255,182,217,.25); transform: translateY(-1px); }
     .diary-body { white-space: pre-wrap; line-height: 1.85; }
     .mood-chip { display:inline-block; padding:1px 10px; border-radius:999px; font-size:12px; font-weight:600; }
-    .tag-btn {
-      padding:2px 12px; border-radius:20px; font-size:12px; cursor:pointer;
-      border:1px solid #e5e5e7; background:#fff; transition:all .15s;
-    }
-    .tag-btn.active { background:#FFB6D9; border-color:#FFB6D9; color:#fff; font-weight:600; }
-    .tag-btn:hover:not(.active) { border-color:#FFB6D9; color:#FF8FB8; }
   </style>
   <script src="/app/theme.js" defer></script>
+  <script src="/app/shared.js"></script>
 </head>
 <body class="min-h-screen font-sans text-ink">
 <a href="#main-content" class="skip-link">跳到主要内容</a>
@@ -146,14 +141,7 @@ async function init() {
   loadDiary(true);
 }
 
-async function apiFetch(url, opts = {}) {
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...opts.headers },
-    ...opts,
-  });
-  if (res.status === 401) { localStorage.removeItem('xiyu_token'); location.href = '/app/auth.html'; return null; }
-  return res.json().catch(() => null);
-}
+const apiFetch = (url, opts = {}) => window.XiyuUI.apiFetchJson(url, { token, ...opts });
 
 function bindFilters() {
   document.querySelectorAll('#kindFilters .tag-btn').forEach(btn => {
@@ -408,13 +396,7 @@ async function playDiary(content, btnEl) {
   }
 }
 
-function showToast(msg) {
-  const el = document.getElementById('toast');
-  el.textContent = msg;
-  el.classList.remove('hidden');
-  clearTimeout(el._t);
-  el._t = setTimeout(() => el.classList.add('hidden'), 2400);
-}
+const showToast = (msg) => window.XiyuUI.showToast(msg, { duration: 2400 });
 
 // v1.4.2: 探测 TTS 能力
 window.__CAPS = { tts: false };

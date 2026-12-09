@@ -33,22 +33,26 @@ function bestFitSize(size, { square, portrait, landscape }) {
   return h > w ? portrait : landscape;
 }
 
+async function postImageGeneration(endpoint, key, body, label, { timeoutMs = 60_000, allowBase64 = false } = {}) {
+  const resp = await fetch(endpoint, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!resp.ok) throw new Error(`${label} HTTP ${resp.status}: ${(await resp.text()).slice(0, 200)}`);
+  const data = await resp.json();
+  if (data?.data?.[0]?.url) return data.data[0].url;
+  if (allowBase64 && data?.data?.[0]?.b64_json) return `data:image/png;base64,${data.data[0].b64_json}`;
+  throw new Error(`${label} 响应无 ${allowBase64 ? 'URL/base64' : 'URL'}`);
+}
+
 async function zhipuGenerate(prompt, size) {
   size = bestFitSize(size, { square: '1024x1024', portrait: '864x1152', landscape: '1152x864' });
   const key = process.env.ZHIPU_API_KEY;
   if (!key) throw new Error('ZHIPU_API_KEY 未配置');
   const model = process.env.IMAGE_MODEL || process.env.ZHIPU_IMAGE_MODEL || 'cogview-4';
-  const resp = await fetch('https://open.bigmodel.cn/api/paas/v4/images/generations', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, prompt, size }),
-    signal: AbortSignal.timeout(60_000),
-  });
-  if (!resp.ok) throw new Error(`Zhipu HTTP ${resp.status}: ${(await resp.text()).slice(0, 200)}`);
-  const data = await resp.json();
-  const url = data?.data?.[0]?.url;
-  if (!url) throw new Error('Zhipu 响应无 URL');
-  return url;
+  return postImageGeneration('https://open.bigmodel.cn/api/paas/v4/images/generations', key, { model, prompt, size }, 'Zhipu');
 }
 
 // ─── 通义万相（DashScope，异步任务模式） ──────────────────────────────────
@@ -101,17 +105,7 @@ async function doubaoGenerate(prompt, size) {
   if (!key) throw new Error('DOUBAO_API_KEY 未配置');
   const model = process.env.IMAGE_MODEL;
   if (!model) throw new Error('豆包图像需 IMAGE_MODEL=接入点ID');
-  const resp = await fetch('https://ark.cn-beijing.volces.com/api/v3/images/generations', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, prompt, size, response_format: 'url' }),
-    signal: AbortSignal.timeout(60_000),
-  });
-  if (!resp.ok) throw new Error(`Doubao HTTP ${resp.status}: ${(await resp.text()).slice(0, 200)}`);
-  const data = await resp.json();
-  const url = data?.data?.[0]?.url;
-  if (!url) throw new Error('Doubao 响应无 URL');
-  return url;
+  return postImageGeneration('https://ark.cn-beijing.volces.com/api/v3/images/generations', key, { model, prompt, size, response_format: 'url' }, 'Doubao');
 }
 
 // ─── 百度文心一格（千帆） ─────────────────────────────────────────────────
@@ -119,18 +113,7 @@ async function wenxinGenerate(prompt, size) {
   const key = process.env.WENXIN_API_KEY;
   if (!key) throw new Error('WENXIN_API_KEY 未配置');
   const model = process.env.IMAGE_MODEL || 'irag-1.0';
-  // 千帆 v2 OpenAI 兼容图像接口
-  const resp = await fetch('https://qianfan.baidubce.com/v2/images/generations', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, prompt, size }),
-    signal: AbortSignal.timeout(60_000),
-  });
-  if (!resp.ok) throw new Error(`Wenxin HTTP ${resp.status}: ${(await resp.text()).slice(0, 200)}`);
-  const data = await resp.json();
-  const url = data?.data?.[0]?.url;
-  if (!url) throw new Error('Wenxin 响应无 URL');
-  return url;
+  return postImageGeneration('https://qianfan.baidubce.com/v2/images/generations', key, { model, prompt, size }, 'Wenxin');
 }
 
 // ─── OpenAI DALL-E / gpt-image-1 ─────────────────────────────────────────
@@ -143,18 +126,7 @@ async function openaiGenerate(prompt, size, thirdArg = null) {
   size = /dall-e/i.test(model)
     ? bestFitSize(size, { square: '1024x1024', portrait: '1024x1792', landscape: '1792x1024' })
     : bestFitSize(size, { square: '1024x1024', portrait: '1024x1536', landscape: '1536x1024' });
-  const resp = await fetch(`${base}/images/generations`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, prompt, size, n: 1 }),
-    signal: AbortSignal.timeout(60_000),
-  });
-  if (!resp.ok) throw new Error(`OpenAI HTTP ${resp.status}: ${(await resp.text()).slice(0, 200)}`);
-  const data = await resp.json();
-  // 兼容 url 或 b64_json
-  if (data?.data?.[0]?.url) return data.data[0].url;
-  if (data?.data?.[0]?.b64_json) return `data:image/png;base64,${data.data[0].b64_json}`;
-  throw new Error('OpenAI 响应无 URL/base64');
+  return postImageGeneration(`${base}/images/generations`, key, { model, prompt, size, n: 1 }, 'OpenAI', { allowBase64: true });
 }
 
 // ─── xAI Grok Imagine（支持原生与中转；自动兼容单图编辑/文生图） ─────────────
@@ -183,141 +155,93 @@ async function xaiGenerate(prompt, size, thirdArg = null) {
     }
   }
 
-  const resp = await fetch(`${baseURL}/images/generations`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, prompt, n: 1 }),
-    signal: AbortSignal.timeout(90_000),
-  });
-  if (!resp.ok) throw new Error(`xAI HTTP ${resp.status}: ${(await resp.text()).slice(0, 200)}`);
-  const data = await resp.json();
-  if (data?.data?.[0]?.url) return data.data[0].url;
-  if (data?.data?.[0]?.b64_json) return `data:image/png;base64,${data.data[0].b64_json}`;
-  throw new Error('xAI 响应无 URL/base64');
+  return postImageGeneration(`${baseURL}/images/generations`, key, { model, prompt, n: 1 }, 'xAI', { timeoutMs: 90_000, allowBase64: true });
 }
 
-// ─── OpenRouter 聚合（图像生成走 chat completions + modalities） ──────────
-// OpenRouter 不暴露原生 /v1/images/generations，要靠图像能力的 chat 模型
-// 配合 modalities: ['image', 'text']，响应里 message.images[].image_url.url 是结果。
-// 默认 model openai/gpt-5.4-image-2（ChatGPT 最新生图）；可换 google/gemini-2.5-flash-image 等。
-// v1.10.31 fallback chain：主 model → IMAGE_MODEL_FALLBACK_1 → IMAGE_MODEL_FALLBACK_2 / 内置默认
-async function openrouterCall(prompt, size, model, refImage = null) {
-  const key = process.env.OPENROUTER_API_KEY;
-  if (!key) throw new Error('OPENROUTER_API_KEY 未配置');
-  const sizedPrompt = size ? `${prompt}\n\n[尺寸要求: ${size}]` : prompt;
-
-  // v1.10.53 + wardrobe try-on: 支持单张或多张参考图（人物定妆照 + 商品图）
-  const refList = Array.isArray(refImage) ? refImage.filter(Boolean) : (refImage ? [refImage] : []);
-  const content = refList.length
-    ? [
-        { type: 'text', text: sizedPrompt },
-        ...refList.map(url => ({ type: 'image_url', image_url: { url } })),
-      ]
-    : sizedPrompt;
-
-  const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${key}`,
-      'Content-Type': 'application/json',
-      // 开源默认用仓库地址；生产用 .env OPENROUTER_REFERRER 注入自有域名
-      'HTTP-Referer': process.env.OPENROUTER_REFERRER || 'https://github.com/dimang01/xiyu-ai',
-      'X-Title': 'xiyu-ai',
-    },
-    body: JSON.stringify({
-      model,
-      messages: [{ role: 'user', content }],
-      modalities: ['image', 'text'],
-    }),
-    signal: AbortSignal.timeout(60_000),
-  });
-  if (!resp.ok) throw new Error(`OpenRouter HTTP ${resp.status}: ${(await resp.text()).slice(0, 300)}`);
-  const data = await resp.json();
-  const msg = data?.choices?.[0]?.message;
-
-  // 主路径：message.images[]
-  const imgs = Array.isArray(msg?.images) ? msg.images : [];
-  for (const it of imgs) {
-    const u = it?.image_url?.url || it?.url || (typeof it === 'string' ? it : null);
-    if (u) return u;
-  }
-  // 备用：content 里可能是 markdown ![](url) 或直链或 base64
-  const ct = typeof msg?.content === 'string' ? msg.content : '';
-  const md = ct.match(/!\[[^\]]*\]\(([^)]+)\)/);
-  if (md) return md[1];
-  const link = ct.match(/(https?:\/\/[^\s)]+\.(?:png|jpg|jpeg|webp|gif))/i);
-  if (link) return link[1];
-  const b64 = ct.match(/data:image\/[a-z]+;base64,[A-Za-z0-9+/=]+/);
-  if (b64) return b64[0];
-
-  throw new Error(`OpenRouter 响应无图像: ${JSON.stringify(data).slice(0, 300)}`);
-}
-
-async function openrouterGenerate(prompt, size, refImage = null) {
-  const chain = [
-    process.env.IMAGE_MODEL || 'openai/gpt-5.4-image-2',
-    process.env.IMAGE_MODEL_FALLBACK_1 || 'openai/gpt-5-image-mini',
-    process.env.IMAGE_MODEL_FALLBACK_2 || 'google/gemini-2.5-flash-image',
-  ].filter((m, i, arr) => m && arr.indexOf(m) === i);  // 去重
-  let lastErr = null;
-  for (const m of chain) {
-    try {
-      const url = await openrouterCall(prompt, size, m, refImage);
-      if (chain.indexOf(m) > 0) log('warn', `[image] openrouter fallback 命中 model=${m}`);
-      return url;
-    } catch (e) {
-      lastErr = e;
-      log('warn', `[image] openrouter model=${m} 失败: ${e.message.slice(0, 120)}`);
-    }
-  }
-  throw new Error(`OpenRouter 全链失败 (${chain.length} 个 model): ${lastErr?.message || 'unknown'}`);
-}
-
-// ─── 302.ai 中转（OpenAI 兼容；图走 chat/completions+modalities，结果以托管 URL 回，
-//     由上方 openrouter 同款的 markdown / 直链解析兜住）。OpenRouter 欠费时顶上。
-async function ai302Call(prompt, size, model, refImage = null) {
-  const key = process.env.AI302_API_KEY;
-  if (!key) throw new Error('AI302_API_KEY 未配置');
+// ─── OpenRouter / 302.ai 多模态 chat/completions 生图共用底层 ────────────────
+async function callChatModalitiesImage({ endpoint, headers = {}, key, model, prompt, size, refImage = null, label, timeoutMs = 60_000 }) {
   const sizedPrompt = size ? `${prompt}\n\n[尺寸要求: ${size}]` : prompt;
   const refList = Array.isArray(refImage) ? refImage.filter(Boolean) : (refImage ? [refImage] : []);
   const content = refList.length
     ? [{ type: 'text', text: sizedPrompt }, ...refList.map(url => ({ type: 'image_url', image_url: { url } }))]
     : sizedPrompt;
-  const resp = await fetch('https://api.302.ai/v1/chat/completions', {
+
+  const resp = await fetch(endpoint, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify({ model, messages: [{ role: 'user', content }], modalities: ['image', 'text'] }),
-    signal: AbortSignal.timeout(180_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
-  if (!resp.ok) throw new Error(`302 HTTP ${resp.status}: ${(await resp.text()).slice(0, 300)}`);
+  if (!resp.ok) throw new Error(`${label} HTTP ${resp.status}: ${(await resp.text()).slice(0, 300)}`);
   const data = await resp.json();
   const msg = data?.choices?.[0]?.message;
-  const imgs = Array.isArray(msg?.images) ? msg.images : [];
-  for (const it of imgs) { const u = it?.image_url?.url || it?.url || (typeof it === 'string' ? it : null); if (u) return u; }
+  for (const it of (Array.isArray(msg?.images) ? msg.images : [])) {
+    const u = it?.image_url?.url || it?.url || (typeof it === 'string' ? it : null);
+    if (u) return u;
+  }
   const ct = typeof msg?.content === 'string' ? msg.content : '';
-  const md = ct.match(/!\[[^\]]*\]\(([^)]+)\)/); if (md) return md[1];
-  const link = ct.match(/(https?:\/\/[^\s)]+\.(?:png|jpg|jpeg|webp|gif))/i); if (link) return link[1];
-  const b64 = ct.match(/data:image\/[a-z]+;base64,[A-Za-z0-9+/=]+/); if (b64) return b64[0];
-  throw new Error(`302 响应无图像: ${JSON.stringify(data).slice(0, 300)}`);
+  const hit = ct.match(/!\[[^\]]*\]\(([^)]+)\)/)?.[1]
+    || ct.match(/(https?:\/\/[^\s)]+\.(?:png|jpg|jpeg|webp|gif))/i)?.[1]
+    || ct.match(/data:image\/[a-z]+;base64,[A-Za-z0-9+/=]+/)?.[0];
+  if (hit) return hit;
+  throw new Error(`${label} 响应无图像: ${JSON.stringify(data).slice(0, 300)}`);
 }
 
-async function ai302Generate(prompt, size, refImage = null) {
-  const chain = [
-    process.env.AI302_IMAGE_MODEL || 'gemini-2.5-flash-image',
-    process.env.AI302_IMAGE_MODEL_FALLBACK || 'gemini-2.0-flash-preview-image-generation',
-  ].filter((m, i, arr) => m && arr.indexOf(m) === i);
+async function runModalitiesChain(chainRaw, label, caller) {
+  const chain = chainRaw.filter((m, i, arr) => m && arr.indexOf(m) === i);
   let lastErr = null;
-  for (const m of chain) {
+  for (let i = 0; i < chain.length; i++) {
+    const m = chain[i];
     try {
-      const url = await ai302Call(prompt, size, m, refImage);
-      if (chain.indexOf(m) > 0) log('warn', `[image] 302 fallback 命中 model=${m}`);
+      const url = await caller(m);
+      if (i > 0) log('warn', `[image] ${label} fallback 命中 model=${m}`);
       return url;
     } catch (e) {
       lastErr = e;
-      log('warn', `[image] 302 model=${m} 失败: ${e.message.slice(0, 120)}`);
+      log('warn', `[image] ${label} model=${m} 失败: ${e.message.slice(0, 120)}`);
     }
   }
-  throw new Error(`302 全链失败: ${lastErr?.message || 'unknown'}`);
+  throw new Error(`${label} 全链失败 (${chain.length} 个 model): ${lastErr?.message || 'unknown'}`);
+}
+
+async function openrouterGenerate(prompt, size, refImage = null) {
+  const key = process.env.OPENROUTER_API_KEY;
+  if (!key) throw new Error('OPENROUTER_API_KEY 未配置');
+  return runModalitiesChain([
+    process.env.IMAGE_MODEL || 'openai/gpt-5.4-image-2',
+    process.env.IMAGE_MODEL_FALLBACK_1 || 'openai/gpt-5-image-mini',
+    process.env.IMAGE_MODEL_FALLBACK_2 || 'google/gemini-2.5-flash-image',
+  ], 'OpenRouter', (model) => callChatModalitiesImage({
+    endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+    key,
+    model,
+    prompt,
+    size,
+    refImage,
+    label: 'OpenRouter',
+    headers: {
+      'HTTP-Referer': process.env.OPENROUTER_REFERRER || 'https://github.com/dimang01/xiyu-ai',
+      'X-Title': 'xiyu-ai',
+    },
+  }));
+}
+
+async function ai302Generate(prompt, size, refImage = null) {
+  const key = process.env.AI302_API_KEY;
+  if (!key) throw new Error('AI302_API_KEY 未配置');
+  return runModalitiesChain([
+    process.env.AI302_IMAGE_MODEL || 'gemini-2.5-flash-image',
+    process.env.AI302_IMAGE_MODEL_FALLBACK || 'gemini-2.0-flash-preview-image-generation',
+  ], '302', (model) => callChatModalitiesImage({
+    endpoint: 'https://api.302.ai/v1/chat/completions',
+    key,
+    model,
+    prompt,
+    size,
+    refImage,
+    label: '302',
+    timeoutMs: 180_000,
+  }));
 }
 
 const REGISTRY = {
@@ -439,17 +363,7 @@ export function listImageProfiles({ includeBuiltinDefault = true } = {}) {
 
 export function getImageProfileCapabilities(profileId = null) {
   const pid = String(profileId || '').trim();
-  if (!pid || pid === 'default') {
-    const info = getActiveImageProvider();
-    const caps = getImageProviderCapabilities(info.id);
-    return {
-      profileId: 'default',
-      provider: info.id,
-      model: info.model,
-      editMode: caps.multiReferenceImage ? 'multi' : 'none',
-    };
-  }
-  const found = readStoredProfilesMeta().find(p => p.id === pid);
+  const found = pid && pid !== 'default' ? readStoredProfilesMeta().find(p => p.id === pid) : null;
   if (!found) {
     const info = getActiveImageProvider();
     const caps = getImageProviderCapabilities(info.id);
@@ -636,8 +550,8 @@ export async function imageGenerate(prompt, {
 
 export function getActiveImageProvider() {
   const id = active();
-  const keys = { zhipu: 'ZHIPU_API_KEY', qwen: 'QWEN_API_KEY', doubao: 'DOUBAO_API_KEY', wenxin: 'WENXIN_API_KEY', openai: 'OPENAI_API_KEY', openrouter: 'OPENROUTER_API_KEY', '302ai': 'AI302_API_KEY', xai: 'XAI_API_KEY' };
-  const key = process.env[keys[id]] || (id === 'qwen' ? process.env.DASHSCOPE_API_KEY : '');
+  const envName = PROVIDER_ENV_KEY_MAP[id];
+  const key = (envName && process.env[envName]) || (id === 'qwen' ? process.env.DASHSCOPE_API_KEY : '');
   const configured = id === 'custom' ? customProviderStatus('image').configured
     : Boolean(key?.trim() && (id !== 'doubao' || process.env.IMAGE_MODEL?.trim()));
   return { id, model: (id === 'custom' ? setting('IMAGE_MODEL') : process.env.IMAGE_MODEL) || '(默认)', configured };
