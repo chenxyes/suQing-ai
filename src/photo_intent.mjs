@@ -7,7 +7,7 @@
 
 import { extractStructuredInfo } from './ai.mjs';
 import { log } from './logger.mjs';
-import { getPoseById, listExpressions } from './pose_outfit_library.mjs';
+import { getPoseById, listPoses } from './pose_outfit_library.mjs';
 
 function normalizeText(text) {
   return String(text || '')
@@ -121,7 +121,7 @@ export function detectPhotoPromise(assistantText, userText = '') {
   if (PROMISE_NEGATE_RE.test(a)) return { promised: false, reason: '否定语境' };
   if (PROMISE_STRONG_RE.test(a)) return { promised: true, reason: '强答应（含拍照动词）' };
   if (PROMISE_WEAK_RE.test(a) && USER_WANT_LOOK_RE.test(String(userText || ''))) {
-    return { promised: true, reason: '弱答应 + 用户在要看' };
+    return { promised: true, reason: '弱答应 + 对方在要看' };
   }
   return { promised: false, reason: '' };
 }
@@ -168,66 +168,30 @@ ${recent || '(无)'}
   return /\byes\b/i.test(String(reply || '').trim());
 }
 
-// 相册操作必须在普通索图判断之前处理，避免把重发误当作一次新拍摄。
-const PHOTO_CONTEXT = /照片|自拍|合影|[图圖]片|[发發][图圖]|拍(?:一?[张張]|照|好|完|[给給]你)|[这這那]一?[张張]/;
-const ALBUM_POSES = [
-  [/靠[墙牆]/, 'lean_wall', 'leaning against a wall'],
-  [/插兜|插袋/, 'pocket_cool', 'one hand in a pocket'],
-  [/窗[边邊]|托腮/, 'window_chin', 'seated by a window, chin resting on one hand'],
-  [/回眸|回[头頭]/, 'look_back', 'looking back over one shoulder'],
-  [/比耶|[对對][镜鏡]/, 'mirror_peace', 'mirror selfie with a peace sign'],
-  [/坐[着著下姿]|坐在/, 'sitting_cafe', 'seated'],
-  [/站[着著立姿]|站在|立姿/, 'pocket_cool', 'standing'],
-];
-const ALBUM_EXPRESSIONS = [
-  [/眨眼|wink/, /眨眼|wink/i, 'a playful wink'],
-  [/大笑|露[齿齒]笑/, /大笑|露齿笑|laugh/i, 'a big laughing smile'],
-  [/微笑|笑一?下|笑[着著]|甜笑/, /微笑|甜笑|smile/i, 'a soft smile'],
-  [/酷一?[点點]|[严嚴][肃肅]|不笑/, /严肃|serious/i, 'a calm serious expression'],
-];
-
-/** Only use a catalog expression ID when the corresponding reference is installed. */
-export function detectPhotoAlbumActionSmart(userText, recentMessages = [], { hasPhotoContext = false } = {}) {
-  const text = normalizeText(userText);
-  if (!text || /表情包|[视視][频頻]|文件|文[档檔]|快[递遞]|[链鏈]接|[验驗][证證][码碼]|[电電]影|[红紅]包|[邮郵]件|[语語]音/.test(text)) return null;
-  const photoId = String(userText).match(/(?:photo_?id|照片(?:\s*id|[编編][号號])?)\s*[:：#=]?\s*([a-z0-9_-]+)/i)?.[1] || null;
-  const requestId = String(userText).match(/(?:request_?id|[请請]求(?:\s*id|[编編][号號])?)\s*[:：#=]?\s*([a-z0-9_-]+)/i)?.[1] || null;
-  // “拍一张”本身不是旧照片的上下文。姿势偏好也可以属于首次拍摄。
-  const priorPhoto = photoId || requestId || hasPhotoContext
-    || (Array.isArray(recentMessages) && recentMessages.slice(-6).some(m => PHOTO_CONTEXT.test(normalizeText(m?.content))));
-  const contextual = priorPhoto || PHOTO_CONTEXT.test(text);
-  const pose = ALBUM_POSES.find(([pattern]) => pattern.test(text));
-  const expression = ALBUM_EXPRESSIONS.find(([pattern]) => pattern.test(text));
-  let type;
-  const cancelById = (photoId || requestId) && /取消/.test(text);
-  const cancelPhoto = /(?:不用|不要|[别別]|取消)(?:再|重|重新)?(?:拍|[发發]|照片|自拍)(?=$|了|啦|吧|啊|哦|[给給]我|照片|自拍|照|[图圖]|[这這那]一?[张張]|[请請]求|photo|request)/.test(text);
-  if (cancelById || (contextual && cancelPhoto)) {
-    type = 'photo_cancel';
-  } else if (/重(?:新)?拍|[换換](?:一?[个個])?(?:姿[势勢]|角度|表情)/.test(text)
-    || ((pose || expression) && (/再拍/.test(text) || (priorPhoto && /拍一?[张張]|拍照/.test(text))))) {
-    type = 'photo_retake';
-  } else if (contextual && /重(?:新)?[发發]|再(?:[给給]我)?[发發](?!一?[张張]|[个個])|[没沒]收到|[没沒]看到[图圖照]|那[张張][发發][给給]?我/.test(text)) {
-    type = 'photo_resend';
-  } else if (/拍(?:好|完)(?:了?[没沒吗嗎]|[没沒]有)|(?:照片|自拍|合影|[图圖])呢/.test(text)
-    || (contextual && /[还還][没沒]好|好了[吗嗎没沒]|[发發]了[吗嗎没沒]|[发發]出[去来來]了[吗嗎没沒]/.test(text))) {
-    type = 'photo_status_query';
-  } else {
-    return null;
-  }
-  const entry = expression && listExpressions().find(e => expression[1].test(e.label + ' ' + e.expressionPrompt));
-  return {
-    type, photoId, requestId, poseId: pose?.[1] || null, poseHint: pose?.[2] || null,
-    expressionId: entry?.id || null, expressionHint: expression?.[2] || null,
-  };
+/** 兼容旧调用方的动作字段；没有显式编号时由状态感知分类器判定。 */
+export async function detectPhotoAlbumActionSmart(userText, recentMessages = [], { allowLlm = true, albumContext, deps } = {}) {
+  if (!String(userText || '').trim()) return null;
+  const { detectAlbumExplicitFastPath, classifyAlbumActionFallback, toAlbumAction } = await import('./photo_album_tools.mjs');
+  let call = detectAlbumExplicitFastPath(userText);
+  if (!call && allowLlm) call = await classifyAlbumActionFallback({ userText, recentMessages, albumContext, deps });
+  return call ? toAlbumAction(call) : null;
 }
 
-// “站着那张”指一类姿势，重拍用的默认姿势 ID 不应限制重发匹配。
-export function matchesAlbumPose(photo, action) {
-  if (!action.poseId || photo.pose_id === action.poseId) return true;
-  if (!['standing', 'seated'].includes(action.poseHint)) return false;
+// 只做已选定重发动作的目录检索，不用姿势词决定是否拍照。
+export function matchesAlbumPose(photo, { poseId, poseHint }) {
+  if (poseId && photo.pose_id === poseId) return true;
+  if (!poseHint || poseHint === 'none') return !poseId;
+  const hint = normalizeText(poseHint);
+  if (!hint) return false;
   const pose = getPoseById(photo.pose_id);
-  const hint = [pose?.label, pose?.descZh, pose?.posePrompt, pose?.framingPrompt, photo.prompt_summary].join(' ');
-  if (action.poseHint === 'seated') return /坐[在姿着著]|seated|sitting/i.test(hint);
-  return ['lean_wall', 'mirror_peace', 'look_back', 'side_bag'].includes(photo.pose_id)
-    || /站[在姿立着著]|立姿|standing/i.test(hint);
+  const catalogMatch = listPoses().find(p => [p.id, p.label].some(value => normalizeText(value) === hint));
+  if (catalogMatch) return pose?.id === catalogMatch.id;
+  const fields = [pose?.label, pose?.descZh, pose?.framingLabel, pose?.posePrompt, pose?.framingPrompt, photo.prompt_summary];
+  const description = fields.filter(Boolean).join(' ').toLowerCase();
+  const seated = /坐[在姿着著]|seated|sitting/;
+  if (seated.test(hint)) return seated.test(description);
+  if (/站[在姿立着著]|立姿|standing/.test(hint)) {
+    return !seated.test(description) && /站[在姿立着著]|立姿|站立|standing|stance|full.body|side.angle/.test(description);
+  }
+  return fields.some(value => value && normalizeText(value).includes(hint));
 }

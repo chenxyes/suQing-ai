@@ -96,7 +96,9 @@ jobs:
         run: node scripts/setup_ui_check.mjs
 
       - name: 聊天空回复和诊断回归
-        run: node scripts/chat_response_check.mjs
+        run: |
+          node scripts/chat_response_check.mjs
+          node scripts/chat_tool_calling_check.mjs
 
       - name: 辅助生成失败边界回归
         run: |
@@ -218,6 +220,7 @@ jobs:
       - name: 相册持久化、重发与 Web 试穿
         run: |
           node scripts/photo_album_check.mjs
+          node scripts/photo_album_tool_check.mjs
           node scripts/photo_album_web_check.mjs
           node scripts/photo_intent_check.mjs
 

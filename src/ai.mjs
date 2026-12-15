@@ -71,8 +71,8 @@ async function chatCompleteWithRetry(args, { label = 'chat' } = {}) {
       log('info', `[ai] chat_result ${JSON.stringify({ provider: result.provider, model: result.model, attempt: netAttempt + adaptiveBumps + 1, finish_reason: result.finish_reason, elapsed_ms: Date.now() - started })}`);
       return result;
     } catch (err) {
-      log('warn', `[ai] chat_failure ${JSON.stringify({ provider: err.provider, model: err.model, attempt: netAttempt + adaptiveBumps + 1, elapsed_ms: Date.now() - started, ...chatFailureMetadata(err) })}`);
       if (err.code === 'tools_unsupported') throw err;
+      log('warn', `[ai] chat_failure ${JSON.stringify({ provider: err.provider, model: err.model, attempt: netAttempt + adaptiveBumps + 1, elapsed_ms: Date.now() - started, ...chatFailureMetadata(err) })}`);
       const curFloor = Number(err.effectiveMaxTokens) || Number(currentArgs.max_tokens) || 0;
       if (currentArgs.role === 'aux' && err?.code === 'token_limit' && err.adaptiveMaxTokens > curFloor && adaptiveBumps < MAX_ADAPTIVE_BUMPS) {
         adaptiveBumps += 1;
@@ -460,10 +460,11 @@ async function runReply(personaPrompt, history, userMessage, params, ctx, { tool
     const followup = await complete(true);
     if (!isChatFallback(followup.reply)) result.reply = followup.reply;
   } catch (err) {
-    log('error', `[ai] chat 错误: ${JSON.stringify(chatFailureMetadata(err))}`);
     if (err.code === 'tools_unsupported' && !result.toolCalls.length) {
+      log('info', `[ai] chat tool fallback ${JSON.stringify(chatFailureMetadata(err))}`);
       return { ...result, reply: null, toolsUnsupported: true };
     }
+    log('error', `[ai] chat 错误: ${JSON.stringify(chatFailureMetadata(err))}`);
     if (!probe) recordAiUsageEvent({
       accountId, companionId, provider: err.provider, model: err.model, purpose,
       capability: 'chat', latencyMs: Date.now() - _t0, status: 'error',

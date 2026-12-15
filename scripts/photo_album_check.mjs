@@ -44,9 +44,33 @@ try {
       return { ok: true, status: 'accepted', clientId: 'client-' + messages.length, httpStatus: 200 };
     },
   };
-  const { firePhotoTask, routePhotoAlbumAction, recordPhotoPromise } = await import('../src/bot.mjs');
+  const { firePhotoTask, executeWechatAlbumCall, recordPhotoPromise } = await import('../src/bot.mjs');
   const job = { ...scope, ctx, contextToken: 'token', kind: 'wardrobe_tryon', deps };
-  const route = (userText, extra = {}) => routePhotoAlbumAction({ companion: { id: 1 }, job, userText, recentMessages: [], ...extra });
+  const { buildAlbumToolContext, classifyAlbumActionFallback, detectAlbumExplicitFastPath } = await import('../src/photo_album_tools.mjs');
+  // 模型输出固定，重拍、投递、状态查询与取消走生产执行器。
+  async function route(userText, { inboundImages = [], recentMessages = [] } = {}) {
+    if (inboundImages.length) return null;
+    const companion = { id: 1 };
+    const albumContext = buildAlbumToolContext({ companion, scope });
+    const explicit = detectAlbumExplicitFastPath(userText);
+    const call = explicit || await classifyAlbumActionFallback({ userText, recentMessages, albumContext, deps: {
+      extractStructuredInfo() {
+        if (['照片呢', '還沒好嗎', '拍完沒'].includes(userText)) return { action: 'photo_status' };
+        if (userText.startsWith('照片 ID: ')) return { action: 'photo_status', photo_id: userText.split(' ')[2] };
+        if (['再發一次剛才那張', '再发一次刚才那张'].includes(userText)) return { action: 'resend_photo' };
+        if (['不用发了', '算了不用發了'].includes(userText)) return { action: 'cancel_photo' };
+        if (albumContext.hasRecentContext && ['坐著拍一張', '换个姿势看看'].includes(userText)) {
+          return { action: 'retake_photo', confidence: 'high', pose_id: userText === '坐著拍一張' ? 'sitting_cafe' : 'none' };
+        }
+        return { action: 'none' };
+      },
+    } });
+    if (!call) return null;
+    const result = await executeWechatAlbumCall({ companion, job, userText, recentMessages, call, albumContext,
+      source: explicit ? 'fast_path' : 'fallback_classifier' });
+    if (!explicit && result.status === 'nothing_to_cancel') return null;
+    return result.status === 'delivered' ? '' : result.fallbackReply;
+  }
   const resend = (photoId, overrides) => deliverAlbumPhoto({
     photoId, ctx, contextToken: 'token', reason: 'manual_resend', deps: { ...deps, ...overrides },
   });
@@ -200,6 +224,8 @@ try {
   await waitFor(() => releases.length === 1);
   assert.match(await route('换个姿势看看'), /再拍/);
   const secondRetake = dao.getActiveGeneratingAlbumJob(scope);
+  assert.notEqual(firstRetake.pose_id, fresh.photo.pose_id);
+  assert.notEqual(secondRetake.pose_id, firstRetake.pose_id);
   await waitFor(() => releases.length === 2);
   releases[0](dataUrl);
   await waitFor(() => dao.getAlbumPhotoById(firstRetake.id).generation_status === 'ready');
@@ -261,6 +287,20 @@ try {
   const record = row => recordPhotoPromise(1, { userText: '拍张自拍', reason: 'timeout', photo: row });
   const selfie = { ...job, kind: 'selfie', requestId: 'late-selfie' };
   mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() - 120_000 });
+  // 工具自身只启动拍摄，planner 婉拒时由本轮主模型统一回复。
+  let planned = 0, duplicateLines = 0;
+  const toolStart = await executeWechatAlbumCall({
+    call: { name: 'take_new_photo', arguments: { confidence: 'high' } },
+    companion: recipient, binding: {}, userText: '拍张新的自拍', msg: { fromUser: 'wx', contextToken: 'token' },
+    job: { ...job, deps: { ...deps,
+      planPhotoMessage: async () => { planned++; return { shouldSendPhoto: false, declineCaption: '稍等' }; },
+      sendAndRecord: async () => { duplicateLines++; },
+    } },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(toolStart.status, 'new_photo_started');
+  assert.equal(planned, 1);
+  assert.equal(duplicateLines, 0);
   const noticesSent = [];
   let selfies = 0;
   let notifyModel;
@@ -336,11 +376,14 @@ try {
 
   // 取消和超过自动补发窗口均静默入册。
   for (const requestId of ['cancel', 'expired']) {
+    let finish;
+    const generation = new Promise(resolve => { finish = resolve; });
     const task = runAlbumPhotoJob({
       ...job, requestId, createdAt: requestId === 'expired' ? Date.now() - 600_001 : Date.now(),
-      generate: args => { assert.ok(!args.shouldUpdateCover()); return original(args); },
+      generate: async args => { await generation; assert.ok(!args.shouldUpdateCover()); return original(args); },
     });
     if (requestId === 'cancel') assert.match(await route('算了不用發了'), /不发/);
+    finish();
     const { photo: silent } = await task;
     assert.equal(silent.generation_status, 'ready');
     assert.equal(history(silent.id).length, 0);
