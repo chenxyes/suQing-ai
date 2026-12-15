@@ -15,7 +15,7 @@
  */
 
 import OpenAI from 'openai';
-import { normalizeChatResponse, boundedNumber } from '../chat_response.mjs';
+import { normalizeChatResponse, boundedNumber, parseJsonObjectSafe } from '../chat_response.mjs';
 import { log } from '../logger.mjs';
 import { getAppSetting } from '../db.mjs';
 
@@ -274,8 +274,108 @@ function shouldOmitSamplingParams(providerName, model, role) {
   return (providerName === 'deepseek' || providerName === 'openai') && isReasoningModel(model, role);
 }
 
+// Capabilities are scoped to the dispatch target, including primary/aux overrides.
+const _unsupportedToolModels = new Set();
+const TOOL_PROBE_STATUSES = [400, 422, 501];
+
+function supportsTools(provider, model) {
+  const mode = readSetting('CHAT_TOOL_CALLING_ENABLED').trim().toLowerCase();
+  return mode === 'true' || (mode !== 'false' && !_unsupportedToolModels.has(adaptiveModelKey(provider, model)));
+}
+
+export function isToolCallingSupported(role = 'primary') {
+  const { provider, model } = resolveChatTarget(role);
+  return supportsTools(provider, model);
+}
+
+export function resetToolCapabilityCache() {
+  _unsupportedToolModels.clear();
+}
+
+function toolsUnsupported(status = null) {
+  return Object.assign(new Error('chat tools_unsupported'), { code: 'tools_unsupported', retryable: false, status });
+}
+
+function providerHttpError(status, detail = '') {
+  if (TOOL_PROBE_STATUSES.includes(status)
+    && /tools?|function[_ ]?(?:call|declarations)/i.test(detail)
+    && /unsupported|not (?:support|enabled|available|allowed|implemented)|unknown|invalid|unrecognized|不支持/i.test(detail)) {
+    return toolsUnsupported(status);
+  }
+  return Object.assign(new Error('chat HTTP ' + status), { status });
+}
+
+async function checkNativeResponse(resp, tools) {
+  if (resp.ok) return;
+  if (tools?.length && TOOL_PROBE_STATUSES.includes(resp.status)) {
+    throw providerHttpError(resp.status, await resp.text());
+  }
+  await resp.body?.cancel();
+  throw providerHttpError(resp.status);
+}
+
+function openAiMessage(message) {
+  if (message.role === 'tool') {
+    return { role: 'tool', tool_call_id: message.tool_call_id, content: String(message.content || '{}') };
+  }
+  if (!message.tool_calls?.length) return message;
+  return {
+    role: 'assistant', content: message.content || null,
+    tool_calls: message.tool_calls.map(tc => ({
+      id: tc.id, type: 'function', function: { name: tc.name, arguments: JSON.stringify(tc.arguments || {}) },
+    })),
+  };
+}
+
+function anthropicMessages(messages) {
+  const history = [];
+  for (const m of messages) {
+    if (m.role === 'tool') {
+      const block = { type: 'tool_result', tool_use_id: m.tool_call_id, content: String(m.content || '{}') };
+      const prev = history.at(-1);
+      if (prev?.role === 'user' && prev.content?.[0]?.type === 'tool_result') prev.content.push(block);
+      else history.push({ role: 'user', content: [block] });
+    } else if (m.tool_calls?.length) {
+      history.push({ role: 'assistant', content: [
+        ...(m.content ? [{ type: 'text', text: m.content }] : []),
+        ...m.tool_calls.map(tc => ({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.arguments || {} })),
+      ] });
+    } else history.push(m);
+  }
+  return history;
+}
+
+function anthropicToolChoice(choice) {
+  if (choice?.function?.name) return { type: 'tool', name: choice.function.name };
+  if (choice && typeof choice === 'object') return choice;
+  return { type: choice === 'required' ? 'any' : choice || 'auto' };
+}
+
+// Filter schema keywords, never the names of the function's actual arguments.
+function sanitizeGeminiToolSchema(schema) {
+  const result = {};
+  for (const [key, value] of Object.entries(schema || {})) {
+    if (key === 'properties') {
+      result.properties = Object.fromEntries(Object.entries(value).map(([k, v]) => [k, sanitizeGeminiToolSchema(v)]));
+    } else if (key === 'items') result.items = sanitizeGeminiToolSchema(value);
+    else if (['type', 'description', 'format', 'enum', 'required', 'nullable'].includes(key)) result[key] = value;
+  }
+  return result;
+}
+
+function geminiMessage(m) {
+  if (m.role === 'tool') {
+    return { role: 'user', parts: [{ functionResponse: { name: m.name, response: parseJsonObjectSafe(m.content) } }] };
+  }
+  const parts = m.content || !m.tool_calls?.length ? [{ text: String(m.content ?? '') }] : [];
+  for (const tc of m.tool_calls || []) {
+    parts.push(tc.rawPart || { functionCall: { name: tc.name, args: tc.arguments || {} } });
+  }
+  return { role: m.role === 'assistant' ? 'model' : 'user', parts };
+}
+
 // ─── Anthropic 单独走原生协议（messages API） ─────────────────────────────
-async function anthropicChat({ system, messages, model, temperature, max_tokens, top_p, signal }) {
+async function anthropicChat({ system, messages, tools, toolChoice, model, temperature, max_tokens, top_p, signal }) {
   const entry = REGISTRY.anthropic;
   const apiKey = getApiKeyForEntry(entry);
   if (!apiKey) throw new Error('ANTHROPIC_API_KEY 未配置，请在 /app/setup.html 中填写');
@@ -294,14 +394,15 @@ async function anthropicChat({ system, messages, model, temperature, max_tokens,
       temperature,
       top_p,
       system,
-      messages,
+      messages: anthropicMessages(messages),
+      ...(tools?.length ? {
+        tools: tools.map(t => ({ name: t.name, description: t.description, input_schema: t.parameters })),
+        tool_choice: anthropicToolChoice(toolChoice),
+      } : {}),
     }),
     signal,
   });
-  if (!resp.ok) {
-    await resp.body?.cancel();
-    throw Object.assign(new Error(`Anthropic HTTP ${resp.status}`), { status: resp.status });
-  }
+  await checkNativeResponse(resp, tools);
   const data = await resp.json();
   const text = (data.content || [])
     .filter((b) => b.type === 'text')
@@ -314,7 +415,10 @@ async function anthropicChat({ system, messages, model, temperature, max_tokens,
     .join('\n')
     .trim() || null;
   return normalizeChatResponse({
-    text, reasoning, finishReason: data.stop_reason,
+    text, reasoning, finishReason: data.stop_reason, allowTools: Boolean(tools?.length),
+    toolCalls: (data.content || []).filter(b => b.type === 'tool_use').map(b => ({
+      id: b.id, name: b.name, arguments: b.input ?? {},
+    })),
     usage: {
       prompt_tokens: data.usage?.input_tokens || 0,
       completion_tokens: data.usage?.output_tokens || 0,
@@ -325,16 +429,13 @@ async function anthropicChat({ system, messages, model, temperature, max_tokens,
 // ─── Gemini 单独走原生协议（generateContent） ─────────────────────────────
 // 把 OpenAI 风格的 {system, messages:[{role, content}]} 转成 Gemini 的
 // {systemInstruction, contents:[{role:'user'|'model', parts:[{text}]}]}
-async function geminiChat({ system, messages, model, temperature, max_tokens, top_p, signal }) {
+async function geminiChat({ system, messages, tools, model, temperature, max_tokens, top_p, signal }) {
   const entry = REGISTRY.gemini;
   const apiKey = getApiKeyForEntry(entry);
   if (!apiKey) throw new Error('GEMINI_API_KEY 未配置，请在 /app/setup.html 中填写');
   const usedModel = model || process.env.CHAT_MODEL || entry.defaultModel;
 
-  const contents = (messages || []).map((m) => ({
-    role: m.role === 'assistant' ? 'model' : 'user',
-    parts: [{ text: String(m.content ?? '') }],
-  }));
+  const contents = (messages || []).map(geminiMessage);
   const body = {
     contents,
     generationConfig: {
@@ -343,6 +444,12 @@ async function geminiChat({ system, messages, model, temperature, max_tokens, to
       maxOutputTokens: max_tokens || 2000,
     },
   };
+  if (tools?.length) {
+    body.tools = [{ functionDeclarations: tools.map(t => ({
+      name: t.name, description: t.description, parameters: sanitizeGeminiToolSchema(t.parameters),
+    })) }];
+    body.toolConfig = { functionCallingConfig: { mode: 'AUTO' } };
+  }
   if (system) body.systemInstruction = { parts: [{ text: system }] };
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(usedModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -352,10 +459,7 @@ async function geminiChat({ system, messages, model, temperature, max_tokens, to
     body: JSON.stringify(body),
     signal,
   });
-  if (!resp.ok) {
-    await resp.body?.cancel();
-    throw Object.assign(new Error(`Gemini HTTP ${resp.status}`), { status: resp.status });
-  }
+  await checkNativeResponse(resp, tools);
   const data = await resp.json();
   const parts = data.candidates?.[0]?.content?.parts || [];
   const text = parts
@@ -369,6 +473,11 @@ async function geminiChat({ system, messages, model, temperature, max_tokens, to
     .join('\n')
     .trim() || null;
   return normalizeChatResponse({
+    allowTools: Boolean(tools?.length),
+    toolCalls: parts.flatMap((part, idx) => part.functionCall ? [{
+      id: part.functionCall.id || 'gemini_' + idx, name: part.functionCall.name,
+      arguments: part.functionCall.args ?? {}, rawPart: part,
+    }] : []),
     text, reasoning, finishReason: data.candidates?.[0]?.finishReason, refusal: Boolean(data.promptFeedback?.blockReason),
     usage: {
       prompt_tokens: data.usageMetadata?.promptTokenCount || 0,
@@ -427,6 +536,7 @@ function activeModel(name) {
  * @returns {Promise<{text:string, usage:{prompt_tokens,completion_tokens}}>}
  */
 export async function chatComplete({
+  tools, toolChoice,
   system,
   messages,
   // v1.2.10: 与 companions 表 DEFAULT 对齐 — 0.8 / 3000 / 0.95。
@@ -441,6 +551,8 @@ export async function chatComplete({
   const target = resolveChatTarget(effectiveRole);
   const name = target.provider;
   const model = target.model;
+  const allowTools = Boolean(tools?.length);
+  if (allowTools && !supportsTools(name, model)) throw Object.assign(toolsUnsupported(), target);
   const reasoningMode = isReasoningModel(model, effectiveRole, {
     inherited: target.inherited || (effectiveRole === 'aux' && model === activeModel(getActiveProviderName())),
   });
@@ -465,6 +577,7 @@ export async function chatComplete({
       return finalizeResult(await anthropicChat({
         system,
         messages,
+        tools, toolChoice,
         model,
         temperature,
         max_tokens: effectiveMaxTokens,
@@ -476,6 +589,7 @@ export async function chatComplete({
       return finalizeResult(await geminiChat({
         system,
         messages,
+        tools, toolChoice,
         model,
         temperature,
         max_tokens: effectiveMaxTokens,
@@ -490,8 +604,12 @@ export async function chatComplete({
           `(豆包必须填火山方舟接入点 ID)`,
       );
     }
-    const allMessages = [{ role: 'system', content: system }, ...messages];
+    const allMessages = [{ role: 'system', content: system }, ...messages.map(openAiMessage)];
     const reqBody = { model, messages: allMessages, max_tokens: effectiveMaxTokens };
+    if (allowTools) {
+      reqBody.tools = tools.map(t => ({ type: 'function', function: t }));
+      reqBody.tool_choice = toolChoice || 'auto';
+    }
     if (!shouldOmitSamplingParams(name, model, effectiveRole)) {
       reqBody.temperature = temperature;
       reqBody.top_p = top_p;
@@ -502,6 +620,7 @@ export async function chatComplete({
         { ...reqBody, stream: true },
         { signal: controller.signal },
       );
+      const fragments = new Map();
       let textAcc = '';
       let reasoningAcc = '';
       let finishReason = null;
@@ -513,6 +632,14 @@ export async function chatComplete({
         if (typeof delta?.content === 'string') textAcc += delta.content;
         if (typeof delta?.reasoning_content === 'string') reasoningAcc += delta.reasoning_content;
         else if (typeof delta?.reasoning === 'string') reasoningAcc += delta.reasoning;
+        for (const piece of delta?.tool_calls || []) {
+          const index = piece.index ?? 0;
+          const tc = fragments.get(index) || { id: '', name: '', arguments: '' };
+          if (piece.id) tc.id = piece.id;
+          tc.name += piece.function?.name || '';
+          tc.arguments += piece.function?.arguments || '';
+          fragments.set(index, tc);
+        }
         if (delta?.refusal) refusal = true;
         if (choice?.finish_reason) finishReason = choice.finish_reason;
         if (chunk?.usage) {
@@ -523,7 +650,8 @@ export async function chatComplete({
         }
       }
       return finalizeResult(normalizeChatResponse({
-        text: textAcc,
+        text: textAcc, allowTools,
+        toolCalls: [...fragments.entries()].sort(([a], [b]) => a - b).map(([, tc]) => tc),
         reasoning: reasoningAcc || null,
         finishReason,
         refusal,
@@ -539,7 +667,10 @@ export async function chatComplete({
       ? msg.reasoning_content
       : (typeof msg?.reasoning === 'string' ? msg.reasoning : null);
     return finalizeResult(normalizeChatResponse({
-      text: msg?.content,
+      text: msg?.content, allowTools,
+      toolCalls: (msg?.tool_calls || []).map(tc => ({
+        id: tc.id, name: tc.function?.name, arguments: tc.function?.arguments,
+      })),
       reasoning: rawReasoning,
       finishReason: resp.choices?.[0]?.finish_reason,
       refusal: Boolean(msg?.refusal),
@@ -548,7 +679,15 @@ export async function chatComplete({
         completion_tokens: resp.usage?.completion_tokens || 0,
       },
     }));
-  } catch (error) {
+  } catch (caught) {
+    // SDK exceptions may contain raw upstream bodies. Discard them before leaving this boundary.
+    const error = caught instanceof OpenAI.APIError && Number.isInteger(caught.status)
+      ? providerHttpError(caught.status, allowTools ? String(caught.message) : '')
+      : caught;
+    if (allowTools && error.code === 'tools_unsupported') {
+      _unsupportedToolModels.add(adaptiveModelKey(name, model));
+      if (_unsupportedToolModels.size > 200) _unsupportedToolModels.delete(_unsupportedToolModels.values().next().value);
+    }
     Object.assign(error, snapshot, { effectiveMaxTokens });
     if (error?.code === 'token_limit') {
       const nextBudget = computeNextAdaptiveMaxTokens(effectiveMaxTokens, {
