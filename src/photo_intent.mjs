@@ -192,15 +192,19 @@ export function detectPhotoAlbumActionSmart(userText, recentMessages = [], { has
   if (!text || /表情包|[视視][频頻]|文件|文[档檔]|快[递遞]|[链鏈]接|[验驗][证證][码碼]|[电電]影|[红紅]包|[邮郵]件|[语語]音/.test(text)) return null;
   const photoId = String(userText).match(/(?:photo_?id|照片(?:\s*id|[编編][号號])?)\s*[:：#=]?\s*([a-z0-9_-]+)/i)?.[1] || null;
   const requestId = String(userText).match(/(?:request_?id|[请請]求(?:\s*id|[编編][号號])?)\s*[:：#=]?\s*([a-z0-9_-]+)/i)?.[1] || null;
-  const contextual = photoId || requestId || hasPhotoContext || PHOTO_CONTEXT.test(text)
+  // “拍一张”本身不是旧照片的上下文。姿势偏好也可以属于首次拍摄。
+  const priorPhoto = photoId || requestId || hasPhotoContext
     || (Array.isArray(recentMessages) && recentMessages.slice(-6).some(m => PHOTO_CONTEXT.test(normalizeText(m?.content))));
+  const contextual = priorPhoto || PHOTO_CONTEXT.test(text);
   const pose = ALBUM_POSES.find(([pattern]) => pattern.test(text));
   const expression = ALBUM_EXPRESSIONS.find(([pattern]) => pattern.test(text));
   let type;
-  if (/(?:不用|不要|[别別]|取消)(?:再|重|重新)?(?:拍|[发發]|照片|自拍)/.test(text) && (contextual || /拍/.test(text))) {
+  const cancelById = (photoId || requestId) && /取消/.test(text);
+  const cancelPhoto = /(?:不用|不要|[别別]|取消)(?:再|重|重新)?(?:拍|[发發]|照片|自拍)(?=$|了|啦|吧|啊|哦|[给給]我|照片|自拍|照|[图圖]|[这這那]一?[张張]|[请請]求|photo|request)/.test(text);
+  if (cancelById || (contextual && cancelPhoto)) {
     type = 'photo_cancel';
   } else if (/重(?:新)?拍|[换換](?:一?[个個])?(?:姿[势勢]|角度|表情)/.test(text)
-    || ((pose || expression) && /拍一?[张張]|拍照|再拍/.test(text))) {
+    || ((pose || expression) && (/再拍/.test(text) || (priorPhoto && /拍一?[张張]|拍照/.test(text))))) {
     type = 'photo_retake';
   } else if (contextual && /重(?:新)?[发發]|再(?:[给給]我)?[发發](?!一?[张張]|[个個])|[没沒]收到|[没沒]看到[图圖照]|那[张張][发發][给給]?我/.test(text)) {
     type = 'photo_resend';

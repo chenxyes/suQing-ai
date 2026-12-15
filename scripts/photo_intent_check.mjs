@@ -32,7 +32,11 @@ assert.ok(matchesAlbumPose({ pose_id: 'lean_wall' }, standing));
 assert.ok(!matchesAlbumPose({ pose_id: 'sitting_cafe' }, standing));
 assert.ok(matchesAlbumPose({ pose_id: 'window_chin' }, action('再发坐着那张')));
 assert.ok(!matchesAlbumPose({ pose_id: 'window_chin' }, action('再发靠墙那张')));
-const seated = action('坐著微笑拍一張');
+for (const text of ['靠墙拍一张', '穿这个坐着拍一张', '微笑拍照', '别拍马屁了', '不要拍桌子', '先别拍了']) {
+  assert.equal(action(text), null, text);
+}
+for (const text of ['别拍马屁了', '不要拍桌子', '别发脾气']) assert.equal(action(text, recent), null, text);
+const seated = action('坐著微笑拍一張', recent);
 assert.equal(seated.poseId, 'sitting_cafe');
 assert.match(seated.expressionHint, /smile/);
 assert.equal(seated.expressionId, null);

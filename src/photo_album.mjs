@@ -134,6 +134,7 @@ export async function runAlbumPhotoJob(options) {
 
 async function executeJob(photo, { generate, onProgress, ctx, contextToken, deps = {}, reason }) {
   const started = Date.now();
+  const hardTimeoutMs = Number(process.env.PHOTO_TRYON_HARD_TIMEOUT_MS) || 300_000;
   const shouldUpdateCover = () => {
     const current = getAlbumPhotoById(photo.id);
     return current?.generation_status === 'generating' && !current.is_superseded &&
@@ -145,11 +146,11 @@ async function executeJob(photo, { generate, onProgress, ctx, contextToken, deps
       expired = true;
       reject(new Error('album_generation_timeout'));
     }
-    hardTimer = setTimeout(expire, Number(process.env.PHOTO_TRYON_HARD_TIMEOUT_MS) || 300_000);
+    hardTimer = setTimeout(expire, hardTimeoutMs);
     function onTwoPass() {
       if (expired) return;
       clearTimeout(hardTimer);
-      hardTimer = setTimeout(expire, Math.max(1, 360_000 - (Date.now() - started)));
+      hardTimer = setTimeout(expire, Math.max(1, Math.max(hardTimeoutMs, 360_000) - (Date.now() - started)));
     }
     if (onProgress) progressTimer = setTimeout(async () => {
       try {
@@ -177,8 +178,6 @@ async function executeJob(photo, { generate, onProgress, ctx, contextToken, deps
     const { width, height } = await sharp(result.filePath).metadata();
     ready = markAlbumPhotoReady(photo.id, { ...result, width, height });
     if (!ready) throw new Error('album_job_removed');
-    insertPhotoLog(photo.companion_id, { file: path.basename(result.filePath), width, height,
-      category: result.category || photo.kind, shotMode: ready.shot_mode, aspect: ready.aspect });
   } catch (e) {
     markAlbumPhotoFailed(photo.id, { errorMessage: e.message });
     throw e;
@@ -186,6 +185,10 @@ async function executeJob(photo, { generate, onProgress, ctx, contextToken, deps
     clearTimeout(progressTimer);
     clearTimeout(hardTimer);
   }
+  try {
+    insertPhotoLog(photo.companion_id, { file: path.basename(result.filePath), width: ready.width, height: ready.height,
+      category: result.category || photo.kind, shotMode: ready.shot_mode, aspect: ready.aspect });
+  } catch (e) { log('warn', '[Album] photo log: ' + e.message); }
   const delivery = ready.auto_send && !ready.is_superseded && withinWindow(ready)
     ? await deliverAlbumPhoto({ photoId: ready.id, ctx, contextToken, deps, reason: reason || (noticed ? 'auto_makeup' : 'initial') })
     : null;
