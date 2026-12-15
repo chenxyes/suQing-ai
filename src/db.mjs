@@ -340,12 +340,22 @@ export function supersedeActiveAlbumJobsAndCreate(job) {
 }
 
 export function cancelActiveAlbumAutoSend({ companionId, recipientId, botId, requestId = null }) {
-  return getDb().prepare(`
-    UPDATE companion_photo_album SET auto_send=0, updated_at=?
-    WHERE companion_id=? AND recipient_id=? AND bot_id=? AND (? IS NULL OR request_id=?)
-      AND auto_send=1 AND is_superseded=0 AND generation_status IN ('generating','ready','degraded_ready')
-      AND NOT EXISTS (SELECT 1 FROM companion_photo_deliveries WHERE photo_id=companion_photo_album.id AND status='accepted')
-  `).run(Date.now(), companionId, recipientId, botId, requestId, requestId).changes;
+  const db = getDb();
+  return db.transaction(() => {
+    const cancelled = db.prepare(`
+      UPDATE companion_photo_album SET auto_send=0, updated_at=?
+      WHERE companion_id=? AND recipient_id=? AND bot_id=? AND (? IS NULL OR request_id=?)
+        AND auto_send=1 AND is_superseded=0 AND generation_status IN ('generating','ready','degraded_ready')
+        AND NOT EXISTS (SELECT 1 FROM companion_photo_deliveries WHERE photo_id=companion_photo_album.id AND status='accepted')
+      RETURNING promise_loop_id
+    `).all(Date.now(), companionId, recipientId, botId, requestId, requestId);
+    const dismiss = db.prepare(`
+      UPDATE companion_open_loops SET status='dismissed', updated_at=CURRENT_TIMESTAMP
+      WHERE id=? AND companion_id=? AND loop_kind='her_promise' AND status='open'
+    `);
+    for (const row of cancelled) if (row.promise_loop_id) dismiss.run(row.promise_loop_id, companionId);
+    return cancelled.length;
+  })();
 }
 
 export function linkAlbumPromise(id, loopId) {
@@ -4141,13 +4151,14 @@ export function saveOpenLoop({ companionId, title, dueAt = null, emotionalWeight
   title = replaceUserWording(pf.text, _alias);
   if (expectedFollowup) expectedFollowup = replaceUserWording(redactSensitiveInfo(String(expectedFollowup)), _alias);
   const db = getDb();
-  // 防重复：同 companion 最近 7 天内的相同 title 视为重复（轻量去重）
+  // 同一时段可能答应过多张照片，拍摄请求之间不能共用一笔承诺。
   const existing = db.prepare(`
     SELECT id FROM companion_open_loops
     WHERE companion_id = ? AND title = ? AND status = 'open' AND due_at IS ? AND loop_kind = ?
+      AND (loop_kind <> 'her_promise' OR source_message_id IS ?)
       AND datetime(created_at) > datetime('now', '-7 days')
     LIMIT 1
-  `).get(companionId, title, dueAt, loopKind);
+  `).get(companionId, title, dueAt, loopKind, sourceMessageId);
   if (existing) return existing.id;
   const info = db.prepare(`
     INSERT INTO companion_open_loops (companion_id, title, due_at, emotional_weight, expected_followup, source_message_id, loop_kind, promise_payload)
@@ -4207,6 +4218,13 @@ export function listDueHerPromises(companionId, { now = new Date().toISOString()
       SELECT * FROM companion_open_loops
       WHERE companion_id = ? AND loop_kind = 'her_promise' AND status = 'open'
         AND (due_at IS NULL OR due_at <= ?)
+        -- 重启后状态未知的旧任务只等待人工确认，不能阻塞下一个到期承诺。
+        AND NOT EXISTS (
+          SELECT 1 FROM companion_photo_album AS photo
+          WHERE photo.companion_id = companion_open_loops.companion_id
+            AND photo.promise_loop_id = companion_open_loops.id
+            AND photo.generation_status = 'unknown' AND photo.is_superseded = 0
+        )
       ORDER BY created_at ASC LIMIT 3
     `).all(companionId, now);
   } catch { return []; }

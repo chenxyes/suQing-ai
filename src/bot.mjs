@@ -32,17 +32,19 @@ import {
   upsertShaping, listShaping,
   claimMessage, clearProactiveUnanswered,
   getOpenRelationshipEvent,
-  saveOpenLoop,   // v1.21.5: 照片承诺改期写 her_promise open_loop
+  listAlbumCandidates, findLatestAlbumCandidate, listRecentAlbumPoseIds, cancelActiveAlbumAutoSend, getWardrobeItem,
+  linkAlbumPromise, getAlbumPhotoById, hasAcceptedDelivery, saveOpenLoop,   // v1.21.5: 照片承诺改期写 her_promise open_loop
   getActiveCurrentWorks,   // v1.21.4 PR-W2: current_works 表达层注入
   getActiveLifeStates,     // v1.22 PR-L1: #317 四档身体事件闸查档案
 } from './db.mjs';
-import { runAlbumPhotoJob, normalizeOutfitSnapshot } from './photo_album.mjs';
-import { getWardrobeTryonItems, buildWardrobePromptBlock, buildTryonPhotoPlan, handleInboundWardrobeTurn, generateWardrobeTryonImage } from './wardrobe.mjs';
+import { listPoses } from './pose_outfit_library.mjs';
+import { deliverAlbumPhoto, runAlbumPhotoJob, normalizeOutfitSnapshot } from './photo_album.mjs';
+import { generateOutfitTryonImage, getWardrobeTryonItems, buildWardrobePromptBlock, buildTryonPhotoPlan, handleInboundWardrobeTurn, generateWardrobeTryonImage } from './wardrobe.mjs';
 import {
   buildPresenceModeHint,
   buildDateSessionPromptBlock,
   handleInboundDateTurn,
-  generateDatePhoto,
+  generateDatePhoto, getFreshActiveDateSession,
 } from './date_mode.mjs';
 import { buildSystemPrompt, buildFirstTurnHint } from './companion.mjs';
 import { syncUpdateCompanionState, extractAndSaveMemories, extractAndUpdateUserProfile, consumePendingCelebration, detectUserConfession, detectCompanionConfession, detectIntimacyOvereach, canAcceptConfession, daysSinceMeet, DAYS_TO_LOVER } from './memory.mjs';
@@ -62,9 +64,9 @@ import { tryAchievement } from './achievements.mjs';
 import { getEmotionStateWithDefaults, updateEmotionFromUserMessage, updateEmotionFromAssistantReply, buildEmotionPromptHint, getMissingLevel, getNeglectStage, buildReunionHint } from './emotion_state.mjs';
 import { getActivePeriodContext, isPeriodHeavyWindow, isPmsActive } from './life_state.mjs';   // v1.22 PR-L3 经期情绪路由
 import { escalationLevel, escalationDirective } from './escalation.mjs';
-import { detectPhotoIntentSmart, detectPhotoPromise, hasUnsafePhotoContent } from './photo_intent.mjs';
+import { detectPhotoAlbumActionSmart, matchesAlbumPose, detectPhotoIntentSmart, detectPhotoPromise, hasUnsafePhotoContent } from './photo_intent.mjs';
 import { detectMinorSmart, activateSafeMode } from './minor_guard.mjs';
-import { getPhotoGateState, planPhotoMessage } from './photo_planner.mjs';
+import { getPhotoLimits, getPhotoGateState, planPhotoMessage } from './photo_planner.mjs';
 import { sendCompanionPhoto } from './photo_sender.mjs';
 import { recordUserReplied } from './proactive_engine.mjs';
 import { updateEventsFromTurn } from './event_memory.mjs';
@@ -121,17 +123,23 @@ function nextMorningIso() {
   return sh.toISOString();
 }
 // her_promise 落账：承诺拍但当下没兑现 → 记 open_loop，proactive 到点补发
-function recordPhotoPromise(companionId, { userText, scene, reason }) {
+export function recordPhotoPromise(companionId, { userText, scene, reason, photo }) {
   try {
-    saveOpenLoop({
+    if (photo) {
+      photo = getAlbumPhotoById(photo.id);
+      if (!photo?.auto_send || photo.is_superseded || photo.promise_loop_id || hasAcceptedDelivery(photo.id)) return;
+    }
+    const loopId = saveOpenLoop({
+      sourceMessageId: photo?.request_id,
       companionId,
       title: '答应给他拍张照片（还没发）',
       dueAt: nextMorningIso(),
       emotionalWeight: 6,
       expectedFollowup: '补拍补发那张照片',
       loopKind: 'her_promise',
-      promisePayload: JSON.stringify({ userText: String(userText || '').slice(0, 200), scene: scene || '', reason: reason || '', promisedAt: new Date().toISOString() }),
+      promisePayload: JSON.stringify({ request_id: photo?.request_id, userText: String(userText || '').slice(0, 200), scene: scene || '', reason: reason || '', promisedAt: new Date().toISOString() }),
     });
+    if (photo && loopId) linkAlbumPromise(photo.id, loopId);
     log('info', `[Bot] 照片承诺写入 her_promise open_loop companion=${companionId} reason=${reason || ''}`);
   } catch (e) {
     // #263 纪律：承诺落账失败必须响（不然又成"说了不做"且无痕）
@@ -162,16 +170,25 @@ const inflightPhoto = new Set();
 // （proactive 到点补拍补发）。silentOnDecline（promise 桥接路径）：她已在回复里答应过，
 // 不补发额外 ack，但拒绝/失败若可改期同样写 her_promise，把"说了不做"变成"改天补"。
 // 调用方负责先 inflightPhoto.add()；fire-and-forget，finally 删锁。
-function withTimeout(promise, ms, label) {
-  return Promise.race([
-    promise,
-    new Promise((_, rej) => setTimeout(() => rej(new Error(`${label} timeout ${ms}ms`)), ms)),
-  ]);
+async function withTimeout(promise, ms, onTimeout) {
+  // 超时只登记承诺，继续等待原任务持久化并投递。
+  const timer = setTimeout(onTimeout, ms);
+  try { return await promise; }
+  finally { clearTimeout(timer); }
 }
 
 function firePhotoTask({ ctx, msg, botId, photoCompanion, binding, userText, companion, gate, silentOnDecline = false }) {
   const photoTaskCtx = { ctx, msg, botId, photoCompanion, binding, userText, companion };
   const cid = photoTaskCtx.companion.id;
+  const id = randomUUID();
+  const albumJob = {
+    id, companionId: cid, recipientId: msg.fromUser, botId, ctx, contextToken: msg.contextToken,
+    requestId: msg.msgId || id, triggerMessageId: msg.msgId,
+  };
+  const defer = reason => {
+    const photo = getAlbumPhotoById(id);
+    if (photo) recordPhotoPromise(cid, { userText, scene: companion.current_scene, reason, photo });
+  };
   const sendLine = async (text) => {
     if (!text) return;
     await sendAndRecord(photoTaskCtx.ctx, photoTaskCtx.msg.fromUser, text, photoTaskCtx.msg.contextToken);
@@ -218,6 +235,7 @@ function firePhotoTask({ ctx, msg, botId, photoCompanion, binding, userText, com
           context: photoTaskCtx.ctx,
           contextToken: photoTaskCtx.msg.contextToken,
           activity: photoTaskCtx.companion.current_scene || '',
+          albumJob: { ...albumJob, promptSummary: plan.imagePrompt?.slice(0, 600), onProgress: () => albumProgress(albumJob) },
           imagePrompt: plan.imagePrompt,
           caption: plan.caption,
           trigger: 'user_request',
@@ -226,12 +244,14 @@ function firePhotoTask({ ctx, msg, botId, photoCompanion, binding, userText, com
           aspect: plan.aspect,
           shotMode: plan.shotMode,
           maintainIdentity: plan.maintainIdentity !== false,
-        }), PHOTO_GEN_TIMEOUT_MS, 'photo gen');
+        }), PHOTO_GEN_TIMEOUT_MS, () => defer('timeout'));
       } catch (genErr) {
         // #263 纪律：兑现失败必须响（进错误签名段）
         log('error', `[PhotoPromise] 兑现失败 companion=${cid}: ${genErr.message} → 改期兜底 + her_promise`);
+        const failed = getAlbumPhotoById(id);
+        if (failed?.is_superseded || !failed?.auto_send || getActiveWechatBinding(msg.fromUser, botId)?.companion_id !== cid) return;
+        defer('gen_failed');
         await sendLine(pickPhotoDefer());
-        recordPhotoPromise(cid, { userText: photoTaskCtx.userText, scene: photoTaskCtx.companion.current_scene, reason: 'gen_failed' });
         return;
       }
 
@@ -240,8 +260,8 @@ function firePhotoTask({ ctx, msg, botId, photoCompanion, binding, userText, com
         if (captionText) {
           await sleep(plan.delayCaptionMs || randInt(700, 1400));
           // v1.20.1: caption 尽力而为——配额不够直接放弃，图自己会说话。
-          if (peekSendQuota(photoTaskCtx.botId)) {
-            await sendAndRecord(photoTaskCtx.ctx, photoTaskCtx.msg.fromUser, captionText, photoTaskCtx.msg.contextToken);
+          if (peekSendQuota(photoTaskCtx.botId) && getActiveWechatBinding(msg.fromUser, botId)?.companion_id === cid) {
+            await sendAndRecord(photoTaskCtx.ctx, photoTaskCtx.msg.fromUser, captionText, photoTaskCtx.msg.contextToken, { _allowQueue: false });
           } else {
             log('info', `[Bot] photo caption 撞限速 → 放弃不排队 companion=${cid}`);
             captionText = '';
@@ -252,15 +272,16 @@ function firePhotoTask({ ctx, msg, botId, photoCompanion, binding, userText, com
         return;
       }
 
+      if (!result.delivery || result.delivery.status.startsWith('skipped_')) return;
       // send 失败（已承诺过 ack）→ 改期兜底 + her_promise（#263：必须响）
       log('error', `[PhotoPromise] send 失败 companion=${cid} code=${result.code || 'unknown'} error=${result.error || ''} → 改期兜底`);
+      defer('send_failed:' + result.code);
       await sendLine(pickPhotoDefer());
-      recordPhotoPromise(cid, { userText: photoTaskCtx.userText, scene: photoTaskCtx.companion.current_scene, reason: `send_failed:${result.code || 'unknown'}` });
     } catch (e) {
       log('error', `[PhotoPromise] async photo task error companion=${cid}: ${e.message}`);
-      if (!silentOnDecline) {
+      if (!silentOnDecline && !hasAcceptedDelivery(id)) {
         try { await sendLine(pickPhotoDefer()); } catch (e2) { log('warn', `[Bot] photo defer send also failed: ${e2.message}`); }
-        recordPhotoPromise(cid, { userText: photoTaskCtx.userText, scene: photoTaskCtx.companion.current_scene, reason: 'task_error' });
+        defer('task_error');
       }
     } finally {
       inflightPhoto.delete(cid);
@@ -656,6 +677,141 @@ export async function handleMessage(rawMsg, botContext = {}) {
   }
 }
 
+function albumProgress({ ctx, recipientId, contextToken }) {
+  return sendAndRecord(ctx, recipientId, '还在找角度呢，等我一下呀', contextToken, { _allowQueue: false });
+}
+
+function startDateShot(companion, job, session, options) {
+  return runAlbumPhotoJob({
+    ...job, kind: 'date_photo', activity: session?.title || '约会合影',
+    onProgress: () => albumProgress(job),
+    generate: async () => {
+      const shot = await generateDatePhoto(companion, session, { ...options, albumManaged: true, includeUser: true });
+      if (!shot.ok) throw new Error(shot.error || 'date_generation_failed');
+      return { ...shot, caption: shot.hasUserRef
+        ? '好啦，咱俩的双人约会合影拍好咯～'
+        : '好啦，我也来打卡同框一下～（发张你的正面照并说“这是我的照片”，下次就能咱俩双人同框啦）' };
+    },
+  });
+}
+
+async function finishAlbumShot(companion, job, task) {
+  try {
+    const { photo, delivery } = await task;
+    if (!delivery?.ok) return;
+    const { ctx, recipientId, botId, contextToken } = job;
+    if (photo.caption && peekSendQuota(botId) && getActiveWechatBinding(recipientId, botId)?.companion_id === companion.id) {
+      await (job.deps?.sendAndRecord || sendAndRecord)(ctx, recipientId, photo.caption, contextToken, { _allowQueue: false });
+    }
+    saveConversationTurn(companion.id, 'assistant', '[已发送照片] ' + (photo.caption || photo.activity || ''), companion.chat_mode_active);
+  } catch (e) {
+    log('warn', '[Album] 拍照失败: ' + e.message);
+  }
+}
+
+function startReplacement(companion, target, action, job) {
+  const date = target.kind === 'date_photo';
+  const scenery = target.kind === 'scenery';
+  const poses = listPoses({ kind: date ? 'couple' : 'solo' });
+  const recent = new Set(listRecentAlbumPoseIds({
+    companionId: companion.id, recipientId: job.recipientId, botId: job.botId,
+  }));
+  const explicit = poses.find(p => p.id === action.poseId)
+    || (action.poseId && poses.find(p => matchesAlbumPose({ pose_id: p.id }, action)));
+  const pose = scenery ? null : explicit || (action.type === 'photo_resend'
+    ? poses.find(p => p.id === target.pose_id) : poses.find(p => !recent.has(p.id)));
+  const preference = {
+    poseId: pose?.id, expressionId: action.expressionId || (action.type === 'photo_resend' ? target.expression_id : null),
+    expressionHint: action.expressionHint,
+  };
+  const options = {
+    ...job, ...preference, kind: target.kind, requestId: target.request_id, retake: true,
+    promiseLoopId: target.promise_loop_id, aspect: target.aspect, shotMode: target.shot_mode,
+    activity: target.activity, promptSummary: target.prompt_summary,
+    onProgress: () => albumProgress(job),
+  };
+  if (date) return startDateShot(companion, options, getFreshActiveDateSession(companion.id), preference);
+  if (scenery || target.kind === 'selfie') {
+    return sendCompanionPhoto({
+      companion: { ...companion, wechat_user_id: job.recipientId }, context: job.ctx, contextToken: job.contextToken,
+      albumJob: options, force: true, activity: target.activity, aspect: target.aspect,
+      shotMode: pose?.shotMode || target.shot_mode, expressionId: preference.expressionId,
+      imagePrompt: [target.prompt_summary, pose?.posePrompt, action.poseHint, action.expressionHint].filter(Boolean).join(', '),
+    });
+  }
+  const items = JSON.parse(target.item_ids_json).map(id => getWardrobeItem(companion.id, id));
+  if (!items.length || items.some(item => !item)) return null;
+  return runAlbumPhotoJob({
+    ...options, itemIds: items.map(item => item.id), comboKey: target.combo_key,
+    generate: ({ shouldUpdateCover, onTwoPass }) => generateOutfitTryonImage(companion, items, {
+      ...preference, shouldUpdateCover, onTwoPass, preferFullBody: target.kind === 'today_ootd',
+    }, job.deps),
+  });
+}
+
+const readyPhoto = row => ['ready', 'degraded_ready'].includes(row.generation_status);
+
+// 只在当前人设、微信号和机器人内查找。返回 null 让普通聊天继续，空串表示图片已处理。
+export async function routePhotoAlbumAction({ companion, job, userText, recentMessages }) {
+  const scope = { companionId: companion.id, recipientId: job.recipientId, botId: job.botId };
+  const latest = findLatestAlbumCandidate(scope);
+  const action = detectPhotoAlbumActionSmart(userText, recentMessages, {
+    hasPhotoContext: !!latest && (latest.generation_status === 'generating' || Date.now() - latest.created_at < 600_000),
+  });
+  if (!action || hasUnsafePhotoContent(userText)) return null;
+  if (action.type === 'photo_cancel') {
+    const selected = action.photoId && getAlbumPhotoById(action.photoId);
+    if (action.photoId && (!selected || selected.companion_id !== companion.id ||
+        selected.recipient_id !== job.recipientId || selected.bot_id !== job.botId)) return '没找到你说的那张照片呢';
+    cancelActiveAlbumAutoSend({ ...scope, requestId: selected?.request_id || action.requestId });
+    return '好呀，那我先不发啦';
+  }
+  const retake = action.type === 'photo_retake';
+  if (!latest && retake && !action.photoId && !action.requestId) return null;
+  const explicit = action.photoId || action.requestId || (!retake && action.poseId);
+  const target = explicit ? listAlbumCandidates({ ...scope, limit: -1, includeSuperseded: !retake }).find(row =>
+    (!action.photoId || row.id === action.photoId) &&
+    (!action.requestId || [row.request_id, row.trigger_message_id].includes(action.requestId)) &&
+    (retake || matchesAlbumPose(row, action))) : latest;
+  if (!target) return '没找到你说的那张照片呢';
+  if (!getPhotoLimits().sendEnabled) return '现在还发不了照片呢';
+  if (!retake) {
+    const status = action.type === 'photo_status_query';
+    const request = target.is_superseded || action.photoId ? [target]
+      : listAlbumCandidates({ ...scope, requestId: target.request_id, limit: -1 });
+    if (request.some(row => row.generation_status === 'generating')) {
+      return target.auto_send ? pickPhotoBusyReply() : '还在拍，按你说的先不发哦';
+    }
+    const ready = request.filter(readyPhoto);
+    const pending = ready.filter(row => !hasAcceptedDelivery(row.id));
+    if (status && !pending.length) {
+      if (ready.length) return '刚刚发过啦，没收到的话我再发一次？';
+      return target.generation_status === 'unknown' ? '上次拍到一半断了，我没法确认拍好了没' : '那张没拍成功呢';
+    }
+    if (status && !target.auto_send) return '拍好了，按你说的先留着哦';
+    const candidates = status ? pending : [...pending, ...ready.filter(row => !pending.includes(row))];
+    if (!status && !action.photoId && !target.is_superseded) {
+      const history = listAlbumCandidates({ ...scope, kind: target.kind, comboKey: target.combo_key,
+        poseId: target.pose_id, expressionId: target.expression_id, shotMode: target.shot_mode, limit: -1 });
+      candidates.push(...history.filter(row => readyPhoto(row) && row.request_id !== target.request_id && row.aspect === target.aspect));
+    }
+    for (const row of candidates) {
+      const sent = await deliverAlbumPhoto({ ...job, photoId: row.id, reason: 'manual_resend' });
+      if (sent.ok) return '';
+      if (sent.code !== 'asset_missing') return '这次没发出去，稍后再试试吧';
+    }
+    if (status || !candidates.length || target.is_superseded || target.generation_status === 'unknown') return '那张没找到原图，要我重新拍一张吗？';
+  }
+  const gate = getPhotoGateState({ companion: { ...companion, wechat_user_id: job.recipientId } });
+  if (gate.reasons.some(reason => reason !== 'cooldown') || escalationLevel(userText, recentMessages).level >= 2) {
+    return '这会儿不方便重拍，晚点再试吧';
+  }
+  const task = startReplacement(companion, target, action, job);
+  if (!task) return '这套衣服没找全，暂时拍不了呢';
+  void finishAlbumShot(companion, job, task);
+  return retake ? '好呀，我再拍一张' : '原图找不到了，我再拍一张';
+}
+
 // v1.10.53: 单轮回复处理（photo-intent + 文本回复管线）。由 burst flush 合并后调用，
 // COALESCE 关闭时直接调用。msg 为 shim，保留移植代码里的 msg.fromUser/.contextToken 写法。
 async function processUserTurn({ companion, binding, ctx, botId, fromUser, contextToken, triggerMessageId, userText, userParts = null, inboundImages = [], _mergeDepth = 0 }) {
@@ -669,6 +825,18 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
   // v1.16.x: 用户开口了 → 清零"未回连发"计数，主动消息刹车解除
   try { clearProactiveUnanswered(companion.id); } catch {}
   try {
+    const job = { companionId: companion.id, recipientId: fromUser, ctx, botId, contextToken, triggerMessageId };
+    const albumReply = await routePhotoAlbumAction({
+      companion, job, userText,
+      recentMessages: stripCurrentTurnFromHistory(getRecentHistory(fromUser, botId, 8), userParts || [userText]),
+    });
+    if (albumReply !== null) {
+      saveConversationTurn(companion.id, 'user', userText, companion.chat_mode_active);
+      if (!albumReply || await sendAndRecord(ctx, fromUser, albumReply, contextToken, { _allowQueue: false })) {
+        saveConversationTurn(companion.id, 'assistant', albumReply || '[已发送照片]', companion.chat_mode_active);
+      }
+      return;
+    }
     // ── 数字衣橱：发图送礼/试穿/下单/换穿识别（fail-open，绝不阻断正常对话）──
     let wardrobeOutcome = null;
     try {
@@ -1301,71 +1469,31 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
       const snapshot = normalizeOutfitSnapshot(getWardrobeTryonItems(companion.id, tryonItem));
       const ootd = wardrobeOutcome.intent === 'today_ootd_photo' || wardrobeOutcome.intent === 'autonomous_style';
       inflightPhoto.add(companion.id);
-      runAlbumPhotoJob({
-        companionId: companion.id, recipientId: fromUser, botId, ctx, contextToken, triggerMessageId,
+      const task = runAlbumPhotoJob({
+        ...job,
         requestId: triggerMessageId || randomUUID(), kind: ootd ? 'today_ootd' : 'wardrobe_tryon',
         itemIds: snapshot.itemIds, comboKey: snapshot.comboKey,
         poseId: wardrobeOutcome.poseId, expressionId: wardrobeOutcome.expressionId,
         activity: tryonPlan.activity, caption: tryonPlan.caption, aspect: tryonPlan.aspect, shotMode: tryonPlan.shotMode,
-        onProgress: () => sendAndRecord(ctx, fromUser, '还在找角度呢，等我一下呀', contextToken, { _allowQueue: false }),
+        onProgress: () => albumProgress(job),
         generate: ({ shouldUpdateCover, onTwoPass }) => generateWardrobeTryonImage(companion, tryonItem, {
           items: snapshot.items, poseId: wardrobeOutcome.poseId, expressionId: wardrobeOutcome.expressionId,
           preferFullBody: ootd, shouldUpdateCover, onTwoPass,
         }),
-      }).then(async ({ photo, delivery }) => {
-        if (!delivery?.ok) return;
-        if (photo.caption && peekSendQuota(botId)) await sendAndRecord(ctx, fromUser, photo.caption, contextToken, { _allowQueue: false });
-        saveConversationTurn(companion.id, 'assistant', '[已发送今日穿搭照片] ' + (photo.caption || tryonItem.name), companion.chat_mode_active);
-      }).catch(e => log('warn', '[Wardrobe] 试穿返图异常: ' + e.message))
-        .finally(() => inflightPhoto.delete(companion.id));
+      });
+      finishAlbumShot(companion, job, task).finally(() => inflightPhoto.delete(companion.id));
     } else if ((dateOutcome?.triggerCyberPhoto || dateOutcome?.triggerDatePhoto) && !inflightPhoto.has(companion.id) && !hasUnsafePhotoContent(userText)) {
       const cyber = dateOutcome.triggerCyberPhoto;
       const dateShot = dateOutcome.triggerDatePhoto;
-      const photoCompanion = { ...companion, wechat_user_id: msg.fromUser };
       inflightPhoto.add(companion.id);
-      (async () => {
-        try {
-          const genOut = await withTimeout(generateDatePhoto(companion, dateOutcome.activeSession || null, {
-            mode: cyber ? 'cyber_group' : (dateShot?.mode || 'date_scene'),
-            sceneImageBuffer: cyber?.sceneImageBuffer || null,
-            sceneMime: cyber?.sceneMime || 'image/jpeg',
-            includeUser: true,
-            userText,
-          }), PHOTO_GEN_TIMEOUT_MS, 'date couple photo gen');
-          if (!genOut?.ok || !genOut.filePath) {
-            log('warn', `[DateMode] 微信约会合影生成失败 companion=${companion.id} err=${genOut?.error || 'unknown'}`);
-            return;
-          }
-          const caption = genOut.hasUserRef
-            ? '好啦，咱俩的双人约会合影拍好咯～'
-            : '好啦，我也来打卡同框一下～（发张你的正面照并说“这是我的照片”，下次就能咱俩双人同框啦）';
-          const res = await withTimeout(sendCompanionPhoto({
-            companion: photoCompanion,
-            user: { ...binding, wechat_user_id: msg.fromUser },
-            context: ctx,
-            contextToken: msg.contextToken,
-            activity: dateOutcome.activeSession?.title || '约会合影',
-            caption,
-            trigger: cyber ? 'cyber_group_photo' : 'date_couple_photo',
-            source: 'request',
-            aspect: cyber ? '1:1' : '3:4',
-            preGeneratedImagePath: genOut.filePath,
-            force: true,
-          }), PHOTO_GEN_TIMEOUT_MS, 'date couple photo send');
-          if (res?.ok) {
-            if (res.caption && peekSendQuota(botId)) {
-              await sleep(randInt(700, 1400));
-              await sendAndRecord(ctx, msg.fromUser, res.caption, msg.contextToken);
-            }
-            saveConversationTurn(companion.id, 'assistant', res.caption || '[约会合影]', companion.chat_mode_active);
-            log('info', `[DateMode] 微信约会合影已发送 companion=${companion.id} hasUserRef=${genOut.hasUserRef}`);
-          }
-        } catch (e) {
-          log('warn', `[DateMode] 微信约会合影异常 companion=${companion.id}: ${e.message}`);
-        } finally {
-          inflightPhoto.delete(companion.id);
-        }
-      })();
+      const task = startDateShot(companion, {
+        ...job, requestId: triggerMessageId || randomUUID(), aspect: cyber ? '1:1' : '3:4',
+      }, dateOutcome.activeSession, {
+        mode: cyber ? 'cyber_group' : (dateShot?.mode || 'date_scene'),
+        sceneImageBuffer: cyber?.sceneImageBuffer || null,
+        sceneMime: cyber?.sceneMime || 'image/jpeg', userText,
+      });
+      finishAlbumShot(companion, job, task).finally(() => inflightPhoto.delete(companion.id));
     }
 
     // ── 异步后处理（不阻塞主流程）───────────────────────────────────────────

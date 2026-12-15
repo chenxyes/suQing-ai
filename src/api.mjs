@@ -3953,6 +3953,21 @@ router.get('/companions/:id/wardrobe', requireAuth, async (req, res) => {
   });
 });
 
+// Web 保持同步返回，封面仍只由试穿引擎维护，不绑定微信收件人。
+async function runWebTryon(companion, items, options, kind = 'wardrobe_tryon') {
+  const { runAlbumPhotoJob, normalizeOutfitSnapshot } = await import('./photo_album.mjs');
+  const { generateOutfitTryonImage } = await import('./wardrobe.mjs');
+  const { itemIds, comboKey } = normalizeOutfitSnapshot(items);
+  const { result } = await runAlbumPhotoJob({
+    companionId: companion.id, sourceChannel: 'web', autoSend: false, kind,
+    itemIds, comboKey, poseId: options.poseId, expressionId: options.expressionId,
+    generate: ({ shouldUpdateCover, onTwoPass }) => generateOutfitTryonImage(companion, items, {
+      ...options, primaryItemId: items[0].id, shouldUpdateCover, onTwoPass,
+    }),
+  });
+  return result;
+}
+
 // POST /api/companions/:id/wardrobe/stylist-pick — 由苏晴作为衣橱主理人自己决定穿搭与姿势，并可选自动拍 OOTD
 router.post('/companions/:id/wardrobe/stylist-pick', requireAuth, async (req, res) => {
   const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
@@ -3971,14 +3986,11 @@ router.post('/companions/:id/wardrobe/stylist-pick', requireAuth, async (req, re
     let tryonError = null;
     if (autoTryon) {
       try {
-        const { generateOutfitTryonImage } = await import('./wardrobe.mjs');
-        tryonOut = await generateOutfitTryonImage(c, picked.items, {
-          primaryItemId: picked.items[0].id,
-          filePrefix: picked.items.length > 1 ? 'outfit' : `tryon_${picked.items[0].id}`,
+        tryonOut = await runWebTryon(c, picked.items, {
           poseId: picked.pose?.id || null,
           expressionId: picked.expression?.id || null,
           preferFullBody: true,
-        });
+        }, 'today_ootd');
       } catch (e) {
         tryonError = e.message;
         log('warn', `[API] stylist-pick tryon failed companion=${id}: ${e.message}`);
@@ -4834,7 +4846,7 @@ router.post('/companions/:id/wardrobe/outfit-tryon', requireAuth, async (req, re
       : [];
     const targetItems = rawIds.length > 0
       ? rawIds.map(itemId => getWardrobeItem(id, itemId)).filter(Boolean)
-      : listWardrobeItems(id, { status: 'wearing', limit: 30 });
+      : listWardrobeItems(id, { status: 'wearing', limit: 24 });
     if (!targetItems.length) {
       return err(res, '请先穿上或勾选至少一件藏品再拍叠穿照', 400);
     }
@@ -4843,9 +4855,7 @@ router.post('/companions/:id/wardrobe/outfit-tryon', requireAuth, async (req, re
     const imageProfileId = typeof req.body?.image_profile_id === 'string' && req.body.image_profile_id.trim()
       ? req.body.image_profile_id.trim()
       : null;
-    const { generateOutfitTryonImage } = await import('./wardrobe.mjs');
-    const result = await generateOutfitTryonImage(c, targetItems, {
-      primaryItemId: targetItems[0].id,
+    const result = await runWebTryon(c, targetItems, {
       filePrefix: 'outfit',
       poseId,
       expressionId,
@@ -4899,8 +4909,11 @@ router.post('/companions/:id/wardrobe/:itemId/tryon', requireAuth, async (req, r
     const imageProfileId = typeof req.body?.image_profile_id === 'string' && req.body.image_profile_id.trim()
       ? req.body.image_profile_id.trim()
       : null;
-    const { generateWardrobeTryonImage } = await import('./wardrobe.mjs');
-    const result = await generateWardrobeTryonImage(c, item, { composeWithWearing, poseId, expressionId, preferFullBody, imageProfileId });
+    const { getWardrobeTryonItems } = await import('./wardrobe.mjs');
+    const result = await runWebTryon(c, getWardrobeTryonItems(id, item, composeWithWearing), {
+      filePrefix: `tryon_${item.id}`,
+      poseId, expressionId, preferFullBody, imageProfileId,
+    });
     return ok(res, {
       item: result.item,
       items: result.items,
@@ -5227,17 +5240,29 @@ router.post('/api/companions/:id/date-mode/end', requireAuth, async (req, res) =
   }
 });
 
+async function runWebDatePhoto(companion, session, options) {
+  const { runAlbumPhotoJob } = await import('./photo_album.mjs');
+  const { generateDatePhoto } = await import('./date_mode.mjs');
+  const { result } = await runAlbumPhotoJob({
+    companionId: companion.id, sourceChannel: 'web', autoSend: false, kind: 'date_photo',
+    poseId: options.poseId, expressionId: options.expressionId, activity: session?.title || '约会合影',
+    aspect: options.sceneImageBuffer ? '1:1' : '3:4',
+    generate: () => generateDatePhoto(companion, session, options),
+  });
+  return result;
+}
+
 // POST /api/companions/:id/date-mode/photo
 router.post('/companions/:id/date-mode/photo', requireAuth, async (req, res) => {
   const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
   const c = requireOwnedCompanion(req, res, id); if (!c) return;
   try {
-    const { getFreshActiveDateSession, generateDatePhoto } = await import('./date_mode.mjs');
+    const { getFreshActiveDateSession } = await import('./date_mode.mjs');
     const session = getFreshActiveDateSession(id);
     if (!session) return err(res, '请先开启约会剧场再拍约会打卡照', 400);
     const poseId = typeof req.body?.pose_id === 'string' && req.body.pose_id.trim() ? req.body.pose_id.trim() : null;
     const expressionId = typeof req.body?.expression_id === 'string' && req.body.expression_id.trim() ? req.body.expression_id.trim() : null;
-    const out = await generateDatePhoto(c, session, {
+    const out = await runWebDatePhoto(c, session, {
       mode: 'date_scene',
       includeUser: req.body?.include_user !== false,
       userText: typeof req.body?.note === 'string' ? req.body.note : '',
@@ -5270,11 +5295,11 @@ router.post('/companions/:id/date-mode/cyber-photo', requireAuth, async (req, re
     return err(res, '环境照大小需在 8MB 以内', 400);
   }
   try {
-    const { getFreshActiveDateSession, generateDatePhoto } = await import('./date_mode.mjs');
+    const { getFreshActiveDateSession } = await import('./date_mode.mjs');
     const session = getFreshActiveDateSession(id);
     const poseId = typeof req.body?.pose_id === 'string' && req.body.pose_id.trim() ? req.body.pose_id.trim() : null;
     const expressionId = typeof req.body?.expression_id === 'string' && req.body.expression_id.trim() ? req.body.expression_id.trim() : null;
-    const out = await generateDatePhoto(c, session, {
+    const out = await runWebDatePhoto(c, session, {
       mode: 'cyber_group',
       sceneImageBuffer: sceneBuf,
       sceneMime: match[1].toLowerCase(),

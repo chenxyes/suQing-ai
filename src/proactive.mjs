@@ -15,6 +15,7 @@ import {
   recordProactiveSentTimestamp, getProactiveLastSent, markWindowLastCallSent, bumpProactiveUnanswered,
   getCompanionPreferencesForPrompt,
   listDueOpenLoops, markOpenLoopFollowedUp,  // v1.8.0 #5
+  listAlbumCandidates, hasAcceptedDelivery,
   listDueHerPromises, markHerPromiseDelivered,  // v1.21.5 照片承诺改期履约
 
   getRecentSafetyRisk,                        // v1.9.0 #1
@@ -54,7 +55,8 @@ import { classifyIntent, topicKey, recentIntentEvents, trailingAckStreak, isInte
 import { buildLongTermDigest, ensureScheduleForCompanion } from './plan_tasks.mjs';
 import { parseStickerMarkers, buildStickerPromptHint, hasStickers } from './stickers.mjs';
 import { uploadFile, readMediaBuffer } from './media.mjs';
-import { getPhotoGateState, planPhotoMessage } from './photo_planner.mjs';
+import { deliverAlbumPhoto } from './photo_album.mjs';
+import { getPhotoGateState, getPhotoLimits, planPhotoMessage } from './photo_planner.mjs';
 import { sendCompanionPhoto } from './photo_sender.mjs';
 import { safeOutboundReply, scrubPhotoImpersonation, scrubFabricatedIllness, scrubPeriodDisclosure } from './moderation.mjs';
 import { log } from './logger.mjs';
@@ -1287,12 +1289,48 @@ export async function sendScenePhotoManually(companion) {
   return sendScenePhoto(companion, ctx);
 }
 
-// v1.21.5 (PR-B item 3)：her_promise 改期履约——到点补拍补发。她当初答应却没拍成，
-// 现在条件好了真拍一张 + "喏 补给你的"。任一环失败留 open（下 tick 重试）；
-// 成功 markHerPromiseDelivered。绝不无声——失败进 [ERROR]（#263）。
-async function deliverPhotoPromiseMakeup(companion, ctx, promise) {
+// 每分钟的巡检可能重叠。相同承诺只允许一个巡检进入异步规划和补拍。
+const pendingPhotoPromises = new Set();
+
+export async function deliverPhotoPromiseMakeup(companion, ctx, promise, deps = {}) {
+  if (pendingPhotoPromises.has(promise.id)) return;
+  pendingPhotoPromises.add(promise.id);
+  try {
+    return await fulfillPhotoPromise(companion, ctx, promise, deps);
+  } finally {
+    pendingPhotoPromises.delete(promise.id);
+  }
+}
+
+async function fulfillPhotoPromise(companion, ctx, promise, deps) {
+  if (!companion.wechat_user_id || !ctx.botId || promise.companion_id !== companion.id) return;
   let payload = {};
-  try { payload = JSON.parse(promise.promise_payload || '{}'); } catch {}
+  try { payload = JSON.parse(promise.promise_payload || '{}') || {}; }
+  catch { log('warn', '[PhotoPromise] 无法解析承诺内容，按原请求编号检查相册'); }
+  // 未进入过拍摄流程的旧承诺也需要稳定的请求 ID，防止补拍成功但投递失败后再次扣费。
+  const originalRequestId = payload.request_id || promise.source_message_id;
+  const requestId = originalRequestId || 'promise:' + promise.id;
+  const scope = { companionId: companion.id, recipientId: companion.wechat_user_id, botId: ctx.botId, requestId };
+  const photos = listAlbumCandidates({ ...scope, limit: -1 });
+  if (photos.some(photo => hasAcceptedDelivery(photo.id))) {
+    markHerPromiseDelivered(promise.id);
+    return;
+  }
+  // 已有关联而当前绑定下查不到照片时，不可将旧对话的承诺转给新接收者。
+  if (originalRequestId && !photos.length) return;
+  if (!getPhotoLimits().sendEnabled || photos.some(row => !row.auto_send ||
+      row.generation_status === 'generating' || row.generation_status === 'unknown')) return;
+  for (const photo of photos) {
+    if (!['ready', 'degraded_ready'].includes(photo.generation_status)) continue;
+    const delivery = await deliverAlbumPhoto({ photoId: photo.id, ctx, reason: 'promise_makeup', deps });
+    if (delivery.ok) {
+      markHerPromiseDelivered(promise.id);
+      return;
+    }
+    // 网络故障和限流只能重试投递，不可触发新生图。
+    if (delivery.code !== 'asset_missing') return;
+  }
+  if (Number(getActiveWechatBinding(scope.recipientId, scope.botId)?.companion_id) !== companion.id) return;
   const gate = getPhotoGateState({ companion, source: 'proactive', trigger: 'promise_makeup' });
   if (!gate.allowed) {
     log('info', `[Proactive] her_promise 补发：照片门闩未过 companion=${companion.id} reason=${gate.reasons.join(',')}（留 open 下次重试）`);
@@ -1316,9 +1354,17 @@ async function deliverPhotoPromiseMakeup(companion, ctx, promise) {
     log('info', `[Proactive] her_promise 补发：planner 仍判不可行 companion=${companion.id} reason=${plan.reason}（留 open）`);
     return;
   }
+  // 规划过程中可能已经手动重发、重拍或取消。
+  const latest = listAlbumCandidates({ ...scope, limit: 1 })[0];
+  if (latest?.id !== photos[0]?.id || (latest && (!latest.auto_send || hasAcceptedDelivery(latest.id)))) return;
   const makeupCaption = ['喏 补给你的', '欸 上次答应你的 拍好了', '给你补上 上次没拍成的'][Math.floor(Math.random() * 3)];
   const result = await sendCompanionPhoto({
     companion, context: ctx,
+    albumJob: {
+      ...scope, ctx, sourceChannel: 'proactive', reason: 'promise_makeup', promiseLoopId: promise.id,
+      promptSummary: plan.imagePrompt?.slice(0, 600),
+      retake: !!latest, deps,
+    },
     imagePrompt: plan.imagePrompt,
     caption: makeupCaption,
     trigger: 'proactive', source: 'promise_makeup',
@@ -1450,6 +1496,10 @@ async function sendScenePhoto(companion, ctx) {
   const result = await sendCompanionPhoto({
     companion,
     context: ctx,
+    albumJob: {
+      companionId: companion.id, recipientId: companion.wechat_user_id, botId: ctx.botId, ctx,
+      sourceChannel: 'proactive', promptSummary: plan.imagePrompt?.slice(0, 600),
+    },
     imagePrompt: plan.imagePrompt,
     caption: plan.caption,
     trigger: 'proactive',

@@ -12,11 +12,13 @@ Object.assign(process.env, {
   PHOTO_VISUAL_IDENTITY_DIR: join(root, 'visuals'), PHOTO_VISUAL_IDENTITY_ENABLED: '0',
   PHOTO_PROGRESS_NOTICE_MS: '50000', PHOTO_TRYON_HARD_TIMEOUT_MS: '300000',
   PHOTO_AUTO_SEND_WINDOW_MS: '600000', R2_ENDPOINT: '', WEATHER_LIVE_ENABLED: '0',
-  IMAGE_PROVIDER: 'openrouter', IMAGE_MAX_REFS: '4',
+  PHOTO_SEND_ENABLED: '1', PHOTO_DAILY_LIMIT_PER_COMPANION: '0', OPENROUTER_API_KEY: 'fixture', IMAGE_BEAUTIFY_ENABLED: 'false', IMAGE_PROVIDER: 'openrouter', IMAGE_MAX_REFS: '4',
 });
 
+const cwd = process.cwd();
 let db;
 try {
+  process.chdir(root);
   const dao = await import('../src/db.mjs');
   const wardrobe = await import('../src/wardrobe.mjs');
   const { runAlbumPhotoJob, deliverAlbumPhoto, recoverPhotoAlbumOnStartup } = await import('../src/photo_album.mjs');
@@ -32,6 +34,7 @@ try {
   const ctx = { botId: 'bot', token: 'fixture' };
   const uploads = [], messages = [];
   const deps = {
+    sendAndRecord: async () => true,
     async uploadFile(options) {
       uploads.push(options);
       return { item: { type: 2 } };
@@ -41,7 +44,9 @@ try {
       return { ok: true, status: 'accepted', clientId: 'client-' + messages.length, httpStatus: 200 };
     },
   };
+  const { routePhotoAlbumAction, recordPhotoPromise } = await import('../src/bot.mjs');
   const job = { ...scope, ctx, contextToken: 'token', kind: 'wardrobe_tryon', deps };
+  const route = userText => routePhotoAlbumAction({ companion: { id: 1 }, job, userText, recentMessages: [] });
   const resend = (photoId, overrides) => deliverAlbumPhoto({
     photoId, ctx, contextToken: 'token', reason: 'manual_resend', deps: { ...deps, ...overrides },
   });
@@ -72,6 +77,7 @@ try {
   const attached = [];
   for (let i = 0; i < 3; i++) {
     assert.equal(dao.getActiveGeneratingAlbumJob(scope).request_id, 'slow');
+    assert.ok(await route(['照片呢', '還沒好嗎', '拍完沒'][i]));
     attached.push(runAlbumPhotoJob(slow));
   }
   mock.timers.tick(54_999);
@@ -89,7 +95,7 @@ try {
 
   // 3. 五次重发不另存原图、不追加生成日志、禁止进入通用重试队列。
   const files = readdirSync(root);
-  for (let i = 0; i < 5; i++) assert.ok((await resend(photo.id)).ok);
+  for (let i = 0; i < 5; i++) assert.equal(await route('再發一次剛才那張'), '');
   assert.equal(generated, 1);
   assert.equal(history(photo.id).filter(row => row.reason === 'manual_resend' && row.status === 'accepted').length, 5);
   assert.equal(db.prepare('SELECT count(*) AS n FROM companion_photo_log').get().n, 1);
@@ -110,7 +116,9 @@ try {
   assert.equal(history(retry.id)[0].http_status, 429);
   assert.equal(dao.hasAcceptedDelivery(retry.id), false);
   assert.deepEqual(readFileSync(dao.getAlbumPhotoById(retry.id).file_path), png);
-  assert.ok((await resend(retry.id)).ok);
+  assert.equal(await route('照片呢'), '');
+  assert.equal(dao.hasAcceptedDelivery(retry.id), true);
+  assert.equal((await route('照片呢')).includes('发过'), true);
 
   // 6. 区分原图双端缺失、临时故障、成功从 R2 恢复。
   rmSync(photo.file_path);
@@ -131,7 +139,7 @@ try {
   const render = ({ shouldUpdateCover, onTwoPass }, generateImage, outfit = [items[0]]) =>
     wardrobe.generateOutfitTryonImage(companion, outfit, { autoExpression: false, shouldUpdateCover, onTwoPass },
       { generateImage });
-  const pair = { ...job, requestId: 'race' };
+  const pair = { ...job, requestId: 'race', itemIds: [items[0].id] };
   let unblock;
   const pending = new Promise(resolve => { unblock = resolve; });
   const oldTask = runAlbumPhotoJob({ ...pair, poseId: 'old', generate: args => render(args, () => pending) });
@@ -139,7 +147,18 @@ try {
   assert.throws(() => dao.createAlbumPhotoJob(pair), { code: 'SQLITE_CONSTRAINT_UNIQUE' });
   assert.throws(() => dao.supersedeActiveAlbumJobsAndCreate({ ...pair, id: old.id }));
   assert.equal(dao.getActiveGeneratingAlbumJob(scope).id, old.id);
-  const fresh = await runAlbumPhotoJob({ ...pair, retake: true, poseId: 'new', generate: args => render(args, () => dataUrl) });
+  let replacements = 0;
+  deps.generateImage = async () => { replacements++; return dataUrl; };
+  const answer = await route('坐著拍一張');
+  assert.match(answer, /再拍/);
+  const fresh = { photo: dao.findLatestAlbumCandidate(scope) };
+  assert.equal(fresh.photo.pose_id, 'sitting_cafe');
+  // 等待后台重拍完成，不让旧版本提前解锁。
+  const until = Date.now() + 5_000;
+  while (!dao.hasAcceptedDelivery(fresh.photo.id) && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 10));
+  fresh.photo = dao.getAlbumPhotoById(fresh.photo.id);
+  assert.equal(replacements, 1);
+  delete deps.generateImage;
   unblock(dataUrl);
   const stale = await oldTask;
   assert.equal(stale.photo.generation_status, 'ready');
@@ -159,6 +178,7 @@ try {
   const before = messages.length;
   recoverPhotoAlbumOnStartup();
   assert.equal(dao.getAlbumPhotoById(interrupted.id).generation_status, 'unknown');
+  assert.match(await route('照片 ID: ' + interrupted.id + ' 呢，拍完沒'), /断了/);
   assert.equal(messages.length, before);
   assert.deepEqual(dao.listUndeliveredReadyAlbumPhotos(scope).map(row => row.id), [ready.id]);
   assert.ok((await resend(ready.id)).ok);
@@ -194,26 +214,129 @@ try {
   assert.deepEqual(readFileSync(partial.photo.file_path), png);
   assert.equal(dao.hasAcceptedDelivery(partial.photo.id), true);
 
+  // 12. 自拍软超时写承诺；即使巡检与生图重叠，也只能兑现一次。
+  const { deliverPhotoPromiseMakeup } = await import('../src/proactive.mjs');
+  const recipient = { ...companion, wechat_user_id: 'wx' };
+  const due = () => dao.listDueHerPromises(1, { now: '2099-01-01T00:00:00.000Z' });
+  const record = row => recordPhotoPromise(1, { userText: '拍张自拍', reason: 'timeout', photo: row });
+  const selfie = { ...job, kind: 'selfie', requestId: 'late-selfie' };
+  mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const { sendCompanionPhoto } = await import('../src/photo_sender.mjs');
+  let selfies = 0;
+  let notifyModel;
+  const started = new Promise(resolve => { notifyModel = resolve; });
+  mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url === dataUrl) return new Response(png);
+    if (url !== 'https://openrouter.ai/api/v1/chat/completions' || !JSON.parse(options.body).modalities?.includes('image')) {
+      throw new Error('offline');
+    }
+    selfies++;
+    notifyModel();
+    await new Promise(resolve => setTimeout(resolve, 120_000));
+    return Response.json({ choices: [{ message: { images: [dataUrl] } }] });
+  });
+  const late = sendCompanionPhoto({
+    companion: recipient, context: ctx, force: true, shotMode: 'SELFIE',
+    imagePrompt: 'A natural selfie in a light blue sweater by a sunny window',
+    albumJob: { ...selfie, onProgress: record },
+  });
+  await Promise.race([started, late]);
+  assert.equal(selfies, 1);
+  mock.timers.tick(50_000);
+  const [promise] = due();
+  assert.equal(JSON.parse(promise.promise_payload).request_id, selfie.requestId);
+  assert.equal(dao.getActiveGeneratingAlbumJob(scope).promise_loop_id, promise.id);
+  const other = dao.createAlbumPhotoJob({ ...selfie, requestId: 'cancel-selfie' });
+  record(other);
+  assert.equal(due().length, 2, '同一时刻的两项拍摄承诺不能合并');
+  dao.cancelActiveAlbumAutoSend({ ...scope, requestId: other.request_id });
+  assert.deepEqual(due().map(row => row.id), [promise.id]);
+  dao.markAlbumPhotoReady(other.id, original({ photo: other }));
+  await deliverPhotoPromiseMakeup(recipient, ctx, promise, deps);
+  assert.equal(dao.listAlbumCandidates(selfie).length, 1);
+  mock.timers.tick(70_000);
+  const delivered = await late;
+  mock.timers.reset();
+  assert.equal(delivered.photo.kind, 'selfie');
+  assert.deepEqual(readFileSync(delivered.photo.file_path), png);
+  assert.equal(selfies, 1);
+  assert.ok(delivered.delivery.ok);
+  assert.equal(due().length, 0);
+  assert.equal(db.prepare('SELECT status FROM companion_open_loops WHERE id=?').get(promise.id).status, 'resolved');
+  // 模拟 accepted 落库后、承诺结案前进程中断。下次巡检须直接结案。
+  db.prepare("UPDATE companion_open_loops SET status='open' WHERE id=?").run(promise.id);
+  await deliverPhotoPromiseMakeup(recipient, ctx, due()[0], deps);
+  assert.equal(due().length, 0);
+  assert.equal(history(delivered.photo.id).length, 1);
+  // 中途重启的承诺不得触发自动补拍，也不能挡住下一笔承诺。
+  const lost = dao.createAlbumPhotoJob({ ...selfie, requestId: 'lost' });
+  record(lost);
+  assert.equal(due().length, 1);
+  recoverPhotoAlbumOnStartup();
+  assert.equal(due().length, 0);
+  // 未曾投递的成品走纯投递，重叠巡检不重复发送。
+  const owed = dao.createAlbumPhotoJob({ ...selfie, requestId: 'owed' });
+  record(owed);
+  dao.markAlbumPhotoReady(owed.id, original({ photo: owed }));
+  const [unfulfilled] = due();
+  await Promise.all([1, 2].map(() => deliverPhotoPromiseMakeup(recipient, ctx, unfulfilled, deps)));
+  assert.deepEqual(history(owed.id).map(row => row.reason), ['promise_makeup']);
+  assert.equal(dao.hasAcceptedDelivery(owed.id), true);
+  assert.equal(selfies, 1, '承诺巡检不应重复生图');
+  assert.equal(due().length, 0);
+
   // 取消和超过自动补发窗口均静默入册。
   for (const requestId of ['cancel', 'expired']) {
     const task = runAlbumPhotoJob({
       ...job, requestId, createdAt: requestId === 'expired' ? Date.now() - 600_001 : Date.now(),
       generate: args => { assert.ok(!args.shouldUpdateCover()); return original(args); },
     });
-    if (requestId === 'cancel') assert.equal(dao.cancelActiveAlbumAutoSend({ ...scope, requestId }), 1);
+    if (requestId === 'cancel') assert.match(await route('算了不用發了'), /不发/);
     const { photo: silent } = await task;
     assert.equal(silent.generation_status, 'ready');
     assert.equal(history(silent.id).length, 0);
   }
+  // 单轮硬超时不会释放过期结果去覆盖封面，双轮延长至 360 秒。
+  mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  let release;
+  const timeout = runAlbumPhotoJob({
+    ...job, requestId: 'hard-limit', generate: args => new Promise(resolve => {
+      release = () => {
+        assert.ok(!args.shouldUpdateCover());
+        resolve(original(args));
+      };
+    }),
+  });
+  await Promise.resolve();
+  const cutoff = dao.getActiveGeneratingAlbumJob(scope);
+  mock.timers.tick(300_000);
+  await assert.rejects(timeout, /album_generation_timeout/);
+  assert.equal(dao.getAlbumPhotoById(cutoff.id).generation_status, 'gen_failed');
+  release();
+  const double = runAlbumPhotoJob({
+    ...job, requestId: 'extended-limit', generate: async args => {
+      args.onTwoPass();
+      await new Promise(resolve => setTimeout(resolve, 330_000));
+      return original(args);
+    },
+  });
+  await Promise.resolve();
+  mock.timers.tick(330_000);
+  assert.ok((await double).delivery.ok);
+  mock.timers.reset();
+  assert.ok(!readdirSync(root).includes(cutoff.id + '.png'));
+  assert.equal(history(cutoff.id).length, 0);
   assert.throws(() => dao.deleteCompanionForAccount(2, 1), { code: 'FORBIDDEN' });
   const deleted = dao.deleteCompanionForAccount(1, 1);
   assert.ok(deleted.albumAssets.includes(photo.file_path));
   assert.ok(deleted.albumAssets.includes('r2://' + photo.r2_key));
   assert.ok(deleted.cleaned.companion_photo_deliveries > 0);
   assert.equal(dao.getAlbumPhotoById(photo.id), null);
-  console.log('photo album: scenarios 1–11, cancellation, expiry and deletion passed');
+  console.log('photo album: scenarios 1–12, cancellation, expiry and deletion passed');
 } finally {
   mock.timers.reset();
+  mock.restoreAll();
   db?.close();
+  process.chdir(cwd);
   rmSync(root, { recursive: true, force: true });
 }

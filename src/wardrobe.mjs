@@ -257,7 +257,9 @@ export function getWardrobeComboRender(companionId, itemsOrIds, visualRoot = DEF
   if (!cid || !comboKey) return null;
   const map = readComboRenderMap(cid);
   // 兼容旧版把被遮挡内层也计入的组合键。
-  const entry = map[normalizeOutfitSnapshot(itemsOrIds).comboKey] || map[comboKey];
+  const visibleKey = itemsOrIds.every(item => item && typeof item === 'object')
+    ? normalizeOutfitSnapshot(itemsOrIds).comboKey : comboKey;
+  const entry = map[visibleKey] || map[comboKey];
   if (!entry || !entry.file_path) return null;
   const resolvedPath = resolveWardrobeImagePath(cid, entry.file_path, visualRoot);
   if (!entry.public_url && !resolvedPath) return null;
@@ -1457,7 +1459,7 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
   });
 
   const referenceImage = refs.length > 1 ? refs : (refs[0] || null);
-  let rawUrl = await gen(finalPrompt, {
+  let rawUrl = await gen(options.expressionHint ? finalPrompt + '\nExpression: ' + options.expressionHint : finalPrompt, {
     size: '1024x1536',
     referenceImage,
     inputFidelity: 'high',

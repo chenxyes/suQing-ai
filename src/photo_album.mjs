@@ -6,9 +6,9 @@ import {
   createAlbumPhotoJob, supersedeActiveAlbumJobsAndCreate, getActiveGeneratingAlbumJob,
   markAlbumPhotoReady, markAlbumPhotoFailed, markInterruptedAlbumJobsUnknown, getAlbumPhotoById,
   getActiveWechatBinding, createPhotoDelivery, updatePhotoDeliveryStatus, markHerPromiseDelivered,
-  insertPhotoLog, saveMessage, markPhotoSent,
+  hasAcceptedDelivery, insertPhotoLog, saveMessage, markPhotoSent,
 } from './db.mjs';
-import { readAssetBuffer } from './storage.mjs';
+import { deleteAsset, readAssetBuffer } from './storage.mjs';
 import { uploadFile } from './media.mjs';
 import { sendMessageItemDetailed } from './ilink.mjs';
 import { log } from './logger.mjs';
@@ -64,8 +64,9 @@ async function deliver({ photoId, ctx, contextToken, triggerMessageId, reason = 
   }
   function blocked() {
     const current = getAlbumPhotoById(photoId);
-    if (!current || current.is_superseded || (reason !== 'manual_resend' && !current.auto_send)
+    if (!current || (reason !== 'manual_resend' && (current.is_superseded || !current.auto_send))
         || (['initial', 'auto_makeup'].includes(reason) && !withinWindow(current))) return 'skipped_superseded';
+    if (/^(0|false|off|no)$/i.test(process.env.PHOTO_SEND_ENABLED || '')) return 'failed';
     if (!bindingMatches(current, deps) || (ctx?.botId && ctx.botId !== current.bot_id)) return 'skipped_binding';
     return null;
   }
@@ -75,12 +76,20 @@ async function deliver({ photoId, ctx, contextToken, triggerMessageId, reason = 
     const original = await originalBuffer(photo, deps);
     if (!original) return finish('failed', 'asset_missing');
     // Keep the WeChat derivative in memory only. Never overwrite or re-log the original.
-    const data = await sharp(original).rotate().resize(1800, 1800, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 92 }).toBuffer();
+    const derivative = sharp(original).rotate();
+    if (['selfie', 'scenery'].includes(photo.kind)) {
+      const [width, height] = { '4:3': [1440, 1080], '1:1': [1080, 1080] }[photo.aspect] || [1080, 1440];
+      derivative.resize(width, height, { fit: 'cover', position: 'north' });
+    } else {
+      derivative.resize(1800, 1800, { fit: 'inside', withoutEnlargement: true });
+    }
+    const data = await derivative.jpeg({ quality: 92 }).toBuffer();
     const { item } = await (deps.uploadFile || uploadFile)({
       data, fileName: photoId + '.jpg', toUserId: photo.recipient_id, ctx, mediaType: 'image',
     });
     const changed = blocked();
     if (changed) return finish(changed);
+    const repeated = hasAcceptedDelivery(photoId);
     const sent = await (deps.sendMessageItemDetailed || sendMessageItemDetailed)(
       ctx, photo.recipient_id, item, contextToken, { _allowQueue: false },
     );
@@ -89,9 +98,9 @@ async function deliver({ photoId, ctx, contextToken, triggerMessageId, reason = 
     try {
       const loopId = getAlbumPhotoById(photoId)?.promise_loop_id;
       if (loopId) markHerPromiseDelivered(loopId);
-      markPhotoSent(photo.companion_id, [photo.activity, photo.caption].filter(Boolean).join(' / '));
+      if (!repeated) markPhotoSent(photo.companion_id, [photo.activity, photo.caption].filter(Boolean).join(' / '));
       saveMessage({ msgId: 'album_' + row.id, fromUser: photo.bot_id, toUser: photo.recipient_id,
-        msgType: 'image', content: '照片：' + (photo.activity || photo.kind), direction: 'out' });
+        msgType: 'image', content: (repeated ? '重发照片：' : '照片：') + (photo.activity || photo.kind), direction: 'out' });
     } catch (e) { log('warn', '[Album] delivery history: ' + e.message); }
     return result;
   } catch (e) {
@@ -113,7 +122,7 @@ export async function runAlbumPhotoJob(options) {
     photo = job.retake ? supersedeActiveAlbumJobsAndCreate(job) : createAlbumPhotoJob(job);
   } catch (e) {
     if (e.code !== 'SQLITE_CONSTRAINT_UNIQUE') throw e;
-    const active = getActiveGeneratingAlbumJob(job);
+    const active = getActiveGeneratingAlbumJob({ companionId: job.companionId, recipientId: job.recipientId, botId: job.botId, requestId });
     if (!active) throw e;
     return { photo: active, delivery: null };
   }
@@ -130,11 +139,15 @@ async function executeJob(photo, { generate, onProgress, ctx, contextToken, deps
     return current?.generation_status === 'generating' && !current.is_superseded &&
       (current.source_channel === 'web' || (current.auto_send && withinWindow(current) && bindingMatches(current, deps)));
   };
-  let hardTimer, progressTimer, noticed = false;
+  let hardTimer, progressTimer, noticed = false, expired = false;
   const deadline = new Promise((resolve, reject) => {
-    function expire() { reject(new Error('album_generation_timeout')); }
+    function expire() {
+      expired = true;
+      reject(new Error('album_generation_timeout'));
+    }
     hardTimer = setTimeout(expire, Number(process.env.PHOTO_TRYON_HARD_TIMEOUT_MS) || 300_000);
     function onTwoPass() {
+      if (expired) return;
       clearTimeout(hardTimer);
       hardTimer = setTimeout(expire, Math.max(1, 360_000 - (Date.now() - started)));
     }
@@ -146,7 +159,16 @@ async function executeJob(photo, { generate, onProgress, ctx, contextToken, deps
       } catch (e) { log('warn', '[Album] progress: ' + e.message); }
     }, Number(process.env.PHOTO_PROGRESS_NOTICE_MS) || 50_000);
     // Defer invocation until the in-process lock has been installed.
-    Promise.resolve().then(() => generate({ photo, shouldUpdateCover, onTwoPass })).then(resolve, reject);
+    Promise.resolve().then(() => generate({ photo, shouldUpdateCover, onTwoPass })).then(async output => {
+      // 删除人设或硬超时后才返回的结果已没有可关联的生成任务。
+      if (expired || !getAlbumPhotoById(photo.id)) {
+        if (output?.filePath) await deleteAsset(output.filePath);
+        if (output?.r2Key) await deleteAsset('r2://' + output.r2Key);
+        reject(new Error('album_job_removed'));
+        return;
+      }
+      resolve(output);
+    }).catch(reject);
   });
   let result, ready;
   try {
