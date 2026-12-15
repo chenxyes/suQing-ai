@@ -1290,8 +1290,10 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
       // v1.21 红线 #1/#2：冲突态绝不说威胁性告别/愧疚操控/索要补偿（确定性出站扫描；
       // 命中埋点在函数内部单一卡口，fail-open）
       reply = scrubConflictRedline(reply, arcCtx.arcState, companion.id);
-      // #281：表情包冒充照片护栏——文本回复链上本轮必无真实照片（photo 分支早已 return）
-      reply = scrubPhotoImpersonation(reply, companion.id);
+      // 相册重发和查进度补发也会进入文字回复链，只有本轮实际送达才豁免。
+      if (!turnAlbumOutcomes.some(o => o.status === 'delivered')) {
+        reply = scrubPhotoImpersonation(reply, companion.id);
+      }
       // #317 四档身体事件出站闸（v1.22 PR-L1 升级为「档案即事实源」）：severe/自伤无条件拦 /
       // diagnosed（我感冒了/姨妈来了）无 life_state 档案则拦 / symptom-only / transient 放行。
       // fail-open：查档案失败 → activeLifeStates=undefined → gate 不开（退回保守只拦 severe）。

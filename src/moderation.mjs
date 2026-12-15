@@ -232,9 +232,8 @@ export function scrubConflictRedline(reply, arcState = 'normal', companionId = n
 
 // ─── #281: 表情包冒充照片出站护栏（确定性，纯 prompt 拦不住）──────────────
 // 生产案例：她说"就刚才拍的 它肚子圆滚滚的"配 [STICKER:ping]——拿表情包
-// 当照片，语义还错配。触发 = 她自称【自己】拍了图（本函数只挂文本回复链；
-// 真实照片链路在 photoTask 分支早已 return，caption 走 photo_sender 不经过
-// 这里——"真发图时说刚拍的"天然豁免）。
+// 当照片，语义还错配。只检查没有实际发图的文本回复，调用方负责排除
+// 已送达的相册重发和补发，真实照片 caption 走 photo_sender。
 // ※ 人称区分是命门：用户先发图、她说"你刚拍的？"是合法引用，绝不能拦——
 //   lookbehind 排除 你/他/她/谁，只拦第一人称声称。
 const PHOTO_IMPERSONATION_RE = /(?<![你他她谁])就?(?:刚刚?|刚才)拍的|我(?:刚刚?|刚才|自己)?拍的|拍了一?张(?:给你|发你)?|给你拍了|[发给]你看看?我拍/;

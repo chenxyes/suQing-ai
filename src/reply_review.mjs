@@ -49,6 +49,16 @@ const albumAuthorizations = new Set([
   'clarify_resend_or_retake', 'clarify_stale_target', 'cancelled',
 ]);
 
+// 尚未启动新拍摄时，只放行征询意愿的问句，不授权直接承诺。
+const albumQuestionStatuses = new Set(['clarify_new_photo', 'gen_failed', 'asset_missing', 'already_delivered', 'unknown']);
+function hasUnauthorizedPhotoPromise(text, current, status) {
+  if (albumAuthorizations.has(status) || !detectPhotoPromise(text, current).promised) return false;
+  if (!albumQuestionStatuses.has(status)) return true;
+  const question = /(?:要不要|需要我|要我|想让我|想不想|要不我)|(?:[?？]|吗|嗎|好不好|行不行)[呀啊呢～~\s]*$/u;
+  return text.split(/(?<=[，,。！？!?；;|\n])/u).some(part =>
+    detectPhotoPromise(part, current).promised && !question.test(part));
+}
+
 function parsedReview(response, draft, current, photoState = null) {
   if (['length', 'max_tokens'].includes(response?.finish_reason)) return null;
   if (typeof response?.text !== 'string' || response.text.length > MAX_REPLY_CHARS + 1000) return null;
@@ -61,7 +71,7 @@ function parsedReview(response, draft, current, photoState = null) {
   const albumStatus = photoState?.albumToolOutcome;
   const photoActive = Boolean(albumStatus || photoState?.autoPhotoPending || photoState?.recentlySentPhoto);
   const unsafe = text => leaksControl(text)
-    || (!albumAuthorizations.has(albumStatus) && detectPhotoPromise(text, current).promised)
+    || hasUnauthorizedPhotoPromise(text, current, albumStatus)
     || (photoActive && claimsPhotoUnavailable(text))
     || (albumStatus && /[\[【](?:STICKER|IMAGE|PHOTO|AUDIO|VOICE):/iu.test(text));
   if (result.decision === 'keep') {

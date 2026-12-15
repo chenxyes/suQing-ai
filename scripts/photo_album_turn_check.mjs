@@ -33,6 +33,7 @@ Object.assign(process.env, {
 });
 let db;
 try {
+  const { scrubPhotoImpersonation } = await import('../src/moderation.mjs');
   const { createTurnHarness } = await import('./behavior_bot_check.mjs');
   const dao = await import('../src/db.mjs');
   const album = await import('../src/photo_album_tools.mjs');
@@ -51,17 +52,18 @@ try {
   const duplicate = '之前那张我已经仔细看过了呀';
   const cases = {
     photo_status: ['照片呢？', 'still_generating', '还在拍呢，等我一下呀'],
-    resend_photo: ['照片呢？', 'delivered', '发过去了，看看收到了没呀'],
+    resend_photo: ['照片呢？', 'delivered', '把刚才拍的那张重新发你啦～'],
     cancel_photo: ['算了不用发了', 'cancelled', '好，那先不发啦'],
     retake_photo: ['换个姿势重拍', 'retake_started', '好呀，我换个姿势给你重拍一张'],
     take_new_photo: ['现在出门拍张新的吧', 'new_photo_started', '好呀，我去拍一张给你'],
   };
   async function check(mode, name, option = '') {
     requests.length = 0;
-    const [userText, status, reply] = cases[name];
+    const [userText, status, reply] = option === 'makeup'
+      ? ['拍好了吗？', 'delivered', cases.resend_photo[2]] : cases[name];
     const { context, turn, run, seen, pendingBursts } = createTurnHarness(mode);
     const outcomes = [], effects = [], reviews = [];
-    let preempt = 0, retry = 0;
+    let preempt = 0, retry = 0, scrubCalls = 0;
     const fallback = ['unsupported', 'cached', 'disabled'].includes(option);
     const args = ['retake_photo', 'take_new_photo'].includes(name) ? { confidence: 'high' } : {};
     respond = ({ tools, messages }) => {
@@ -86,6 +88,7 @@ try {
     };
     Object.assign(context, {
       ...album, generateReply, generateReplyWithTools,
+      scrubPhotoImpersonation(...args) { scrubCalls++; return scrubPhotoImpersonation(...args); },
       generateGroundedReply: opts => generateGroundedReply({ ...opts, events: [], weather: null }, { search: async () => '' }),
       getConversationContext: () => [{ role: 'assistant', content: duplicate }],
       detectPhotoIntentSmart: async () => { preempt++; return { type: 'none' }; },
@@ -114,7 +117,8 @@ try {
     assert.equal(preempt, 0);
     assert.deepEqual(outcomes.map(o => o.status), [status], label);
     assert.equal(outcomes[0].source, fallback ? 'fallback_classifier' : 'tool_call');
-    assert.deepEqual(effects, ['photo_status', 'cancel_photo'].includes(name) ? [] : [name]);
+    assert.deepEqual(effects, status === 'delivered' ? ['resend_photo'] : ['photo_status', 'cancel_photo'].includes(name) ? [] : [name]);
+    assert.equal(scrubCalls === 0, status === 'delivered', label);
     const expected = ['failed', 'forged', 'unavailable'].includes(option) ? outcomes[0].fallbackReply : reply;
     assert.deepEqual(seen.sends.map(s => s.text), [expected], label);
     const probes = requests.filter(r => r.tools);
@@ -149,6 +153,10 @@ try {
     dao.markAlbumPhotoReady(row.id, { filePath });
     await check(mode, 'resend_photo');
     assert.ok(dao.hasAcceptedDelivery(row.id));
+    const pending = dao.createAlbumPhotoJob(scope);
+    dao.markAlbumPhotoReady(pending.id, { filePath });
+    await check(mode, 'photo_status', 'makeup');
+    assert.ok(dao.hasAcceptedDelivery(pending.id));
     await check(mode, 'retake_photo', 'persona');
     await check(mode, 'take_new_photo');
     if (mode === 'sent') {

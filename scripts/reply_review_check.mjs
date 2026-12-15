@@ -80,6 +80,15 @@ try {
     const decision = await review({ ...input, probe: true }, async () => ({ text: JSON.stringify({ decision:'revise', reply, reasons:['style'] }) }));
     assert.equal(decision.reply, CHAT_FALLBACK, 'review cannot create a media action');
   }
+  for (const albumToolOutcome of ['clarify_new_photo', 'gen_failed', 'asset_missing', 'already_delivered', 'unknown']) {
+    const options = { ...input, probe: true, context: { ...context, state: { photoState: { albumToolOutcome } } } };
+    for (const draft of ['要我再拍一张给你吗？', '要不要我现在给你拍一张呀', '我再拍一张给你？']) {
+      assert.equal((await review({ ...options, draft }, keep)).reply, draft, albumToolOutcome);
+    }
+    for (const draft of ['我这就拍给你。', '我马上给你拍。你吃饭了吗？', '我马上给你拍，你吃饭了吗？', '[PHOTO:123] 要我再拍一张给你吗？']) {
+      assert.equal((await review({ ...options, draft }, keep)).reply, CHAT_FALLBACK, albumToolOutcome);
+    }
+  }
   const photoCtx = { ...context, state: { photoState: { autoPhotoPending: true, recentlySentPhoto: false } } };
   assert.equal(
     (await review({ ...input, context: photoCtx, draft: '哈哈照片我这儿可发不出来，只能嘴上给你描述啦', probe: true }, keep)).reply,
