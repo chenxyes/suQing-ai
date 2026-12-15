@@ -141,6 +141,7 @@ try {
     {
       visualRoot: process.env.PHOTO_VISUAL_IDENTITY_DIR,
       generateImage: async (prompt, opts) => {
+        assert.equal(opts.allowGenerationFallback, false);
         genCalls.push({
           prompt,
           refs: Array.isArray(opts.referenceImage) ? opts.referenceImage : [opts.referenceImage].filter(Boolean),
@@ -157,6 +158,38 @@ try {
   assert.ok(genCalls[1].prompt.includes('SECOND-PASS ACCESSORY OVERLAY'), 'Pass 2 Prompt 应明确锁定 Pass 1 构图与主装');
   assert.ok(genCalls[1].prompt.includes('IDENTITY ANCHOR (Image 2)'), 'Pass 2 必须把原始锁脸照钉在 Image 2 防二轮跑脸');
   assert.ok(!genCalls[0].prompt.includes('lace camisole base') && !genCalls[1].prompt.includes('black safety shorts'), '两轮 Prompt 均不应泄露隐形贴身内层');
+
+  // 相册指纹和实际出图只看可见单品，拆箱第二轮失败仍投递第一轮成品。
+  const snapshot = wardrobe.normalizeOutfitSnapshot([...allWearingNow, layerItems.tights]);
+  assert.deepEqual(snapshot.itemIds, filteredVisible.map(i => i.id).sort((a, b) => a - b));
+  assert.equal(snapshot.comboKey, snapshot.itemIds.join(','));
+  assert.equal(wardrobe.getWardrobeComboRender(1, allWearingNow).file_path, twoPassResult.filePath);
+  const parcel = dbMod.createWardrobeItem({
+    companionId: 1, slot: 'neckwear', category: '配饰', name: '围巾', visualPrompt: 'scarf',
+    sourceImagePath: garRefFile, status: 'in_transit', etaAt: '2026-01-01 00:00:00',
+  });
+  db.exec("INSERT INTO wechat_accounts(bot_id, bot_token, wechat_user_id, companion_id) VALUES ('bot1','test','wx_v22_test',1)");
+  let attempts = 0;
+  const delivery = await wardrobe.runWardrobeDeliveryTick(new Date('2026-01-02T00:00:00Z'), {
+    sendText: async () => true,
+    generateImage: async (_prompt, opts) => {
+      assert.equal(opts.allowGenerationFallback, false);
+      if (++attempts === 2) throw new Error('Pass 2 unavailable');
+      return 'data:image/png;base64,' + tinyPngBuf.toString('base64');
+    },
+    uploadFile: async () => ({ item: { type: 2 } }),
+    sendMessageItemDetailed: async () => ({ ok: true, status: 'accepted' }),
+  });
+  assert.deepEqual(delivery, { delivered: 1, notified: 1 });
+  assert.equal(attempts, 2);
+  const unboxed = db.prepare("SELECT * FROM companion_photo_album WHERE kind='delivery_unbox'").get();
+  assert.equal(unboxed.source_channel, 'delivery_tick');
+  assert.equal(unboxed.generation_status, 'degraded_ready');
+  assert.equal(unboxed.degraded_reason, 'two_pass_second_pass_failed');
+  assert.equal(unboxed.combo_key, wardrobe.normalizeOutfitSnapshot([...allWearingNow, parcel]).comboKey);
+  assert.deepEqual(readFileSync(unboxed.file_path), tinyPngBuf);
+  assert.equal(dbMod.hasAcceptedDelivery(unboxed.id), true);
+  assert.equal(dbMod.getWardrobeItem(1, parcel.id).tryon_image_path, unboxed.file_path);
 
   // ── 5. 多生图引擎配置档（Image Profiles）与路由验证 ──
   const gptProfile = imageProviders.saveImageProfile({

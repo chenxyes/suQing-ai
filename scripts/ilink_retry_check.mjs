@@ -9,7 +9,8 @@ process.env.DB_PATH = join(tmpDir, 'test.db');
 process.env.LOG_DIR = join(tmpDir, 'logs');
 process.env.LOG_LEVEL = 'error';
 
-const { sendMessage, sendMessageItem, readLegacyCredentials } = await import('../src/ilink.mjs');
+process.env.ILINK_SEND_RATE_LIMIT = '1';
+const { sendMessage, sendMessageItem, sendMessageItemDetailed, rememberContextToken, readLegacyCredentials } = await import('../src/ilink.mjs');
 
 let handler = null;
 const server = http.createServer((req, res) => {
@@ -111,6 +112,40 @@ try {
     assert.equal(ok, true, 'sendMessageItem should succeed after transient network drop');
     assert.equal(clientIds.length, 2, 'sendMessageItem should retry once and succeed');
     assert.ok(clientIds[0] && clientIds[0] === clientIds[1], 'sendMessageItem retries must reuse the same client_id');
+  }
+
+  // The expired-token retry must reuse the client ID and consume a single quota slot.
+  {
+    const ctx = { baseUrl, token: 'tok-5', botId: 'bot-item-context' };
+    const messages = [];
+    rememberContextToken(ctx.botId, 'wx-user-5', 'current');
+    handler = (req, res, body) => {
+      messages.push(body.msg);
+      res.end(JSON.stringify(body.msg.context_token === 'current'
+        ? { ret: 0, errcode: 0 }
+        : { ret: -1, errcode: 1, errmsg: 'context_token expired' }));
+    };
+    const send = () => sendMessageItemDetailed(ctx, 'wx-user-5', { type: 2 }, 'old', { _allowQueue: false });
+    const result = await send();
+    assert.deepEqual(messages.map(m => m.context_token), ['old', 'current']);
+    assert.ok(result.clientId && messages.every(m => m.client_id === result.clientId));
+    assert.deepEqual(result, { ok: true, status: 'accepted', clientId: result.clientId, httpStatus: 200, errcode: 0, error: null });
+    assert.equal((await send()).status, 'rate_limited');
+    assert.equal((await sendMessageItemDetailed(ctx, 'wx-user-5', { type: 2 }, 'current')).status, 'queued');
+    assert.equal(await sendMessageItem(ctx, 'wx-user-5', { type: 2 }, 'current'), true);
+    assert.equal(messages.length, 2);
+  }
+
+  for (const [httpStatus, status] of [[429, 'rate_limited'], [200, 'failed']]) {
+    handler = (req, res) => {
+      res.writeHead(httpStatus);
+      res.end(JSON.stringify({ ret: -1, errcode: 1234, errmsg: 'denied' }));
+    };
+    const result = await sendMessageItemDetailed({ baseUrl, token: 'tok', botId: 'bot-' + status }, 'wx-user', { type: 2 }, 'valid');
+    assert.equal(result.status, status);
+    assert.equal(result.ok, false);
+    assert.equal(result.httpStatus, httpStatus);
+    assert.equal(result.errcode, 1234);
   }
 
   // 5. readLegacyCredentials: directory path returns null without throwing EISDIR; valid file parses cleanly

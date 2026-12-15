@@ -396,6 +396,19 @@ async function withSendNetworkRetry(fn, { label, botId, clientId, retryDelaysMs 
   throw lastErr;
 }
 
+async function sendWithContextRetry(attempt, token, toUserId, retryOptions) {
+  try {
+    return await withSendNetworkRetry(() => attempt(token), retryOptions);
+  } catch (err) {
+    const message = String(err.errmsg || err.message || '');
+    if (!/context/i.test(message) || !/expir|invalid|过期/i.test(message)) throw err;
+    const cached = recallContextToken(retryOptions.botId, toUserId);
+    if (!cached || cached === token) throw err;
+    log('warn', `[iLink] context_token expired; retrying with cached bot=${shortBot(retryOptions.botId)}`);
+    return { ...await attempt(cached), retried: true };
+  }
+}
+
 export async function sendMessage(ctx, msg, text, opts = {}) {
   const contextToken = msg?.context_token ?? msg?.contextToken ?? null;
   const toUserId = msg?.to_user_id ?? msg?.toUserId ?? msg?.from_user_id ?? msg?.fromUser ?? null;
@@ -446,30 +459,13 @@ export async function sendMessage(ctx, msg, text, opts = {}) {
   }
 
   try {
-    const result = await withSendNetworkRetry(
-      () => attempt(useToken),
+    const result = await sendWithContextRetry(attempt, useToken, toUserId,
       { label: 'sendMessage', botId: ctx.botId, clientId, retryDelaysMs: opts._retryDelaysMs },
     );
     setLastStatus(ctx.botId, 'sendMessage', { ok: true, ...result });
     log('info', `[iLink] sendMessage success bot=${shortBot(ctx.botId)} HTTP=${result.httpStatus} ret=${result.ret ?? 'null'} clientId=${clientId}`);
     return true;
   } catch (err) {
-    const errMsg = String(err.errmsg || err.message || '').toLowerCase();
-    const looksExpired = errMsg.includes('context') && (errMsg.includes('expir') || errMsg.includes('invalid') || errMsg.includes('过期'));
-    if (looksExpired) {
-      const cached = recallContextToken(ctx.botId, toUserId);
-      if (cached && cached !== useToken) {
-        log('warn', `[iLink] context_token expired; retrying with cached bot=${shortBot(ctx.botId)}`);
-        try {
-          const result2 = await attempt(cached);
-          setLastStatus(ctx.botId, 'sendMessage', { ok: true, retried: true, ...result2 });
-          log('info', `[iLink] sendMessage retry success bot=${shortBot(ctx.botId)} clientId=${clientId}`);
-          return true;
-        } catch (err2) {
-          log('warn', `[iLink] sendMessage retry also failed: ${err2.errmsg ?? err2.message}`);
-        }
-      }
-    }
     setLastStatus(ctx.botId, 'sendMessage', { ok: false, err });
     log('warn', `[iLink] sendMessage failed bot=${shortBot(ctx.botId)} HTTP=${err.httpStatus ?? 'null'} errcode=${err.errcode ?? 'null'} errmsg=${err.errmsg ?? err.message} clientId=${clientId}`);
     return false;
@@ -522,18 +518,27 @@ export async function sendVoiceMessage(ctx, toUserId, silk, durationMs, contextT
  * 发送一个 messageItem（图片 / 文件 / 视频），由 media.mjs uploadFile 产出。
  */
 export async function sendMessageItem(ctx, toUserId, item, contextToken, opts = {}) {
+  const result = await sendMessageItemDetailed(ctx, toUserId, item, contextToken, opts);
+  return result.ok || result.status === 'queued';
+}
+
+export async function sendMessageItemDetailed(ctx, toUserId, item, contextToken, opts = {}) {
+  let clientId = null;
+  function outcome(status, error = null, { httpStatus = null, errcode = null } = {}) {
+    return { ok: status === 'accepted', status, clientId, httpStatus, errcode, error };
+  }
   if (!toUserId) {
     log('warn', `[iLink] sendMessageItem failed missing to_user_id bot=${shortBot(ctx.botId)}`);
-    return false;
+    return outcome('failed', 'missing to_user_id');
   }
   if (!consumeSendQuota(ctx.botId)) {
     // v1.10.12: 同 sendMessage — 入队让 drain loop 重发。
     if (opts._allowQueue !== false) {
       enqueuePendingSend(ctx.botId, { kind: 'item', ctx, toUserId, item, contextToken });
-      return true;
+      return outcome('queued');
     }
     log('warn', `[iLink] sendMessageItem skipped (rate limit) bot=${shortBot(ctx.botId)} to=${toUserId}`);
-    return false;
+    return outcome('rate_limited', 'rate limit');
   }
 
   // v1.4.0 hotfix: 主动消息（语音 / 图片 / sticker）没有原始入站 msg → context_token
@@ -551,31 +556,33 @@ export async function sendMessageItem(ctx, toUserId, item, contextToken, opts = 
     }
   }
 
-  const clientId = generateClientId();
+  clientId = generateClientId();
   const itemKind = item?.type === 3 ? 'sendVoice' : 'sendImage';
+  function attempt(token) {
+    return requestIlink(ctx, 'ilink/bot/sendmessage', {
+      msg: {
+        from_user_id: ctx.botId || '',
+        to_user_id: toUserId,
+        client_id: clientId,
+        message_type: MessageType.BOT,
+        message_state: MessageState.FINISH,
+        item_list: [item],
+        context_token: token ?? undefined,
+      },
+      base_info: BASE_INFO,
+    }, { timeoutMs: 20_000, label: `${itemKind}[${shortBot(ctx.botId)}]` });
+  }
   try {
-    const result = await withSendNetworkRetry(
-      () => requestIlink(ctx, 'ilink/bot/sendmessage', {
-        msg: {
-          from_user_id: ctx.botId || '',
-          to_user_id: toUserId,
-          client_id: clientId,
-          message_type: MessageType.BOT,
-          message_state: MessageState.FINISH,
-          item_list: [item],
-          context_token: useToken ?? undefined,
-        },
-        base_info: BASE_INFO,
-      }, { timeoutMs: 20_000, label: `${itemKind}[${shortBot(ctx.botId)}]` }),
+    const result = await sendWithContextRetry(attempt, useToken, toUserId,
       { label: itemKind, botId: ctx.botId, clientId, retryDelaysMs: opts._retryDelaysMs },
     );
     setLastStatus(ctx.botId, itemKind, { ok: true, ...result });
     log('info', `[iLink] ${itemKind} success bot=${shortBot(ctx.botId)} HTTP=${result.httpStatus} clientId=${clientId} type=${item.type}`);
-    return true;
+    return outcome('accepted', null, result);
   } catch (err) {
     setLastStatus(ctx.botId, itemKind, { ok: false, err });
     log('warn', `[iLink] ${itemKind} failed bot=${shortBot(ctx.botId)} HTTP=${err.httpStatus ?? 'null'} errcode=${err.errcode ?? 'null'} errmsg=${err.errmsg ?? err.message} clientId=${clientId}`);
-    return false;
+    return outcome(err.httpStatus === 429 ? 'rate_limited' : 'failed', err.errmsg || err.message, err);
   }
 }
 

@@ -1,0 +1,171 @@
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import sharp from 'sharp';
+import {
+  createAlbumPhotoJob, supersedeActiveAlbumJobsAndCreate, getActiveGeneratingAlbumJob,
+  markAlbumPhotoReady, markAlbumPhotoFailed, markInterruptedAlbumJobsUnknown, getAlbumPhotoById,
+  getActiveWechatBinding, createPhotoDelivery, updatePhotoDeliveryStatus, markHerPromiseDelivered,
+  insertPhotoLog, saveMessage, markPhotoSent,
+} from './db.mjs';
+import { readAssetBuffer } from './storage.mjs';
+import { uploadFile } from './media.mjs';
+import { sendMessageItemDetailed } from './ilink.mjs';
+import { log } from './logger.mjs';
+export { normalizeOutfitSnapshot } from './wardrobe.mjs';
+
+const inflightAlbumJobs = new Map();
+const pendingDeliveries = new Map();
+const withinWindow = photo => Date.now() - photo.created_at <= (Number(process.env.PHOTO_AUTO_SEND_WINDOW_MS) || 600_000);
+
+function bindingMatches(photo, deps) {
+  const binding = (deps.getActiveWechatBinding || getActiveWechatBinding)(photo.recipient_id, photo.bot_id);
+  return Number(binding?.companion_id) === photo.companion_id;
+}
+
+async function originalBuffer(photo, deps) {
+  try {
+    const data = await readFile(photo.file_path);
+    await sharp(data).metadata();
+    return data;
+  } catch (e) {
+    if (e.code && e.code !== 'ENOENT') throw e;
+  }
+  if (!photo.r2_key) return null;
+  let asset;
+  try {
+    asset = await (deps.readAssetBuffer || readAssetBuffer)('r2://' + photo.r2_key);
+  } catch (e) {
+    if (e.message === 'R2 GET HTTP 404') return null;
+    throw e; // A transient storage error cannot authorize a new paid generation.
+  }
+  if (!asset?.buffer?.length) return null;
+  await sharp(asset.buffer).metadata();
+  await mkdir(path.dirname(photo.file_path), { recursive: true });
+  await writeFile(photo.file_path, asset.buffer);
+  return asset.buffer;
+}
+
+export function deliverAlbumPhoto(options) {
+  const id = options.photoId;
+  if (pendingDeliveries.has(id)) return pendingDeliveries.get(id);
+  const task = deliver(options).finally(() => pendingDeliveries.delete(id));
+  pendingDeliveries.set(id, task);
+  return task;
+}
+
+async function deliver({ photoId, ctx, contextToken, triggerMessageId, reason = 'initial', deps = {} }) {
+  const photo = getAlbumPhotoById(photoId);
+  if (!photo || !['ready', 'degraded_ready'].includes(photo.generation_status)) return { ok: false, code: 'not_ready' };
+  const row = createPhotoDelivery({ photoId, triggerMessageId, reason });
+  function finish(status, code = status, info = {}) {
+    updatePhotoDeliveryStatus(row.id, { ...info, status, lastError: info.error || (status === 'accepted' ? null : code) });
+    return { ok: status === 'accepted', status, code };
+  }
+  function blocked() {
+    const current = getAlbumPhotoById(photoId);
+    if (!current || current.is_superseded || (reason !== 'manual_resend' && !current.auto_send)
+        || (['initial', 'auto_makeup'].includes(reason) && !withinWindow(current))) return 'skipped_superseded';
+    if (!bindingMatches(current, deps) || (ctx?.botId && ctx.botId !== current.bot_id)) return 'skipped_binding';
+    return null;
+  }
+  try {
+    const skip = blocked();
+    if (skip) return finish(skip);
+    const original = await originalBuffer(photo, deps);
+    if (!original) return finish('failed', 'asset_missing');
+    // Keep the WeChat derivative in memory only. Never overwrite or re-log the original.
+    const data = await sharp(original).rotate().resize(1800, 1800, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 92 }).toBuffer();
+    const { item } = await (deps.uploadFile || uploadFile)({
+      data, fileName: photoId + '.jpg', toUserId: photo.recipient_id, ctx, mediaType: 'image',
+    });
+    const changed = blocked();
+    if (changed) return finish(changed);
+    const sent = await (deps.sendMessageItemDetailed || sendMessageItemDetailed)(
+      ctx, photo.recipient_id, item, contextToken, { _allowQueue: false },
+    );
+    if (sent.status !== 'accepted') return finish(sent.status === 'rate_limited' ? 'rate_limited' : 'failed', sent.status, sent);
+    const result = finish('accepted', 'accepted', sent);
+    try {
+      const loopId = getAlbumPhotoById(photoId)?.promise_loop_id;
+      if (loopId) markHerPromiseDelivered(loopId);
+      markPhotoSent(photo.companion_id, [photo.activity, photo.caption].filter(Boolean).join(' / '));
+      saveMessage({ msgId: 'album_' + row.id, fromUser: photo.bot_id, toUser: photo.recipient_id,
+        msgType: 'image', content: '照片：' + (photo.activity || photo.kind), direction: 'out' });
+    } catch (e) { log('warn', '[Album] delivery history: ' + e.message); }
+    return result;
+  } catch (e) {
+    return finish('failed', 'delivery_failed', { error: e.message });
+  }
+}
+
+export function recoverPhotoAlbumOnStartup() {
+  return markInterruptedAlbumJobsUnknown();
+}
+
+export async function runAlbumPhotoJob(options) {
+  const requestId = options.requestId || randomUUID();
+  const job = { ...options, requestId };
+  const key = JSON.stringify([job.companionId, job.botId, job.recipientId, requestId]);
+  if (!job.retake && inflightAlbumJobs.has(key)) return inflightAlbumJobs.get(key);
+  let photo;
+  try {
+    photo = job.retake ? supersedeActiveAlbumJobsAndCreate(job) : createAlbumPhotoJob(job);
+  } catch (e) {
+    if (e.code !== 'SQLITE_CONSTRAINT_UNIQUE') throw e;
+    const active = getActiveGeneratingAlbumJob(job);
+    if (!active) throw e;
+    return { photo: active, delivery: null };
+  }
+  const task = executeJob(photo, job);
+  inflightAlbumJobs.set(key, task);
+  try { return await task; }
+  finally { if (inflightAlbumJobs.get(key) === task) inflightAlbumJobs.delete(key); }
+}
+
+async function executeJob(photo, { generate, onProgress, ctx, contextToken, deps = {}, reason }) {
+  const started = Date.now();
+  const shouldUpdateCover = () => {
+    const current = getAlbumPhotoById(photo.id);
+    return current?.generation_status === 'generating' && !current.is_superseded &&
+      (current.source_channel === 'web' || (current.auto_send && withinWindow(current) && bindingMatches(current, deps)));
+  };
+  let hardTimer, progressTimer, noticed = false;
+  const deadline = new Promise((resolve, reject) => {
+    function expire() { reject(new Error('album_generation_timeout')); }
+    hardTimer = setTimeout(expire, Number(process.env.PHOTO_TRYON_HARD_TIMEOUT_MS) || 300_000);
+    function onTwoPass() {
+      clearTimeout(hardTimer);
+      hardTimer = setTimeout(expire, Math.max(1, 360_000 - (Date.now() - started)));
+    }
+    if (onProgress) progressTimer = setTimeout(async () => {
+      try {
+        if (!shouldUpdateCover()) return;
+        noticed = true;
+        await onProgress(photo);
+      } catch (e) { log('warn', '[Album] progress: ' + e.message); }
+    }, Number(process.env.PHOTO_PROGRESS_NOTICE_MS) || 50_000);
+    // Defer invocation until the in-process lock has been installed.
+    Promise.resolve().then(() => generate({ photo, shouldUpdateCover, onTwoPass })).then(resolve, reject);
+  });
+  let result, ready;
+  try {
+    result = await deadline;
+    if (!result?.filePath) throw new Error(result?.code || 'missing_original');
+    const { width, height } = await sharp(result.filePath).metadata();
+    ready = markAlbumPhotoReady(photo.id, { ...result, width, height });
+    if (!ready) throw new Error('album_job_removed');
+    insertPhotoLog(photo.companion_id, { file: path.basename(result.filePath), width, height,
+      category: result.category || photo.kind, shotMode: ready.shot_mode, aspect: ready.aspect });
+  } catch (e) {
+    markAlbumPhotoFailed(photo.id, { errorMessage: e.message });
+    throw e;
+  } finally {
+    clearTimeout(progressTimer);
+    clearTimeout(hardTimer);
+  }
+  const delivery = ready.auto_send && !ready.is_superseded && withinWindow(ready)
+    ? await deliverAlbumPhoto({ photoId: ready.id, ctx, contextToken, deps, reason: reason || (noticed ? 'auto_makeup' : 'initial') })
+    : null;
+  return { photo: ready, result, delivery };
+}

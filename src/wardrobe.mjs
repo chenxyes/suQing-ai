@@ -9,6 +9,7 @@
  */
 
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import {
   WARDROBE_SLOTS,
@@ -172,6 +173,28 @@ export function buildWardrobeComboKey(itemsOrIds = []) {
   return ids.join(',');
 }
 
+/** 相册与生图共用同一套槽位去重、分层排序和可见性规则。 */
+export function normalizeOutfitSnapshot(targetItems = []) {
+  const byKey = new Map();
+  for (const value of Array.isArray(targetItems) ? targetItems : []) {
+    if (!value) continue;
+    const it = typeof value === 'object' ? value : { id: Number(value) };
+    const slot = normalizeWardrobeSlot(it.slot, it.category, it.name);
+    const dedupeKey = (!it.slot || WARDROBE_MULTI_EQUIP_LIMITS[slot]) && it.id ? `${slot}:${it.id}` : slot;
+    byKey.set(dedupeKey, it);
+  }
+  const ordered = [...byKey.values()].sort((a, b) => {
+    const sa = normalizeWardrobeSlot(a.slot, a.category, a.name);
+    const sb = normalizeWardrobeSlot(b.slot, b.category, b.name);
+    return (SLOT_ORDER.indexOf(sa) >>> 0) - (SLOT_ORDER.indexOf(sb) >>> 0);
+  });
+
+  const items = filterRenderVisibleWardrobeItems(ordered);
+  const comboKey = buildWardrobeComboKey(items);
+  const itemIds = comboKey ? comboKey.split(',').map(Number) : [];
+  return { ordered, items, comboKey, itemIds };
+}
+
 function readComboRenderMap(companionId) {
   const raw = getAppSetting(`wardrobe_combo_renders:${companionId}`);
   if (!raw) return {};
@@ -213,10 +236,10 @@ export function saveWardrobeComboRender(companionId, itemsOrIds, { filePath, pub
   try {
     const sets = listWardrobeOutfitSets(cid, { limit: 100 }) || [];
     for (const s of sets) {
-      if (buildWardrobeComboKey(s.item_ids) === comboKey) {
+      if (normalizeOutfitSnapshot(s.items).comboKey === comboKey) {
         updateWardrobeOutfitSet(cid, s.id, {
           coverImagePath: entry.file_path,
-          ...(entry.public_url ? { coverPublicUrl: entry.public_url } : {}),
+          coverPublicUrl: entry.public_url,
         });
       }
     }
@@ -233,7 +256,8 @@ export function getWardrobeComboRender(companionId, itemsOrIds, visualRoot = DEF
   const comboKey = buildWardrobeComboKey(itemsOrIds);
   if (!cid || !comboKey) return null;
   const map = readComboRenderMap(cid);
-  const entry = map[comboKey];
+  // 兼容旧版把被遮挡内层也计入的组合键。
+  const entry = map[normalizeOutfitSnapshot(itemsOrIds).comboKey] || map[comboKey];
   if (!entry || !entry.file_path) return null;
   const resolvedPath = resolveWardrobeImagePath(cid, entry.file_path, visualRoot);
   if (!entry.public_url && !resolvedPath) return null;
@@ -659,7 +683,7 @@ export async function handleInboundWardrobeTurn({
         }
       }
       if (talkIntent?.kind === 'today_ootd_photo') {
-        const wearing = listWardrobeItems(companion.id, { status: 'wearing', limit: 6 }) || [];
+        const wearing = listWardrobeItems(companion.id, { status: 'wearing', limit: 24 }) || [];
         if (wearing.length) {
           const stylistNote = getWardrobeStylistNote(companion.id);
           const savedPose = stylistNote?.poseId ? getPoseById(stylistNote.poseId) : null;
@@ -855,10 +879,9 @@ export async function runWardrobeDeliveryTick(now = new Date(), deps = {}) {
 
       if (!row.wechat_user_id || !row.bot_id) continue;
       const binding = getActiveWechatBinding(row.wechat_user_id, row.bot_id);
-      if (!binding?.bot_token) continue;
+      if (!binding?.bot_token || Number(binding.companion_id) !== row.companion_id) continue;
 
       const sendText = deps.sendText || (await import('./ilink.mjs')).sendTextMessage;
-      const sendPhoto = deps.sendPhoto || (await import('./photo_sender.mjs')).sendCompanionPhoto;
       const ctx = { token: binding.bot_token, botId: row.bot_id };
       const contextToken = null;
       const okText = await sendText(ctx, row.wechat_user_id, text, contextToken);
@@ -882,34 +905,28 @@ export async function runWardrobeDeliveryTick(now = new Date(), deps = {}) {
         const companion = getCompanionById(row.companion_id);
         if (companion) {
           const plan = buildTryonPhotoPlan(worn, companion);
-          let preGeneratedImagePath = null;
-          if (!deps.sendPhoto) {
-            try {
-              const genOut = await generateWardrobeTryonImage(companion, worn, { composeWithWearing: true });
-              preGeneratedImagePath = genOut?.filePath || null;
-            } catch (e) {
-              log('warn', `[Wardrobe] 拆箱高保真试穿图生成降级 companion=${row.companion_id}: ${e.message}`);
-            }
-          }
-          const photoRes = await sendPhoto({
-            companion: { ...companion, wechat_user_id: row.wechat_user_id },
-            user: { wechat_user_id: row.wechat_user_id },
-            context: ctx,
+          const { runAlbumPhotoJob } = await import('./photo_album.mjs');
+          const { items, itemIds, comboKey } = normalizeOutfitSnapshot(getWardrobeTryonItems(companion.id, worn));
+          await runAlbumPhotoJob({
+            companionId: companion.id,
+            recipientId: row.wechat_user_id,
+            botId: row.bot_id,
+            ctx,
             contextToken,
+            kind: 'delivery_unbox',
+            sourceChannel: 'delivery_tick',
+            deps,
+            requestId: `delivery_unbox:${worn.id}`,
+            itemIds,
+            comboKey,
             activity: plan.activity,
-            imagePrompt: plan.imagePrompt,
             caption: plan.caption,
-            trigger: 'wardrobe_delivery_unbox',
-            source: 'proactive',
             aspect: plan.aspect,
             shotMode: plan.shotMode,
-            extraReferenceImagePaths: plan.extraReferenceImagePaths,
-            preGeneratedImagePath,
-            force: true,
+            generate: ({ shouldUpdateCover, onTwoPass }) => generateWardrobeTryonImage(companion, worn, {
+              items, shouldUpdateCover, onTwoPass, generateImage: deps.generateImage,
+            }),
           });
-          if (photoRes?.ok && (preGeneratedImagePath || photoRes.filePath)) {
-            updateWardrobeItem(row.companion_id, worn.id, { tryonImagePath: preGeneratedImagePath || photoRes.filePath });
-          }
         }
       } catch (e) {
         log('warn', `[Wardrobe] 拆箱试穿图发送失败 companion=${row.companion_id} item=#${worn.id}: ${e.message}`);
@@ -949,10 +966,10 @@ async function persistGeneratedImage(urlOrDataUrl, companionId, filePrefix, visu
     throw new Error('unsupported image output');
   }
   if (!buf || buf.length < 128) throw new Error('generated image too small');
-  const outPath = path.join(dir, `${filePrefix}_${Date.now()}.${ext}`);
-  writeFileSync(outPath, buf);
+  const outPath = path.join(dir, `${filePrefix}_${Date.now()}_${randomUUID()}.${ext}`);
+  writeFileSync(outPath, buf, { flag: 'wx' });
   const mirrored = await mirrorBufferToR2Quietly(`companions/${companionId}/wardrobe/${path.basename(outPath)}`, buf, mimeFromFilePath(outPath));
-  return { filePath: outPath, publicUrl: mirrored?.publicUrl || null };
+  return { filePath: outPath, publicUrl: mirrored?.publicUrl || null, r2Key: mirrored?.key || null };
 }
 
 const SLOT_ORDER = [
@@ -1303,19 +1320,7 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
   await Promise.all(rawList.map(it => (it?.id ? waitPendingWardrobeExtraction(it.id) : null)));
   const refreshedList = rawList.map(it => (it?.id ? (getWardrobeItem(companion.id, it.id) || it) : it));
 
-  const byKey = new Map();
-  for (const it of refreshedList) {
-    const slot = normalizeWardrobeSlot(it.slot, it.category, it.name);
-    const dedupeKey = WARDROBE_MULTI_EQUIP_LIMITS[slot] && it.id ? `${slot}:${it.id}` : slot;
-    byKey.set(dedupeKey, it);
-  }
-  const ordered = [...byKey.values()].sort((a, b) => {
-    const sa = normalizeWardrobeSlot(a.slot, a.category, a.name);
-    const sb = normalizeWardrobeSlot(b.slot, b.category, b.name);
-    return (SLOT_ORDER.indexOf(sa) >>> 0) - (SLOT_ORDER.indexOf(sb) >>> 0);
-  });
-
-  const renderItems = filterRenderVisibleWardrobeItems(ordered);
+  const { ordered, items: renderItems, itemIds, comboKey } = normalizeOutfitSnapshot(refreshedList);
   const visualRoot = deps.visualRoot || DEFAULT_VISUAL_ROOT;
   const gen = deps.generateImage || generateImage;
   const imageProfileId = options.imageProfileId ? String(options.imageProfileId).trim() : null;
@@ -1401,6 +1406,7 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
     && itemsWithImages.length > maxItemRefsPass1
     && maxRefs >= 4;
 
+  if (shouldRunTwoPass) options.onTwoPass?.();
   const pass1ImageItems = itemsWithImages.slice(0, maxItemRefsPass1);
   const pass2SlotBudget = Math.max(1, maxRefs - (hasFaceRef ? 2 : 1));
   const pass2ImageItems = shouldRunTwoPass
@@ -1456,9 +1462,11 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
     referenceImage,
     inputFidelity: 'high',
     skipBeautify: true,
+    allowGenerationFallback: false,
     ...(imageProfileId ? { imageProfileId } : {}),
   });
 
+  let degradedReason = null;
   let passCount = 1;
   const pass1RefCount = refs.length;
   let pass2RefCount = 0;
@@ -1466,8 +1474,9 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
 
   if (shouldRunTwoPass && pass2ImageItems.length > 0) {
     try {
-      const pass1DataUrl = await imageOutputToDataUrl(rawUrl);
-      const pass2Refs = [pass1DataUrl];
+      // 保留已下载的第一轮原图，避免回退时再次访问可能已过期的临时链接。
+      rawUrl = await imageOutputToDataUrl(rawUrl);
+      const pass2Refs = [rawUrl];
       let pass2FaceIndex = null;
       if (hasFaceRef && faceDataUrl) {
         pass2Refs.push(faceDataUrl);
@@ -1492,18 +1501,21 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
           pass2FaceIndex,
           weather: options.weather,
         });
-        rawUrl = await gen(pass2Prompt, {
+        const pass2Output = await gen(pass2Prompt, {
           size: '1024x1536',
           referenceImage: pass2Refs.length > 1 ? pass2Refs : pass2Refs[0],
           inputFidelity: 'high',
           skipBeautify: true,
+          allowGenerationFallback: false,
           ...(imageProfileId ? { imageProfileId } : {}),
         });
+        rawUrl = await imageOutputToDataUrl(pass2Output);
         passCount = 2;
         pass2RefCount = pass2Refs.length;
         pass2BindingsCount = pass2Bindings.length;
       }
     } catch (pass2Err) {
+      degradedReason = 'two_pass_second_pass_failed';
       log('warn', `[Wardrobe] 2-Pass 配饰叠加失败，保留 Pass 1 成品图: ${pass2Err.message}`);
     }
   }
@@ -1515,16 +1527,19 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
 
   const primaryItem = ordered.find(it => it.id === primaryId) || ordered[0];
   let updatedPrimary = primaryItem;
-  if (primaryItem?.id && options.persistToPrimary !== false) {
+  const updateCover = options.shouldUpdateCover?.() ?? true;
+  if (updateCover && primaryItem?.id && options.persistToPrimary !== false) {
     updatedPrimary = updateWardrobeItem(companion.id, primaryItem.id, {
       tryonImagePath: filePath,
-      ...(tryonPublicUrl ? { tryonPublicUrl } : {}),
+      tryonPublicUrl,
     }) || primaryItem;
   }
 
-  try {
-    saveWardrobeComboRender(companion.id, ordered, { filePath, publicUrl: tryonPublicUrl });
-  } catch { /* non-blocking */ }
+  if (updateCover) {
+    try {
+      saveWardrobeComboRender(companion.id, renderItems, { filePath, publicUrl: tryonPublicUrl });
+    } catch { /* non-blocking */ }
+  }
 
   const caption = ordered.length > 1
     ? `把${renderItems.map(it => it.name).join(' + ')}叠穿在一起拍了一张，这套搭配怎么样？`
@@ -1535,9 +1550,15 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
   return {
     item: updatedPrimary,
     items: ordered,
+    itemIds,
+    comboKey,
     filePath,
     fileName: path.basename(filePath),
     publicUrl: tryonPublicUrl,
+    r2Key: persisted.r2Key,
+    poseId: chosenPose?.id || null,
+    degraded: Boolean(degradedReason),
+    degradedReason,
     caption,
     shotMode,
     refCount: totalRefCount,
@@ -1551,18 +1572,13 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
   };
 }
 
-/**
- * 网页端直接触发单品试穿返图（默认自动叠穿当前其他已穿部位，无其他部位时做单部位局部换装）。
- */
-export async function generateWardrobeTryonImage(companion, item, deps = {}) {
-  if (!companion?.id || !item?.id) throw new Error('missing companion or wardrobe item');
-  const composeWithWearing = deps.composeWithWearing !== false;
+export function getWardrobeTryonItems(companionId, item, composeWithWearing = true) {
   const targetSlot = normalizeWardrobeSlot(item.slot, item.category, item.name);
 
   const combo = [item];
   if (composeWithWearing) {
     try {
-      const wearing = listWardrobeItems(companion.id, { status: 'wearing', limit: 24 }) || [];
+      const wearing = listWardrobeItems(companionId, { status: 'wearing', limit: 24 }) || [];
       for (const w of wearing) {
         if (w.id === item.id) continue;
         const wSlot = normalizeWardrobeSlot(w.slot, w.category, w.name);
@@ -1571,6 +1587,15 @@ export async function generateWardrobeTryonImage(companion, item, deps = {}) {
     } catch { /* fail-open */ }
   }
 
+  return combo;
+}
+
+/**
+ * 网页端直接触发单品试穿返图（默认自动叠穿当前其他已穿部位，无其他部位时做单部位局部换装）。
+ */
+export async function generateWardrobeTryonImage(companion, item, deps = {}) {
+  if (!companion?.id || !item?.id) throw new Error('missing companion or wardrobe item');
+  const combo = deps.items || getWardrobeTryonItems(companion.id, item, deps.composeWithWearing !== false);
   return generateOutfitTryonImage(
     companion,
     combo,
@@ -1582,6 +1607,8 @@ export async function generateWardrobeTryonImage(companion, item, deps = {}) {
       preferFullBody: Boolean(deps.preferFullBody),
       imageProfileId: deps.imageProfileId || null,
       weather: deps.weather,
+      shouldUpdateCover: deps.shouldUpdateCover,
+      onTwoPass: deps.onTwoPass,
     },
     deps,
   );

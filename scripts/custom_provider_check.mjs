@@ -12,9 +12,20 @@ Object.assign(process.env, env);
 const caps = ['vision', 'asr', 'tts', 'image', 'embedding'];
 const seen = [];
 let failureStatus = 0, imageUrl = false;
+let editError = null;
 const relay = http.createServer(async (req, res) => {
   let body = ''; for await (const chunk of req) body += chunk;
   seen.push({ path: req.url, auth: req.headers.authorization, body, type: req.headers['content-type'] });
+  if (req.url.endsWith('/images/edits')) {
+    if (editError) {
+      res.writeHead(editError.status);
+      res.end(editError.message + ' private-upstream-secret');
+      editError = null;
+    } else {
+      res.end(JSON.stringify({ data: [{ b64_json: 'ZWRpdA==' }] }));
+    }
+    return;
+  }
   if (failureStatus) { res.writeHead(failureStatus); res.end('private-upstream-secret'); return; }
   if (req.url.endsWith('/audio/speech')) { res.writeHead(200, { 'content-type': 'audio/mpeg' }); res.end(Buffer.alloc(64, 1)); return; }
   res.setHeader('content-type', 'application/json');
@@ -102,6 +113,38 @@ try {
     if (cap === 'asr') { assert.match(req.type, /multipart\/form-data/); assert.ok(req.body.includes('asr-relay-model')); }
     else assert.equal(JSON.parse(req.body).model, `${cap}-relay-model`);
   }
+  // Exercise the same wrapper used by wardrobe, including forwarding its no-fallback policy.
+  const { generateImage } = await import('../src/ai.mjs');
+  const { customImage } = await import('../src/providers/custom.mjs');
+  process.env.IMAGE_EDIT_ENABLED = 'true';
+  const edit = { referenceImage: 'data:image/png;base64,cG5n', inputFidelity: 'high' };
+  for (const status of [400, 401, 403, 404, 405, 422, 429, 500, 501, 503]) {
+    editError = { status, message: 'invalid image' };
+    const before = seen.length;
+    await assert.rejects(generateImage('try-on', { ...edit, allowGenerationFallback: false }), err =>
+      err.httpStatus === status && !err.isUnsupportedParam && !err.message.includes('private-upstream-secret'));
+    assert.equal(seen.length, before + 1, 'unexpected paid retry on HTTP ' + status);
+  }
+  for (const status of [400, 422]) {
+    editError = { status, message: 'Unknown parameter: input_fidelity' };
+    const before = seen.length;
+    assert.equal(await imageGenerate('edit', edit), 'data:image/png;base64,ZWRpdA==');
+    assert.equal(seen.length, before + 2);
+    assert.match(seen.at(-2).body, /input_fidelity/);
+    assert.doesNotMatch(seen.at(-1).body, /input_fidelity/);
+  }
+  for (const status of [404, 405, 501]) {
+    editError = { status, message: 'endpoint unavailable' };
+    const before = seen.length;
+    assert.equal(await imageGenerate('edit', edit), 'https://example.com/image.png');
+    assert.equal(seen.length, before + 2);
+    assert.ok(seen.at(-1).path.endsWith('/images/generations'));
+  }
+  for (const name of ['TimeoutError', 'AbortError']) {
+    const signal = AbortSignal.abort(Object.assign(new Error('abort'), { name }));
+    await assert.rejects(customImage('edit', '1024x1024', { ...edit, signal }), { isTimeout: true });
+  }
+
   for (const cap of ['image', 'embedding']) {
     dbModule.setAppSetting(`${cap.toUpperCase()}_PROVIDER`, 'zhipu');
     assert.equal((await api('provider-status')).body.data[cap].active_configured, false, 'native missing key');

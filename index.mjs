@@ -9,6 +9,7 @@
 
 import 'dotenv/config';
 import { getDb, upsertPollBuf, getPollBuf, getActiveBotAccounts, deactivateBindingIfNoCompanion } from './src/db.mjs';
+import { recoverPhotoAlbumOnStartup } from './src/photo_album.mjs';
 import {
   getUpdates,
   notifyStart,
@@ -164,6 +165,7 @@ async function runLoop(botId) {
 
 async function bootstrap() {
   getDb();
+  recoverPhotoAlbumOnStartup();
   log('info', '[Main] 数据库初始化完成');
 
   // 初始化管理员凭据（首次启动会生成并打印一次密码）

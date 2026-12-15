@@ -196,7 +196,7 @@ import {
   bindWechatAccount, rebindWechatAccount, getWechatAccountByAccountId, getCompanionByAccountId,
   createPendingBindSession, getPendingBindSession,
   findCurrentCompanionForAccount, ensureCompanionBot,
-  deleteCompanionForAccount,
+  deleteCompanionForAccount, deleteCompanionAlbum,
   getMemoriesV2, patchMemory, softDeleteMemory, archiveMemory, isCompanionOwnedByAccount,
   listCompanionFeedItems, getSurfState,
   listSocialDrafts, getSocialDraftById, updateSocialDraft, listSocialReplyLogs, getSocialAutonomyState,
@@ -1024,8 +1024,19 @@ router.get('/me/export', requireAuth, (req, res) => {
   });
 });
 
+// 数据库事务成功后才清资产，避免事务回滚后只剩失效引用。
+async function deleteAlbumAssets(refs) {
+  if (!refs.length) return;
+  const { deleteAsset } = await import('./storage.mjs');
+  const unique = [...new Set(refs)];
+  for (let i = 0; i < unique.length; i += 8) {
+    const results = await Promise.all(unique.slice(i, i + 8).map(ref => deleteAsset(ref).catch(() => false)));
+    if (results.includes(false)) log('warn', '[API] 部分相册资产不存在或未能删除');
+  }
+}
+
 // DELETE /api/me/account — 彻底删除账号 + 所有关联数据
-router.delete('/me/account', requireAuth, (req, res) => {
+router.delete('/me/account', requireAuth, async (req, res) => {
   const accountId = req.authUser.id;
   const db = getDb();
 
@@ -1033,6 +1044,13 @@ router.delete('/me/account', requireAuth, (req, res) => {
   const wechatUserIds = bindings.map(b => b.wechat_user_id).filter(Boolean);
 
   const tx = db.transaction(() => {
+    // 无微信绑定的 Web 人设以及显式关联的人设也可能已有相册。
+    const owned = db.prepare(`
+      SELECT id FROM companions WHERE user_id=?
+      UNION SELECT companion_id FROM wechat_accounts
+        WHERE account_id=? AND is_active=1 AND companion_id IS NOT NULL
+    `).all(accountId, accountId);
+    const albumAssets = owned.flatMap(({ id }) => deleteCompanionAlbum(id));
     if (wechatUserIds.length) {
       const ph = wechatUserIds.map(() => '?').join(',');
       // 找到所有关联 companions
@@ -1042,6 +1060,7 @@ router.delete('/me/account', requireAuth, (req, res) => {
         WHERE u.wechat_user_id IN (${ph})
       `).all(...wechatUserIds).map(r => r.id);
       if (cids.length) {
+        for (const id of cids) albumAssets.push(...deleteCompanionAlbum(id));
         const cph = cids.map(() => '?').join(',');
         db.prepare(`DELETE FROM companion_memories WHERE companion_id IN (${cph})`).run(...cids);
         db.prepare(`DELETE FROM companion_conversation_turns WHERE companion_id IN (${cph})`).run(...cids);
@@ -1059,8 +1078,9 @@ router.delete('/me/account', requireAuth, (req, res) => {
     db.prepare('DELETE FROM wechat_accounts WHERE account_id = ?').run(accountId);
     db.prepare('DELETE FROM pending_bind_sessions WHERE user_id = ?').run(accountId);
     db.prepare('DELETE FROM user_accounts WHERE id = ?').run(accountId);
+    return albumAssets;
   });
-  tx();
+  await deleteAlbumAssets(tx());
 
   // 通知 pool 把对应 botId 摘掉
   if (botPoolHandle?.unregisterBotAccount) {
@@ -3205,7 +3225,7 @@ router.put('/companions/:id', requireAuth, (req, res) => {
 });
 
 // DELETE /api/companions/:id
-router.delete('/companions/:id', requireAuth, (req, res) => {
+router.delete('/companions/:id', requireAuth, async (req, res) => {
   const id = intId(req.params.id);
   if (!id) return res.status(400).json({ ok: false, message: 'id 无效' });
   const accountId = req.authUser.id;
@@ -3216,6 +3236,7 @@ router.delete('/companions/:id', requireAuth, (req, res) => {
 
   try {
     const result = deleteCompanionForAccount(accountId, id);
+    await deleteAlbumAssets(result.albumAssets);
     log('info', `[API] 删除 companion id=${id} account=${accountId}`);
     return res.json({ ok: true, message: '人设已删除', cleaned: result.cleaned });
   } catch (e) {

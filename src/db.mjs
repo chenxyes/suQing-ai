@@ -74,6 +74,7 @@ export function getDb() {
     migratePreferences();  // v1.8.0 #3
     migrateCompanionShaping();  // 共建留痕（教她说话/称呼/雷区/约定/专属梗）
     migrateOpenLoops();    // v1.8.0 #4
+    migratePhotoAlbum(db);
     migrateBehaviorTasks(); // 相处行为：独立执行账本与有限延时任务
     migrateSafetyEvents(); // v1.9.0 #1 安全事件记录（高危后暂停普通主动消息）
     migrateRelationshipArc(); // v1.21.0 冲突与和好弧（关系事件状态机）
@@ -259,6 +260,206 @@ function migrateRelationshipArc() {
   `);
   // 存量库补列（CREATE TABLE IF NOT EXISTS 不会给已存在表加列）；幂等，已存在则吞。
   try { getDb().exec('ALTER TABLE companion_arc_signal_log ADD COLUMN pms_shadow TEXT'); } catch { /* 已有 */ }
+}
+
+// 相册以毫秒记录拍摄与投递时间。原图一图一行，重发只增加投递流水。
+function migratePhotoAlbum(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS companion_photo_album (
+      id TEXT PRIMARY KEY NOT NULL,
+      companion_id INTEGER NOT NULL REFERENCES companions(id) ON DELETE CASCADE,
+      recipient_id TEXT NOT NULL, bot_id TEXT NOT NULL,
+      source_channel TEXT NOT NULL CHECK(source_channel IN ('wechat','web','delivery_tick','proactive')),
+      trigger_message_id TEXT, request_id TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1,
+      is_superseded INTEGER NOT NULL DEFAULT 0, superseded_by TEXT, auto_send INTEGER NOT NULL,
+      promise_loop_id INTEGER REFERENCES companion_open_loops(id) ON DELETE SET NULL,
+      generation_status TEXT NOT NULL DEFAULT 'generating'
+        CHECK(generation_status IN ('generating','ready','degraded_ready','gen_failed','unknown')),
+      degraded_reason TEXT, error_message TEXT,
+      kind TEXT NOT NULL CHECK(kind IN ('wardrobe_tryon','today_ootd','delivery_unbox','selfie','scenery','date_photo')),
+      combo_key TEXT, item_ids_json TEXT NOT NULL, pose_id TEXT, expression_id TEXT,
+      shot_mode TEXT, aspect TEXT, activity TEXT, caption TEXT, prompt_summary TEXT,
+      file_path TEXT, r2_key TEXT, public_url TEXT, width INTEGER, height INTEGER,
+      created_at INTEGER NOT NULL, ready_at INTEGER, updated_at INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_photo_album_active_gen
+      ON companion_photo_album(companion_id, request_id) WHERE generation_status='generating' AND is_superseded=0;
+    CREATE INDEX IF NOT EXISTS idx_photo_album_lookup ON companion_photo_album(companion_id, recipient_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_photo_album_combo ON companion_photo_album(companion_id, kind, combo_key, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS companion_photo_deliveries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      photo_id TEXT NOT NULL REFERENCES companion_photo_album(id) ON DELETE CASCADE,
+      companion_id INTEGER NOT NULL, bot_id TEXT NOT NULL, recipient_id TEXT NOT NULL,
+      trigger_message_id TEXT,
+      reason TEXT NOT NULL CHECK(reason IN ('initial','auto_makeup','manual_resend','promise_makeup')),
+      status TEXT NOT NULL DEFAULT 'pending'
+        CHECK(status IN ('pending','accepted','rate_limited','failed','skipped_binding','skipped_superseded')),
+      attempt_count INTEGER NOT NULL DEFAULT 0, client_id TEXT, http_status INTEGER, errcode INTEGER, last_error TEXT,
+      created_at INTEGER NOT NULL, accepted_at INTEGER, updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_photo_deliveries_photo ON companion_photo_deliveries(photo_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_photo_deliveries_recipient
+      ON companion_photo_deliveries(companion_id, recipient_id, status, created_at DESC);
+  `);
+}
+
+export function getAlbumPhotoById(id) {
+  return getDb().prepare('SELECT * FROM companion_photo_album WHERE id=?').get(id) || null;
+}
+
+export function createAlbumPhotoJob({
+  id = crypto.randomUUID(), companionId, recipientId = '', botId = '', sourceChannel = 'wechat',
+  triggerMessageId, requestId = id, revision = 1, autoSend = sourceChannel !== 'web', promiseLoopId,
+  kind, comboKey, itemIds = [], poseId, expressionId, shotMode, aspect, activity, caption, promptSummary,
+  createdAt = Date.now(),
+}) {
+  return getDb().prepare(`
+    INSERT INTO companion_photo_album (
+      id, companion_id, recipient_id, bot_id, source_channel, trigger_message_id, request_id,
+      revision, auto_send, promise_loop_id, kind, combo_key, item_ids_json, pose_id, expression_id,
+      shot_mode, aspect, activity, caption, prompt_summary, created_at, updated_at
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *
+  `).get(id, companionId, recipientId, botId, sourceChannel, triggerMessageId, requestId,
+    revision, autoSend ? 1 : 0, promiseLoopId, kind, comboKey, JSON.stringify(itemIds), poseId, expressionId,
+    shotMode, aspect, activity, caption, promptSummary, createdAt, createdAt);
+}
+
+export function supersedeActiveAlbumJobsAndCreate(job) {
+  const db = getDb();
+  const { id = crypto.randomUUID(), companionId, recipientId = '', botId = '', requestId } = job;
+  return db.transaction(() => {
+    const previous = db.prepare(`
+      UPDATE companion_photo_album SET is_superseded=1, superseded_by=?, auto_send=0, updated_at=?
+      WHERE companion_id=? AND recipient_id=? AND bot_id=? AND request_id=? AND is_superseded=0
+      RETURNING revision
+    `).all(id, Date.now(), companionId, recipientId, botId, requestId);
+    const revision = previous.reduce((max, row) => Math.max(max, row.revision + 1), 1);
+    return createAlbumPhotoJob({ ...job, id, revision });
+  }).immediate();
+}
+
+export function cancelActiveAlbumAutoSend({ companionId, recipientId, botId, requestId = null }) {
+  return getDb().prepare(`
+    UPDATE companion_photo_album SET auto_send=0, updated_at=?
+    WHERE companion_id=? AND recipient_id=? AND bot_id=? AND (? IS NULL OR request_id=?)
+      AND auto_send=1 AND is_superseded=0 AND generation_status IN ('generating','ready','degraded_ready')
+      AND NOT EXISTS (SELECT 1 FROM companion_photo_deliveries WHERE photo_id=companion_photo_album.id AND status='accepted')
+  `).run(Date.now(), companionId, recipientId, botId, requestId, requestId).changes;
+}
+
+export function linkAlbumPromise(id, loopId) {
+  return getDb().prepare(`
+    UPDATE companion_photo_album SET promise_loop_id=?, updated_at=? WHERE id=? RETURNING *
+  `).get(loopId, Date.now(), id);
+}
+
+export function markAlbumPhotoReady(id, {
+  filePath, r2Key, publicUrl, width, height, degraded, degradedReason, comboKey, itemIds,
+  poseId, expressionId, shotMode, aspect, activity, caption, promptSummary,
+}) {
+  const now = Date.now();
+  return getDb().prepare(`
+    UPDATE companion_photo_album SET generation_status=?, degraded_reason=?, file_path=?, r2_key=?, public_url=?,
+      width=?, height=?, combo_key=COALESCE(?,combo_key), item_ids_json=COALESCE(?,item_ids_json),
+      pose_id=COALESCE(?,pose_id), expression_id=COALESCE(?,expression_id), shot_mode=COALESCE(?,shot_mode),
+      aspect=COALESCE(?,aspect), activity=COALESCE(?,activity), caption=COALESCE(?,caption),
+      prompt_summary=COALESCE(?,prompt_summary), ready_at=?, updated_at=?
+    WHERE id=? AND generation_status='generating' RETURNING *
+  `).get(degraded ? 'degraded_ready' : 'ready', degradedReason, filePath, r2Key, publicUrl, width, height,
+    comboKey, itemIds ? JSON.stringify(itemIds) : null, poseId, expressionId, shotMode, aspect, activity, caption,
+    promptSummary, now, now, id);
+}
+
+export function markAlbumPhotoFailed(id, { errorMessage }) {
+  return getDb().prepare(`
+    UPDATE companion_photo_album SET generation_status='gen_failed', error_message=?, updated_at=?
+    WHERE id=? AND generation_status='generating' RETURNING *
+  `).get(errorMessage, Date.now(), id);
+}
+
+export function markInterruptedAlbumJobsUnknown() {
+  return getDb().prepare(`
+    UPDATE companion_photo_album SET generation_status='unknown', auto_send=0, updated_at=?
+    WHERE generation_status='generating'
+  `).run(Date.now()).changes;
+}
+
+// 列名来自固定白名单，查询值全部绑定。毫秒时间相同时按插入顺序倒排。
+export function listAlbumCandidates(filters) {
+  const conditions = ['companion_id=?'];
+  const values = [filters.companionId];
+  if (!filters.includeSuperseded) conditions.push('is_superseded=0');
+  for (const [key, column] of Object.entries({
+    recipientId: 'recipient_id', botId: 'bot_id', requestId: 'request_id', kind: 'kind',
+    comboKey: 'combo_key', poseId: 'pose_id', expressionId: 'expression_id', shotMode: 'shot_mode',
+    triggerMessageId: 'trigger_message_id', generationStatus: 'generation_status', sourceChannel: 'source_channel',
+  })) {
+    if (filters[key] === undefined) continue;
+    conditions.push(column + ' IS ?');
+    values.push(filters[key]);
+  }
+  if (filters.undeliveredReady) {
+    conditions.push("generation_status IN ('ready','degraded_ready')",
+      "NOT EXISTS (SELECT 1 FROM companion_photo_deliveries WHERE photo_id=companion_photo_album.id AND status='accepted')");
+  }
+  if (filters.withPose) conditions.push("pose_id IS NOT NULL AND pose_id<>''");
+  return getDb().prepare(`
+    SELECT * FROM companion_photo_album WHERE ${conditions.join(' AND ')}
+    ORDER BY created_at DESC, rowid DESC LIMIT ?
+  `).all(...values, filters.limit ?? 50);
+}
+
+export function findLatestAlbumCandidate(filters) {
+  return listAlbumCandidates({ ...filters, limit: 1 })[0] || null;
+}
+
+export function getActiveGeneratingAlbumJob(filters) {
+  return findLatestAlbumCandidate({ ...filters, includeSuperseded: false, generationStatus: 'generating' });
+}
+
+export function listRecentAlbumPoseIds(filters) {
+  const rows = listAlbumCandidates({ limit: 5, ...filters, withPose: true, includeSuperseded: true });
+  return [...new Set(rows.map(row => row.pose_id))];
+}
+
+export function listUndeliveredReadyAlbumPhotos(filters) {
+  return listAlbumCandidates({ ...filters, undeliveredReady: true });
+}
+
+export function createPhotoDelivery({ photoId, reason = 'initial', triggerMessageId }) {
+  const now = Date.now();
+  return getDb().prepare(`
+    INSERT INTO companion_photo_deliveries (
+      photo_id, companion_id, bot_id, recipient_id, trigger_message_id, reason, created_at, updated_at
+    ) SELECT id, companion_id, bot_id, recipient_id, COALESCE(?,trigger_message_id), ?, ?, ?
+      FROM companion_photo_album WHERE id=? RETURNING *
+  `).get(triggerMessageId, reason, now, now, photoId);
+}
+
+export function updatePhotoDeliveryStatus(id, {
+  status, clientId, httpStatus, errcode, lastError, attemptCount = status.startsWith('skipped_') ? 0 : 1,
+}) {
+  const now = Date.now();
+  return getDb().prepare(`
+    UPDATE companion_photo_deliveries SET status=?, client_id=?, http_status=?, errcode=?, last_error=?,
+      attempt_count=?, accepted_at=?, updated_at=? WHERE id=? AND status='pending' RETURNING *
+  `).get(status, clientId, httpStatus, errcode, lastError, attemptCount, status === 'accepted' ? now : null, now, id);
+}
+
+export function hasAcceptedDelivery(photoId) {
+  return !!getDb().prepare(`
+    SELECT 1 FROM companion_photo_deliveries WHERE photo_id=? AND status='accepted' LIMIT 1
+  `).get(photoId);
+}
+
+// 必须在删除事务内收集引用，待提交后再删除本地文件和远端对象。
+export function deleteCompanionAlbum(companionId, cleaned = {}) {
+  const db = getDb();
+  const assets = db.prepare('SELECT file_path, r2_key FROM companion_photo_album WHERE companion_id=?').all(companionId);
+  cleaned.companion_photo_deliveries = db.prepare('DELETE FROM companion_photo_deliveries WHERE companion_id=?').run(companionId).changes;
+  cleaned.companion_photo_album = db.prepare('DELETE FROM companion_photo_album WHERE companion_id=?').run(companionId).changes;
+  return assets.flatMap(row => [row.file_path, row.r2_key && `r2://${row.r2_key}`]).filter(Boolean);
 }
 
 // ─── v1.21.2 PR-D: 照片尺寸流水（比例防回归——'1:1 错了大半个月才被肉眼发现，
@@ -3372,6 +3573,7 @@ export function deleteCompanionForAccount(accountId, companionId) {
     }
 
     const cleaned = {};
+    const albumAssets = deleteCompanionAlbum(companionId, cleaned);
     cleaned.companion_memories = db.prepare('DELETE FROM companion_memories WHERE companion_id = ?').run(companionId).changes;
     cleaned.companion_gifts = db.prepare('DELETE FROM companion_gifts WHERE companion_id = ?').run(companionId).changes;
     cleaned.companion_wardrobe = db.prepare('DELETE FROM companion_wardrobe WHERE companion_id = ?').run(companionId).changes;
@@ -3387,7 +3589,7 @@ export function deleteCompanionForAccount(accountId, companionId) {
       : 0;
 
     cleaned.companions = db.prepare('DELETE FROM companions WHERE id = ?').run(companionId).changes;
-    return { companion, cleaned };
+    return { companion, cleaned, albumAssets };
   });
   return tx();
 }

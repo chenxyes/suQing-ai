@@ -35,9 +35,9 @@ import {
   saveOpenLoop,   // v1.21.5: 照片承诺改期写 her_promise open_loop
   getActiveCurrentWorks,   // v1.21.4 PR-W2: current_works 表达层注入
   getActiveLifeStates,     // v1.22 PR-L1: #317 四档身体事件闸查档案
-  updateWardrobeItem,
 } from './db.mjs';
-import { buildWardrobePromptBlock, buildTryonPhotoPlan, handleInboundWardrobeTurn, generateWardrobeTryonImage } from './wardrobe.mjs';
+import { runAlbumPhotoJob, normalizeOutfitSnapshot } from './photo_album.mjs';
+import { getWardrobeTryonItems, buildWardrobePromptBlock, buildTryonPhotoPlan, handleInboundWardrobeTurn, generateWardrobeTryonImage } from './wardrobe.mjs';
 import {
   buildPresenceModeHint,
   buildDateSessionPromptBlock,
@@ -647,7 +647,7 @@ export async function handleMessage(rawMsg, botContext = {}) {
 
     // v1.10.53: 连发合并 —— 把这条识别后的 userText 推进 burst 缓冲，用户停手后
     // 整合成一轮、只回一次（见文件顶部 enqueueOrRunTurn / flushBurst）。
-    enqueueOrRunTurn({ companion, binding, ctx, botId, fromUser: msg.fromUser, contextToken: msg.contextToken, userText, inboundImage });
+    enqueueOrRunTurn({ companion, binding, ctx, botId, fromUser: msg.fromUser, contextToken: msg.contextToken, userText, inboundImage, triggerMessageId: msg.msgId });
     return;
   } catch (err) {
     log('error', `[Bot] 接收段异常 user=${msg.fromUser}: ${err.message}`);
@@ -658,9 +658,9 @@ export async function handleMessage(rawMsg, botContext = {}) {
 
 // v1.10.53: 单轮回复处理（photo-intent + 文本回复管线）。由 burst flush 合并后调用，
 // COALESCE 关闭时直接调用。msg 为 shim，保留移植代码里的 msg.fromUser/.contextToken 写法。
-async function processUserTurn({ companion, binding, ctx, botId, fromUser, contextToken, userText, userParts = null, inboundImages = [], _mergeDepth = 0 }) {
+async function processUserTurn({ companion, binding, ctx, botId, fromUser, contextToken, triggerMessageId, userText, userParts = null, inboundImages = [], _mergeDepth = 0 }) {
   const inputStartedAt = Date.now();
-  const msg = { fromUser, contextToken };
+  const msg = { fromUser, contextToken, msgId: triggerMessageId };
   if (isBehaviorEnabled()) {
     try { observeBehaviorInput(companion.id, userText); }
     catch (e) { log('warn', '[Behavior] input observation failed: ' + e.message); }
@@ -1279,7 +1279,7 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     // 时静默，因为她没被直接索图，补"拍不了"反而突兀）。
     try {
       const promise = detectPhotoPromise(reply, userText);
-      if (!grounded && promise.promised && !inflightPhoto.has(companion.id) && !hasUnsafePhotoContent(userText)) {
+      if (!hasDedicatedPhotoFlow && !grounded && promise.promised && !inflightPhoto.has(companion.id) && !hasUnsafePhotoContent(userText)) {
         const photoCompanion = { ...companion, wechat_user_id: msg.fromUser };
         const promiseGate = getPhotoGateState({ companion: photoCompanion, trigger: 'user_request', source: 'request' });
         if (promiseGate.allowed) {
@@ -1298,53 +1298,26 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     if (wardrobeOutcome?.shouldSendTryonPhoto && wardrobeOutcome.item && !inflightPhoto.has(companion.id) && !hasUnsafePhotoContent(userText)) {
       const tryonItem = wardrobeOutcome.item;
       const tryonPlan = buildTryonPhotoPlan(tryonItem, companion);
-      const photoCompanion = { ...companion, wechat_user_id: msg.fromUser };
+      const snapshot = normalizeOutfitSnapshot(getWardrobeTryonItems(companion.id, tryonItem));
+      const ootd = wardrobeOutcome.intent === 'today_ootd_photo' || wardrobeOutcome.intent === 'autonomous_style';
       inflightPhoto.add(companion.id);
-      (async () => {
-        try {
-          const genOut = await withTimeout(
-            generateWardrobeTryonImage(companion, tryonItem, {
-              composeWithWearing: true,
-              poseId: wardrobeOutcome.poseId || null,
-              expressionId: wardrobeOutcome.expressionId || null,
-              preferFullBody: wardrobeOutcome.intent === 'today_ootd_photo' || wardrobeOutcome.intent === 'autonomous_style',
-            }),
-            PHOTO_GEN_TIMEOUT_MS,
-            'wardrobe tryon gen',
-          );
-          const res = await withTimeout(sendCompanionPhoto({
-            companion: photoCompanion,
-            user: { ...binding, wechat_user_id: msg.fromUser },
-            context: ctx,
-            contextToken: msg.contextToken,
-            activity: tryonPlan.activity,
-            caption: genOut.caption || tryonPlan.caption,
-            trigger: 'wardrobe_tryon',
-            source: 'request',
-            aspect: tryonPlan.aspect,
-            shotMode: genOut.shotMode || tryonPlan.shotMode,
-            preGeneratedImagePath: genOut.filePath,
-            force: true,
-          }), PHOTO_GEN_TIMEOUT_MS, 'wardrobe tryon send');
-          if (res?.ok) {
-            if (genOut.filePath || res.filePath) {
-              try { updateWardrobeItem(companion.id, tryonItem.id, { tryonImagePath: genOut.filePath || res.filePath }); } catch {}
-            }
-            if (res.caption && peekSendQuota(botId)) {
-              await sleep(randInt(700, 1400));
-              await sendAndRecord(ctx, msg.fromUser, res.caption, msg.contextToken);
-            }
-            saveConversationTurn(companion.id, 'assistant', `[已发送今日穿搭照片] ${res.caption || `试穿照：${tryonItem.name}`}`, companion.chat_mode_active);
-            log('info', `[Wardrobe] 微信高保真试穿返图已发送 companion=${companion.id} item=#${tryonItem.id} refs=${genOut.refCount} shot=${genOut.shotMode}`);
-          } else {
-            log('warn', `[Wardrobe] 试穿返图未发出 companion=${companion.id} item=#${tryonItem.id} code=${res?.code || 'unknown'}`);
-          }
-        } catch (e) {
-          log('warn', `[Wardrobe] 试穿返图异常 companion=${companion.id} item=#${tryonItem.id}: ${e.message}`);
-        } finally {
-          inflightPhoto.delete(companion.id);
-        }
-      })();
+      runAlbumPhotoJob({
+        companionId: companion.id, recipientId: fromUser, botId, ctx, contextToken, triggerMessageId,
+        requestId: triggerMessageId || randomUUID(), kind: ootd ? 'today_ootd' : 'wardrobe_tryon',
+        itemIds: snapshot.itemIds, comboKey: snapshot.comboKey,
+        poseId: wardrobeOutcome.poseId, expressionId: wardrobeOutcome.expressionId,
+        activity: tryonPlan.activity, caption: tryonPlan.caption, aspect: tryonPlan.aspect, shotMode: tryonPlan.shotMode,
+        onProgress: () => sendAndRecord(ctx, fromUser, '还在找角度呢，等我一下呀', contextToken, { _allowQueue: false }),
+        generate: ({ shouldUpdateCover, onTwoPass }) => generateWardrobeTryonImage(companion, tryonItem, {
+          items: snapshot.items, poseId: wardrobeOutcome.poseId, expressionId: wardrobeOutcome.expressionId,
+          preferFullBody: ootd, shouldUpdateCover, onTwoPass,
+        }),
+      }).then(async ({ photo, delivery }) => {
+        if (!delivery?.ok) return;
+        if (photo.caption && peekSendQuota(botId)) await sendAndRecord(ctx, fromUser, photo.caption, contextToken, { _allowQueue: false });
+        saveConversationTurn(companion.id, 'assistant', '[已发送今日穿搭照片] ' + (photo.caption || tryonItem.name), companion.chat_mode_active);
+      }).catch(e => log('warn', '[Wardrobe] 试穿返图异常: ' + e.message))
+        .finally(() => inflightPhoto.delete(companion.id));
     } else if ((dateOutcome?.triggerCyberPhoto || dateOutcome?.triggerDatePhoto) && !inflightPhoto.has(companion.id) && !hasUnsafePhotoContent(userText)) {
       const cyber = dateOutcome.triggerCyberPhoto;
       const dateShot = dateOutcome.triggerDatePhoto;

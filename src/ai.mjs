@@ -102,10 +102,11 @@ export async function generateImage(prompt, {
   background = null,
   skipBeautify = false,
   imageProfileId = null,
+  allowGenerationFallback = true,
 } = {}) {
   const _t0 = Date.now();
   try {
-    const r = await imageGenerate(prompt, { size, referenceImage, model, inputFidelity, background, skipBeautify, imageProfileId });
+    const r = await imageGenerate(prompt, { size, referenceImage, model, inputFidelity, background, skipBeautify, imageProfileId, allowGenerationFallback });
     recordAiUsageEvent({ provider: process.env.IMAGE_PROVIDER, model: model || process.env.IMAGE_MODEL, capability: 'image', images: 1, latencyMs: Date.now() - _t0, status: 'ok' });
     return r;
   } catch (e) {
