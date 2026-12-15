@@ -7,6 +7,7 @@
 
 import { extractStructuredInfo } from './ai.mjs';
 import { log } from './logger.mjs';
+import { getPoseById, listPoses } from './pose_outfit_library.mjs';
 
 function normalizeText(text) {
   return String(text || '')
@@ -120,7 +121,7 @@ export function detectPhotoPromise(assistantText, userText = '') {
   if (PROMISE_NEGATE_RE.test(a)) return { promised: false, reason: '否定语境' };
   if (PROMISE_STRONG_RE.test(a)) return { promised: true, reason: '强答应（含拍照动词）' };
   if (PROMISE_WEAK_RE.test(a) && USER_WANT_LOOK_RE.test(String(userText || ''))) {
-    return { promised: true, reason: '弱答应 + 用户在要看' };
+    return { promised: true, reason: '弱答应 + 对方在要看' };
   }
   return { promised: false, reason: '' };
 }
@@ -165,4 +166,32 @@ ${recent || '(无)'}
 
   const reply = await extractStructuredInfo(system, userPrompt, { maxTokens: 5, temperature: 0 });
   return /\byes\b/i.test(String(reply || '').trim());
+}
+
+/** 兼容旧调用方的动作字段；没有显式编号时由状态感知分类器判定。 */
+export async function detectPhotoAlbumActionSmart(userText, recentMessages = [], { allowLlm = true, albumContext, deps } = {}) {
+  if (!String(userText || '').trim()) return null;
+  const { detectAlbumExplicitFastPath, classifyAlbumActionFallback, toAlbumAction } = await import('./photo_album_tools.mjs');
+  let call = detectAlbumExplicitFastPath(userText);
+  if (!call && allowLlm) call = await classifyAlbumActionFallback({ userText, recentMessages, albumContext, deps });
+  return call ? toAlbumAction(call) : null;
+}
+
+// 只做已选定重发动作的目录检索，不用姿势词决定是否拍照。
+export function matchesAlbumPose(photo, { poseId, poseHint }) {
+  if (poseId && photo.pose_id === poseId) return true;
+  if (!poseHint || poseHint === 'none') return !poseId;
+  const hint = normalizeText(poseHint);
+  if (!hint) return false;
+  const pose = getPoseById(photo.pose_id);
+  const catalogMatch = listPoses().find(p => [p.id, p.label].some(value => normalizeText(value) === hint));
+  if (catalogMatch) return pose?.id === catalogMatch.id;
+  const fields = [pose?.label, pose?.descZh, pose?.framingLabel, pose?.posePrompt, pose?.framingPrompt, photo.prompt_summary];
+  const description = fields.filter(Boolean).join(' ').toLowerCase();
+  const seated = /坐[在姿着著]|seated|sitting/;
+  if (seated.test(hint)) return seated.test(description);
+  if (/站[在姿立着著]|立姿|standing/.test(hint)) {
+    return !seated.test(description) && /站[在姿立着著]|立姿|站立|standing|stance|full.body|side.angle/.test(description);
+  }
+  return fields.some(value => value && normalizeText(value).includes(hint));
 }

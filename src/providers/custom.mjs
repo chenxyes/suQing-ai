@@ -57,21 +57,54 @@ export function saveCustomProviderConfig(capability, input) {
   })();
   return { capability, provider: 'custom', base_url_saved: true, model_saved: true, key_saved: Boolean(rawKey) };
 }
+function customRequestError(capability, { httpStatus = null, isTimeout = false, isUnsupportedParam = false, isEditEndpointUnsupported = false } = {}) {
+  const reason = isTimeout ? 'request timed out or aborted' : (httpStatus ? 'HTTP ' + httpStatus : 'invalid JSON response');
+  return Object.assign(new Error(`custom ${capability} ${reason}`), {
+    httpStatus, isTimeout, isUnsupportedParam, isEditEndpointUnsupported,
+  });
+}
+
 async function post(capability, endpoint, build, { signal, timeoutMs = 30_000, configOverride = null } = {}) {
   const config = configOverride ? validateCustomConfig(configOverride) : customConfig(capability);
   const body = build(config);
   const headers = { Authorization: `Bearer ${config.apiKey}` };
   if (!(body instanceof FormData)) headers['Content-Type'] = 'application/json';
-  const response = await fetch(`${config.baseURL}${endpoint}`, {
-    method: 'POST', headers, body: body instanceof FormData ? body : JSON.stringify(body),
-    signal: signal || AbortSignal.timeout(timeoutMs),
-  });
-  if (!response.ok) throw new Error(`custom ${capability} HTTP ${response.status}`);
-  return response;
+  try {
+    const response = await fetch(`${config.baseURL}${endpoint}`, {
+      method: 'POST', headers, body: body instanceof FormData ? body : JSON.stringify(body),
+      signal: signal || AbortSignal.timeout(timeoutMs),
+    });
+    if (response.ok) return response;
+    const httpStatus = response.status;
+    const edit = endpoint === '/images/edits';
+    let isUnsupportedParam = false;
+    if (edit && [400, 422].includes(httpStatus)) {
+      // Only inspect the body here. Upstream errors may echo secrets or prompts.
+      const raw = await response.text();
+      let detail = raw;
+      try {
+        const { error } = JSON.parse(raw);
+        if (error?.message) detail = [error.code, error.param, error.message].join(' ');
+      } catch { /* Some relays return plain text. */ }
+      detail = detail.toLowerCase();
+      isUnsupportedParam = ['input_fidelity', 'background', 'output_format'].some(
+        key => body.has(key) && detail.includes(key),
+      ) && /unsupported|not supported|does not support|unknown|unrecognized|not permitted|extra_forbidden|不支持|未知参数/i.test(detail);
+    }
+    throw customRequestError(capability, {
+      httpStatus, isUnsupportedParam, isEditEndpointUnsupported: edit && [404, 405, 501].includes(httpStatus),
+    });
+  } catch (err) {
+    if (err.name === 'TimeoutError' || err.name === 'AbortError') throw customRequestError(capability, { isTimeout: true });
+    throw err;
+  }
 }
 async function readJson(response, capability) {
   try { return await response.json(); }
-  catch { throw new Error(`custom ${capability} invalid JSON response`); }
+  catch (err) {
+    if (err.name === 'TimeoutError' || err.name === 'AbortError') throw customRequestError(capability, { isTimeout: true });
+    throw customRequestError(capability);
+  }
 }
 const DEFAULT_CUSTOM_VISION_PROMPT = [
   '请用中文简洁转述这张图，帮助对方自然接话（不超过 220 字）：',
@@ -167,27 +200,25 @@ export async function customImage(prompt, size = '1024x1024', optionsOrRef = {})
           for (const item of blobs) form.append(fieldName, item.blob, item.filename);
           return form;
         }, { timeoutMs: 120_000, configOverride: options.configOverride || null, ...options });
-        return extractCustomImageOutput(await readJson(editResp, 'image'));
+        const image = extractCustomImageOutput(await readJson(editResp, 'image'));
+        if (!image) throw new Error('custom image empty or invalid edit response');
+        return image;
       };
       const wantFidelity = options.inputFidelity
         ? options.inputFidelity === 'high'
         : String(process.env.IMAGE_EDIT_FIDELITY || 'high').toLowerCase() === 'high';
       const wantTransparent = options.background === 'transparent';
       try {
-        const editUrl = await tryEdit({ withHighFidelity: wantFidelity, withTransparent: wantTransparent });
-        if (editUrl) return editUrl;
-      } catch (err) {
-        if (wantFidelity || wantTransparent) {
-          try {
-            log('info', `[image] custom /images/edits 扩展参数未被上游接受(${err.message.slice(0, 90)})，重试标准 /images/edits`);
-            const retryUrl = await tryEdit({ withHighFidelity: false, withTransparent: false });
-            if (retryUrl) return retryUrl;
-          } catch (retryErr) {
-            log('warn', `[image] custom /images/edits 不可用(${retryErr.message.slice(0, 120)})，降级 /images/generations`);
-          }
-        } else {
-          log('warn', `[image] custom /images/edits 不可用(${err.message.slice(0, 120)})，降级 /images/generations`);
+        try {
+          return await tryEdit({ withHighFidelity: wantFidelity, withTransparent: wantTransparent });
+        } catch (err) {
+          if (!err.isUnsupportedParam) throw err;
+          log('info', '[image] custom /images/edits 扩展参数未被上游接受，重试标准 /images/edits');
+          return await tryEdit();
         }
+      } catch (err) {
+        if (!err.isEditEndpointUnsupported || options.allowGenerationFallback === false) throw err;
+        log('warn', `[image] custom /images/edits HTTP ${err.httpStatus}，降级 /images/generations`);
       }
     }
   }

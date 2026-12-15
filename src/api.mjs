@@ -196,7 +196,7 @@ import {
   bindWechatAccount, rebindWechatAccount, getWechatAccountByAccountId, getCompanionByAccountId,
   createPendingBindSession, getPendingBindSession,
   findCurrentCompanionForAccount, ensureCompanionBot,
-  deleteCompanionForAccount,
+  deleteCompanionForAccount, deleteCompanionAlbum,
   getMemoriesV2, patchMemory, softDeleteMemory, archiveMemory, isCompanionOwnedByAccount,
   listCompanionFeedItems, getSurfState,
   listSocialDrafts, getSocialDraftById, updateSocialDraft, listSocialReplyLogs, getSocialAutonomyState,
@@ -1024,8 +1024,19 @@ router.get('/me/export', requireAuth, (req, res) => {
   });
 });
 
+// 数据库事务成功后才清资产，避免事务回滚后只剩失效引用。
+async function deleteAlbumAssets(refs) {
+  if (!refs.length) return;
+  const { deleteAsset } = await import('./storage.mjs');
+  const unique = [...new Set(refs)];
+  for (let i = 0; i < unique.length; i += 8) {
+    const results = await Promise.all(unique.slice(i, i + 8).map(ref => deleteAsset(ref).catch(() => false)));
+    if (results.includes(false)) log('warn', '[API] 部分相册资产不存在或未能删除');
+  }
+}
+
 // DELETE /api/me/account — 彻底删除账号 + 所有关联数据
-router.delete('/me/account', requireAuth, (req, res) => {
+router.delete('/me/account', requireAuth, async (req, res) => {
   const accountId = req.authUser.id;
   const db = getDb();
 
@@ -1033,6 +1044,13 @@ router.delete('/me/account', requireAuth, (req, res) => {
   const wechatUserIds = bindings.map(b => b.wechat_user_id).filter(Boolean);
 
   const tx = db.transaction(() => {
+    // 无微信绑定的 Web 人设以及显式关联的人设也可能已有相册。
+    const owned = db.prepare(`
+      SELECT id FROM companions WHERE user_id=?
+      UNION SELECT companion_id FROM wechat_accounts
+        WHERE account_id=? AND is_active=1 AND companion_id IS NOT NULL
+    `).all(accountId, accountId);
+    const albumAssets = owned.flatMap(({ id }) => deleteCompanionAlbum(id));
     if (wechatUserIds.length) {
       const ph = wechatUserIds.map(() => '?').join(',');
       // 找到所有关联 companions
@@ -1042,6 +1060,7 @@ router.delete('/me/account', requireAuth, (req, res) => {
         WHERE u.wechat_user_id IN (${ph})
       `).all(...wechatUserIds).map(r => r.id);
       if (cids.length) {
+        for (const id of cids) albumAssets.push(...deleteCompanionAlbum(id));
         const cph = cids.map(() => '?').join(',');
         db.prepare(`DELETE FROM companion_memories WHERE companion_id IN (${cph})`).run(...cids);
         db.prepare(`DELETE FROM companion_conversation_turns WHERE companion_id IN (${cph})`).run(...cids);
@@ -1059,8 +1078,9 @@ router.delete('/me/account', requireAuth, (req, res) => {
     db.prepare('DELETE FROM wechat_accounts WHERE account_id = ?').run(accountId);
     db.prepare('DELETE FROM pending_bind_sessions WHERE user_id = ?').run(accountId);
     db.prepare('DELETE FROM user_accounts WHERE id = ?').run(accountId);
+    return albumAssets;
   });
-  tx();
+  await deleteAlbumAssets(tx());
 
   // 通知 pool 把对应 botId 摘掉
   if (botPoolHandle?.unregisterBotAccount) {
@@ -3205,7 +3225,7 @@ router.put('/companions/:id', requireAuth, (req, res) => {
 });
 
 // DELETE /api/companions/:id
-router.delete('/companions/:id', requireAuth, (req, res) => {
+router.delete('/companions/:id', requireAuth, async (req, res) => {
   const id = intId(req.params.id);
   if (!id) return res.status(400).json({ ok: false, message: 'id 无效' });
   const accountId = req.authUser.id;
@@ -3216,6 +3236,7 @@ router.delete('/companions/:id', requireAuth, (req, res) => {
 
   try {
     const result = deleteCompanionForAccount(accountId, id);
+    await deleteAlbumAssets(result.albumAssets);
     log('info', `[API] 删除 companion id=${id} account=${accountId}`);
     return res.json({ ok: true, message: '人设已删除', cleaned: result.cleaned });
   } catch (e) {
@@ -3932,6 +3953,21 @@ router.get('/companions/:id/wardrobe', requireAuth, async (req, res) => {
   });
 });
 
+// Web 保持同步返回，封面仍只由试穿引擎维护，不绑定微信收件人。
+async function runWebTryon(companion, items, options, kind = 'wardrobe_tryon') {
+  const { runAlbumPhotoJob, normalizeOutfitSnapshot } = await import('./photo_album.mjs');
+  const { generateOutfitTryonImage } = await import('./wardrobe.mjs');
+  const { itemIds, comboKey } = normalizeOutfitSnapshot(items);
+  const { result } = await runAlbumPhotoJob({
+    companionId: companion.id, sourceChannel: 'web', autoSend: false, kind,
+    itemIds, comboKey, poseId: options.poseId, expressionId: options.expressionId,
+    generate: ({ shouldUpdateCover, onTwoPass }) => generateOutfitTryonImage(companion, items, {
+      ...options, primaryItemId: items[0].id, shouldUpdateCover, onTwoPass,
+    }),
+  });
+  return result;
+}
+
 // POST /api/companions/:id/wardrobe/stylist-pick — 由苏晴作为衣橱主理人自己决定穿搭与姿势，并可选自动拍 OOTD
 router.post('/companions/:id/wardrobe/stylist-pick', requireAuth, async (req, res) => {
   const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
@@ -3950,14 +3986,11 @@ router.post('/companions/:id/wardrobe/stylist-pick', requireAuth, async (req, re
     let tryonError = null;
     if (autoTryon) {
       try {
-        const { generateOutfitTryonImage } = await import('./wardrobe.mjs');
-        tryonOut = await generateOutfitTryonImage(c, picked.items, {
-          primaryItemId: picked.items[0].id,
-          filePrefix: picked.items.length > 1 ? 'outfit' : `tryon_${picked.items[0].id}`,
+        tryonOut = await runWebTryon(c, picked.items, {
           poseId: picked.pose?.id || null,
           expressionId: picked.expression?.id || null,
           preferFullBody: true,
-        });
+        }, 'today_ootd');
       } catch (e) {
         tryonError = e.message;
         log('warn', `[API] stylist-pick tryon failed companion=${id}: ${e.message}`);
@@ -4813,7 +4846,7 @@ router.post('/companions/:id/wardrobe/outfit-tryon', requireAuth, async (req, re
       : [];
     const targetItems = rawIds.length > 0
       ? rawIds.map(itemId => getWardrobeItem(id, itemId)).filter(Boolean)
-      : listWardrobeItems(id, { status: 'wearing', limit: 30 });
+      : listWardrobeItems(id, { status: 'wearing', limit: 24 });
     if (!targetItems.length) {
       return err(res, '请先穿上或勾选至少一件藏品再拍叠穿照', 400);
     }
@@ -4822,9 +4855,7 @@ router.post('/companions/:id/wardrobe/outfit-tryon', requireAuth, async (req, re
     const imageProfileId = typeof req.body?.image_profile_id === 'string' && req.body.image_profile_id.trim()
       ? req.body.image_profile_id.trim()
       : null;
-    const { generateOutfitTryonImage } = await import('./wardrobe.mjs');
-    const result = await generateOutfitTryonImage(c, targetItems, {
-      primaryItemId: targetItems[0].id,
+    const result = await runWebTryon(c, targetItems, {
       filePrefix: 'outfit',
       poseId,
       expressionId,
@@ -4878,8 +4909,11 @@ router.post('/companions/:id/wardrobe/:itemId/tryon', requireAuth, async (req, r
     const imageProfileId = typeof req.body?.image_profile_id === 'string' && req.body.image_profile_id.trim()
       ? req.body.image_profile_id.trim()
       : null;
-    const { generateWardrobeTryonImage } = await import('./wardrobe.mjs');
-    const result = await generateWardrobeTryonImage(c, item, { composeWithWearing, poseId, expressionId, preferFullBody, imageProfileId });
+    const { getWardrobeTryonItems } = await import('./wardrobe.mjs');
+    const result = await runWebTryon(c, getWardrobeTryonItems(id, item, composeWithWearing), {
+      filePrefix: `tryon_${item.id}`,
+      poseId, expressionId, preferFullBody, imageProfileId,
+    });
     return ok(res, {
       item: result.item,
       items: result.items,
@@ -5206,17 +5240,29 @@ router.post('/api/companions/:id/date-mode/end', requireAuth, async (req, res) =
   }
 });
 
+async function runWebDatePhoto(companion, session, options) {
+  const { runAlbumPhotoJob } = await import('./photo_album.mjs');
+  const { generateDatePhoto } = await import('./date_mode.mjs');
+  const { result } = await runAlbumPhotoJob({
+    companionId: companion.id, sourceChannel: 'web', autoSend: false, kind: 'date_photo',
+    poseId: options.poseId, expressionId: options.expressionId, activity: session?.title || '约会合影',
+    aspect: options.sceneImageBuffer ? '1:1' : '3:4',
+    generate: () => generateDatePhoto(companion, session, options),
+  });
+  return result;
+}
+
 // POST /api/companions/:id/date-mode/photo
 router.post('/companions/:id/date-mode/photo', requireAuth, async (req, res) => {
   const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
   const c = requireOwnedCompanion(req, res, id); if (!c) return;
   try {
-    const { getFreshActiveDateSession, generateDatePhoto } = await import('./date_mode.mjs');
+    const { getFreshActiveDateSession } = await import('./date_mode.mjs');
     const session = getFreshActiveDateSession(id);
     if (!session) return err(res, '请先开启约会剧场再拍约会打卡照', 400);
     const poseId = typeof req.body?.pose_id === 'string' && req.body.pose_id.trim() ? req.body.pose_id.trim() : null;
     const expressionId = typeof req.body?.expression_id === 'string' && req.body.expression_id.trim() ? req.body.expression_id.trim() : null;
-    const out = await generateDatePhoto(c, session, {
+    const out = await runWebDatePhoto(c, session, {
       mode: 'date_scene',
       includeUser: req.body?.include_user !== false,
       userText: typeof req.body?.note === 'string' ? req.body.note : '',
@@ -5249,11 +5295,11 @@ router.post('/companions/:id/date-mode/cyber-photo', requireAuth, async (req, re
     return err(res, '环境照大小需在 8MB 以内', 400);
   }
   try {
-    const { getFreshActiveDateSession, generateDatePhoto } = await import('./date_mode.mjs');
+    const { getFreshActiveDateSession } = await import('./date_mode.mjs');
     const session = getFreshActiveDateSession(id);
     const poseId = typeof req.body?.pose_id === 'string' && req.body.pose_id.trim() ? req.body.pose_id.trim() : null;
     const expressionId = typeof req.body?.expression_id === 'string' && req.body.expression_id.trim() ? req.body.expression_id.trim() : null;
-    const out = await generateDatePhoto(c, session, {
+    const out = await runWebDatePhoto(c, session, {
       mode: 'cyber_group',
       sceneImageBuffer: sceneBuf,
       sceneMime: match[1].toLowerCase(),

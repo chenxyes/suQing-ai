@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { generateGroundedReply as realGroundedReply, usesGroundedReplies } from '../src/reply_pipeline.mjs';
 import { availabilityWindowForReply, preserveAvailabilityWindow, reviewPressureTail } from '../src/pressure_tail.mjs';
 import assert from 'node:assert/strict';
@@ -10,13 +11,12 @@ import { CHAT_FALLBACK, isChatFallback } from '../src/chat_response.mjs';
 
 // Exercise the production pipeline and sender with deterministic IO boundaries.
 // Runtime selection is real; persistence/HTTP/delays are observable test doubles.
-process.env.BEHAVIOR_ENABLED = 'true';
 const source = readFileSync(new URL('../src/bot.mjs', import.meta.url), 'utf8');
 const pipeline = source.slice(source.indexOf('async function processUserTurn('), source.indexOf('async function handleBindCodeMessage('))
   .replace("import('./backfill_history.mjs')", 'Promise.resolve({maybeAutoBackfill(){}})');
 const sender = source.slice(source.indexOf('async function sendAndRecord('), source.indexOf('async function sendStickerAndRecord('));
 const companion = { id: 1, user_id: 1, name: '素晴', proactive_enabled: 1, relationship_stage: '朋友', memory_enabled: 0 };
-for (const test of ['sent', 'failed', 'partial', 'throw', 'fallback', 'discard', 'review_failed', 'revised', 'off', 'safe', 'cold']) {
+export function createTurnHarness(test) {
   process.env.BEHAVIOR_ENABLED = test === 'off' ? 'false' : 'true';
   const seen = { plans: [], sends: [], turns: [], prompts: [], errors: [], post: [] };
   const pendingBursts = new Map();
@@ -35,7 +35,8 @@ for (const test of ['sent', 'failed', 'partial', 'throw', 'fallback', 'discard',
     inflightUsers: new Set(), inflightPhoto: new Set(), pendingBursts,
     log: (level, text) => { if (level === 'error') seen.errors.push(text); },
     clearProactiveUnanswered() {}, observeBehaviorInput() {}, readBehaviorState: () => null,
-    detectPhotoIntentSmart: async () => ({ type: 'none' }), getRecentHistory: () => [],
+    hasUnsafePhotoContent: () => false, getPhotoLimits: () => ({ sendEnabled: true }),
+    detectAlbumExplicitFastPath: () => null, buildAlbumToolContext: () => ({ hasAnyAlbumPhoto: false }), detectPhotoIntentSmart: async () => ({ type: 'none' }), getRecentHistory: () => [],
     detectMinorSmart: async () => ({ level: 'none' }), detectSafetyRisk: () => ({ level: 'none' }),
     getUserProfileForRecall: () => ({}), getConversationContext: () => [], buildLongTermDigest: async () => '',
     shanghaiDateKey: () => '2026-11-17', getDailySchedule: () => null, getRecentSchedules: () => [], getPersonaFacts: () => null,
@@ -83,6 +84,13 @@ for (const test of ['sent', 'failed', 'partial', 'throw', 'fallback', 'discard',
   };
   const run = vm.runInNewContext(`${sender}\n${pipeline}\nprocessUserTurn`, context);
   const turn = { companion: { ...companion, safe_mode: test === 'safe' ? 1 : 0 }, binding: {}, ctx: {}, botId: 'b', fromUser: 'fixture', userText: '工作搞砸了，我特别委屈，10分钟后再问我', contextToken: 'fixture' };
+  return { context, run, turn, seen, pendingBursts, generation: () => generation };
+}
+
+const scenarios = ['sent', 'failed', 'partial', 'throw', 'fallback', 'discard', 'review_failed', 'revised', 'off', 'safe', 'cold'];
+const standalone = process.argv[1] === fileURLToPath(import.meta.url);
+for (const test of standalone ? scenarios : []) {
+  const { run, turn, seen, generation } = createTurnHarness(test);
   await run(turn);
   if (test === 'failed') {
     assert.equal(seen.errors.length, 1, 'failed: expected exactly one delivery failure error log');
@@ -108,7 +116,7 @@ for (const test of ['sent', 'failed', 'partial', 'throw', 'fallback', 'discard',
     }
     if (test === 'partial' || test === 'throw') assert.equal(seen.plans[0].deliveredText, '先听你说1');
     if (test === 'discard') {
-      assert.equal(generation, 2);
+      assert.equal(generation(), 2);
       assert.ok(seen.sends.every(s => s.text.endsWith('2')), 'discarded burst draft is never sent or recorded');
     }
     if (test === 'cold') {
@@ -118,4 +126,4 @@ for (const test of ['sent', 'failed', 'partial', 'throw', 'fallback', 'discard',
     }
   }
 }
-console.log('behavior bot: actual pipeline sent/failed/partial/throw/fallback/burst discard/off/minor/cold checks passed');
+if (standalone) console.log('behavior bot: actual pipeline sent/failed/partial/throw/fallback/burst discard/off/minor/cold checks passed');

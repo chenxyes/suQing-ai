@@ -1,6 +1,3 @@
-import { availabilityWindowForReply } from '../src/pressure_tail.mjs';
-import * as behavior from '../src/behavior_runtime.mjs';
-import { usesGroundedReplies } from '../src/reply_pipeline.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import vm from 'node:vm';
@@ -8,15 +5,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
-import { buildSystemPrompt as realPrompt } from '../src/companion.mjs';
-import { filterRecentlyUsed, materialDedupDays } from '../src/proactive_material.mjs';
-import { applyCrisisOverride, userRaisedMemoryTopic } from '../src/relationship_arc.mjs';
 
 process.env.BEHAVIOR_ENABLED = 'false';
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-runtime-'));
 process.env.DB_PATH = path.join(temp, 'fixture.db');
 process.env.LOG_DIR = path.join(temp, 'logs');
 const m = await import('../src/db.mjs');
+const { availabilityWindowForReply } = await import('../src/pressure_tail.mjs');
+const behavior = await import('../src/behavior_runtime.mjs');
+const { usesGroundedReplies } = await import('../src/reply_pipeline.mjs');
+const { buildSystemPrompt: realPrompt } = await import('../src/companion.mjs');
+const { filterRecentlyUsed, materialDedupDays } = await import('../src/proactive_material.mjs');
+const { applyCrisisOverride, userRaisedMemoryTopic } = await import('../src/relationship_arc.mjs');
 const db = m.getDb();
 const uid = 99001;
 db.prepare('INSERT INTO users(id,wechat_user_id) VALUES(?,?)').run(uid, 'synthetic-runtime');
@@ -35,7 +35,9 @@ function section(file, start, end) {
   return source.slice(a, b);
 }
 const sections = {
-  bot: section('bot.mjs', '    let memories = [];', '    // A delivery failure is not an assistant conversation turn'),
+  // Crisis detection now precedes album routing. Keep that production prefix in the memory fixture.
+  bot: section('bot.mjs', '    const recentTurns = getConversationContext(', '    const recentMessages = stripCurrentTurnFromHistory(')
+    + section('bot.mjs', '    let memories = [];', '    // A delivery failure is not an assistant conversation turn'),
   playground: section('playground.mjs', '  // ── v1.9.0 #1 + v1.9.1:', '  if (isChatFallback(reply))'),
   proactive: section('proactive.mjs', '  if (!companion.wechat_user_id) {', "  if (isChatFallback(reply)) throw new Error('proactive chat unavailable');"),
 };
@@ -66,7 +68,7 @@ async function execute(kind, f, { probe = false, provider = 'ok', crisis = 'none
     ...behavior, usesGroundedReplies, availabilityWindowForReply,
     console, Set, Date, companion: f.companion, userText: query, text: query, probe,
     ctx: {}, msg: { fromUser: 'synthetic-runtime' }, botId: 'fixture', userParts: null,
-    wardrobeOutcome: null, dateOutcome: null, inboundImages: [], imagePurpose: 'auto',
+    enableAlbumTools: false, wardrobeOutcome: null, dateOutcome: null, inboundImages: [], imagePurpose: 'auto',
     handleInboundWardrobeTurn: async () => null, handleInboundDateTurn: async () => null, getFreshActiveDateSession: () => null,
     binding: {}, userMsgSafetyLevel: 'none', kind: 'normal', account: { bot_token: 'fixture-token', bot_id: 'fixture' }, opts: {},
     log: () => {},

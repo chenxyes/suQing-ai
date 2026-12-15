@@ -171,16 +171,13 @@ async function xaiGenerate(prompt, size, thirdArg = null) {
 
   if (refs.length > 0 && editMode !== 'none') {
     const refSlice = editMode === 'single' ? refs.slice(0, 1) : refs;
-    try {
-      return await customImage(prompt, size, {
-        referenceImage: refSlice,
-        model,
-        editMode,
-        configOverride: { baseURL, apiKey: key, model },
-      });
-    } catch (err) {
-      log('warn', `[image] xAI edit/custom fallback to native generations: ${err.message.slice(0, 120)}`);
-    }
+    return customImage(prompt, size, {
+      referenceImage: refSlice,
+      model,
+      editMode,
+      allowGenerationFallback: opts.allowGenerationFallback,
+      configOverride: { baseURL, apiKey: key, model },
+    });
   }
 
   const resp = await fetch(`${baseURL}/images/generations`, {
@@ -556,6 +553,7 @@ export async function imageGenerate(prompt, {
   background = null,
   skipBeautify = false,
   imageProfileId = null,
+  allowGenerationFallback = true,
 } = {}) {
   let rawUrl;
   const pid = String(imageProfileId || '').trim();
@@ -579,6 +577,7 @@ export async function imageGenerate(prompt, {
     if (profileMeta.provider === 'custom' || (profileMeta.base_url && profileMeta.provider !== 'xai')) {
       rawUrl = await customImage(effectivePrompt, size, {
         referenceImage: boundedRef,
+        allowGenerationFallback,
         model: effectiveModel,
         inputFidelity,
         background,
@@ -588,6 +587,7 @@ export async function imageGenerate(prompt, {
     } else if (profileMeta.provider === 'xai') {
       rawUrl = await xaiGenerate(effectivePrompt, size, {
         referenceImage: boundedRef,
+        allowGenerationFallback,
         model: effectiveModel,
         apiKey: profileKey,
         baseURL: profileMeta.base_url || undefined,
@@ -612,9 +612,10 @@ export async function imageGenerate(prompt, {
     const fn = REGISTRY[ACTIVE];
     if (!fn) throw new Error(`未知 IMAGE_PROVIDER=${ACTIVE}。可选：${Object.keys(REGISTRY).join(', ')}`);
     log('debug', `[image] provider=${ACTIVE} size=${size}${model ? ` model=${model}` : ''}${referenceImage ? ' (i2i)' : ''}`);
-    const thirdArg = ACTIVE === 'custom'
+    const thirdArg = ACTIVE === 'custom' || ACTIVE === 'xai'
       ? {
           referenceImage,
+          allowGenerationFallback,
           ...(model ? { model } : {}),
           ...(inputFidelity ? { inputFidelity } : {}),
           ...(background ? { background } : {}),

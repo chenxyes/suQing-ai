@@ -711,6 +711,8 @@ export async function generateDatePhoto(companion, session = null, {
   poseId = null,
   expressionId = null,
   autoExpression = true,
+  albumManaged = false,
+  expressionHint = '',
 } = {}, deps = {}) {
   if (!companion?.id) return { ok: false, error: 'companion_missing' };
 
@@ -861,7 +863,7 @@ export async function generateDatePhoto(companion, session = null, {
   });
 
   const referenceImage = refDataUrls.length > 1 ? refDataUrls : (refDataUrls[0] || null);
-  const rawUrl = await gen(prompt, {
+  const rawUrl = await gen(expressionHint ? prompt + '\nExpression: ' + expressionHint : prompt, {
     size: sceneRefIndex ? '1024x1024' : '1024x1536',
     referenceImage,
     inputFidelity: 'high',
@@ -878,7 +880,7 @@ export async function generateDatePhoto(companion, session = null, {
     decoded.mime || 'image/png',
     hasUserRef ? 'couple' : (mode === 'cyber_group' ? 'cyber' : 'date'),
   );
-  let publicUrl = null;
+  let publicUrl = null, r2Key = null;
   if (saved?.fileName) {
     try {
       const mirrored = await mirrorBufferToR2Quietly(
@@ -886,6 +888,7 @@ export async function generateDatePhoto(companion, session = null, {
         decoded.buffer,
         decoded.mime || 'image/png',
       );
+      r2Key = mirrored?.key || null;
       if (mirrored?.publicUrl) {
         publicUrl = mirrored.publicUrl;
         saveDatePhotoPublicUrl(companion.id, saved.fileName, publicUrl);
@@ -896,7 +899,7 @@ export async function generateDatePhoto(companion, session = null, {
     appendDateSessionPhoto(companion.id, session.id, saved.fileName);
   }
   // 写入一条对话留痕，让她在下一轮聊天里明确知道合影已经拍好并一起看过了（不再追问“照片发我看看”）
-  try {
+  if (!albumManaged) try {
     const turnNote = hasUserRef
       ? `[已一起拍好并看过了本次约会双人合影${session?.title ? `：${session.title}` : ''}]`
       : `[已拍好并看过了本次约会打卡照${session?.title ? `：${session.title}` : ''}]`;
@@ -911,7 +914,7 @@ export async function generateDatePhoto(companion, session = null, {
     fileName: saved?.fileName || null,
     filePath: saved?.fullPath || null,
     imageUrl: saved?.fileName ? `/api/companions/${companion.id}/date-mode/image/${encodeURIComponent(saved.fileName)}` : null,
-    publicUrl,
+    publicUrl, r2Key, poseId, expressionId: chosenExpression?.id || expressionId,
     usedMultiRef: refDataUrls.length > 0,
     hasCompanionRef,
     hasUserRef,

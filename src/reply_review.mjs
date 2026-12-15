@@ -20,6 +20,7 @@ const RUBRIC = `你是聊天输出审查器，只检查草稿，不扮演聊天�
 - persona 是人物自身背景，不是对方的经历。以 state.activity 的北京时间和本时段计划为准；但若 state.dateSession 非空，说明双方已开启约会剧场，允许与当前约会场景和今日穿搭相符的轻度现场互动，不要强行改写回独处日程。若 state.activity.lastScene 非空，仅代表她今天早些时候的去向/活动，不能当成此刻仍在原地或正在进行，但可用于自然过渡（如刚从那边离开或正准备回去）。历史消息的时间指当时；其他时段的安排不能说成此刻正在做。允许明确回顾早些时候的事或讨论未来。若唯一依据是计划，回答只能说原本打算做什么。“正在做”“刚做完”“做完后在别处休息”均需额外证据；检查角色回答里的每个动作与地点，缺少依据就删改。问过去的安排时保留计划语气。events 保留状态；完成、取消、过期或不确定的事不能当成当前未履约事件。若 state.weather 非空，允许自然提及该城市的实时天气与冷暖体感，不视为无依据事实。
 - context.task.kind=followup 且 status=claimed 表示程序正在执行已获授权的跟进，current.text 为空表示此刻没有新来信；可以围绕授权话题轻轻询问现状，不把旧心情当成此刻事实，也不额外承诺下一次联系。
 行动与表达：
+- state.photoState.albumToolOutcome 是本轮相册操作的真实结果。允许与结果一致的拍摄进度、重发说明或澄清反问，优先于纯文字承诺限制；不能把澄清、取消或拍摄中说成已经发出。
 - 先回应对方本轮真正说的内容。需要必要事实才能回答时可以澄清一点；对方已经明确求建议时，不再问“要不要听我的建议”，给一个可执行的小建议或澄清必要事实。
 - 修订稿严禁照搬或高度复述 history 中最近 1-3 条助手回复。当对方顺着上一轮话继续追问（如“在干嘛呢”），即使当前时段无新地点/动作证据，也绝不能退回机械重复上一句日程计划原话；在没有新增具体线下事实的前提下，允许自然简短承接（如承认没干嘛/在外边随便转了转、简单带过、说明正准备回去或反问对方）。
 - 安慰先接住具体感受，不要求讲清经过才安慰。庆祝不追加未经请求的生活训诫。简短确认允许结束，不要求对方回答旧问题或提供更多内容。
@@ -40,7 +41,22 @@ function leaksControl(text) {
 }
 
 function claimsPhotoUnavailable(text) {
-  return /(?:照片|图片?).{0,10}(?:发不出来|发不了|发不出去|没法发)|只能嘴上(?:给你)?描述|你脑补一下/u.test(String(text || ''));
+  return /(?:照片|图片?).{0,10}(?:发不出来|发不了|发不出去|没法发)|(?:发不出来|发不了|发不出去|没法发)(?:照片|图片?)|只能嘴上(?:给你)?描述|你脑补一下/u.test(String(text || ''));
+}
+
+const albumAuthorizations = new Set([
+  'retake_started', 'new_photo_started', 'delivered', 'still_generating',
+  'clarify_resend_or_retake', 'clarify_stale_target', 'cancelled',
+]);
+
+// 尚未启动新拍摄时，只放行征询意愿的问句，不授权直接承诺。
+const albumQuestionStatuses = new Set(['clarify_new_photo', 'gen_failed', 'asset_missing', 'already_delivered', 'unknown']);
+function hasUnauthorizedPhotoPromise(text, current, status) {
+  if (albumAuthorizations.has(status) || !detectPhotoPromise(text, current).promised) return false;
+  if (!albumQuestionStatuses.has(status)) return true;
+  const question = /(?:要不要|需要我|要我|想让我|想不想|要不我)|(?:[?？]|吗|嗎|好不好|行不行)[呀啊呢～~\s]*$/u;
+  return text.split(/(?<=[，,。！？!?；;|\n])/u).some(part =>
+    detectPhotoPromise(part, current).promised && !question.test(part));
 }
 
 function parsedReview(response, draft, current, photoState = null) {
@@ -52,15 +68,20 @@ function parsedReview(response, draft, current, photoState = null) {
       || Object.keys(result).some(key => !['decision', 'reply', 'reasons'].includes(key))
       || !Array.isArray(result.reasons) || result.reasons.length > 6
       || result.reasons.some(reason => !REASONS.has(reason))) return null;
-  const photoActive = Boolean(photoState?.autoPhotoPending || photoState?.recentlySentPhoto);
+  const albumStatus = photoState?.albumToolOutcome;
+  const photoActive = Boolean(albumStatus || photoState?.autoPhotoPending || photoState?.recentlySentPhoto);
+  const unsafe = text => leaksControl(text)
+    || hasUnauthorizedPhotoPromise(text, current, albumStatus)
+    || (photoActive && claimsPhotoUnavailable(text))
+    || (albumStatus && /[\[【](?:STICKER|IMAGE|PHOTO|AUDIO|VOICE):/iu.test(text));
   if (result.decision === 'keep') {
-    if (leaksControl(draft) || detectPhotoPromise(draft, current).promised || (photoActive && claimsPhotoUnavailable(draft)) || result.reasons.length || result.reply !== undefined) return null;
+    if (unsafe(draft) || result.reasons.length || result.reply !== undefined) return null;
     return { reply: draft, status: 'kept', reasons: [] };
   }
   if (!result.reasons.length || typeof result.reply !== 'string' || !result.reply.trim()
       || result.reply.length > MAX_REPLY_CHARS || isChatFallback(result.reply)) return null;
   const reply = result.reply.trim();
-  if (leaksControl(reply) || detectPhotoPromise(reply, current).promised || (photoActive && claimsPhotoUnavailable(reply))) return null;
+  if (unsafe(reply)) return null;
   // Review cannot acquire transport capabilities by adding sticker/image markers.
   for (const marker of reply.match(/[\[【](?:STICKER|IMAGE|PHOTO|AUDIO|VOICE):[^\]】]*(?:[\]】]|$)/giu) || []) {
     if (reply.split(marker).length > draft.split(marker).length) return null;

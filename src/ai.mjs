@@ -71,6 +71,7 @@ async function chatCompleteWithRetry(args, { label = 'chat' } = {}) {
       log('info', `[ai] chat_result ${JSON.stringify({ provider: result.provider, model: result.model, attempt: netAttempt + adaptiveBumps + 1, finish_reason: result.finish_reason, elapsed_ms: Date.now() - started })}`);
       return result;
     } catch (err) {
+      if (err.code === 'tools_unsupported') throw err;
       log('warn', `[ai] chat_failure ${JSON.stringify({ provider: err.provider, model: err.model, attempt: netAttempt + adaptiveBumps + 1, elapsed_ms: Date.now() - started, ...chatFailureMetadata(err) })}`);
       const curFloor = Number(err.effectiveMaxTokens) || Number(currentArgs.max_tokens) || 0;
       if (currentArgs.role === 'aux' && err?.code === 'token_limit' && err.adaptiveMaxTokens > curFloor && adaptiveBumps < MAX_ADAPTIVE_BUMPS) {
@@ -102,10 +103,11 @@ export async function generateImage(prompt, {
   background = null,
   skipBeautify = false,
   imageProfileId = null,
+  allowGenerationFallback = true,
 } = {}) {
   const _t0 = Date.now();
   try {
-    const r = await imageGenerate(prompt, { size, referenceImage, model, inputFidelity, background, skipBeautify, imageProfileId });
+    const r = await imageGenerate(prompt, { size, referenceImage, model, inputFidelity, background, skipBeautify, imageProfileId, allowGenerationFallback });
     recordAiUsageEvent({ provider: process.env.IMAGE_PROVIDER, model: model || process.env.IMAGE_MODEL, capability: 'image', images: 1, latencyMs: Date.now() - _t0, status: 'ok' });
     return r;
   } catch (e) {
@@ -340,6 +342,18 @@ export async function resolveReplySearchContext(userMessage) {
 }
 
 export async function generateReply(personaPrompt, history, userMessage, params = {}, ctx = {}) {
+  const result = await runReply(personaPrompt, history, userMessage, params, ctx);
+  return result.reply;
+}
+
+export async function generateReplyWithTools(personaPrompt, history, userMessage, params = {}, ctx = {}) {
+  const { tools = [], toolChoice = 'auto', executeTool = null, maxToolRounds = 1 } = { ...params, ...ctx };
+  return runReply(personaPrompt, history, userMessage, params, ctx, {
+    tools: maxToolRounds >= 1 ? tools : [], toolChoice, executeTool,
+  });
+}
+
+async function runReply(personaPrompt, history, userMessage, params, ctx, { tools, toolChoice, executeTool } = {}) {
   // v1.2.10: 兜底默认与 companions 表 DEFAULT 对齐 (0.8 / 3000 / 0.95)，
   // 让回复更有创意、空间更宽、用词更自然。caller 显式传值会优先。
   const { temperature: rawTemp = 0.8, max_tokens = 3000, top_p = 0.95, safetyLevel = null, role = 'primary' } = params;
@@ -386,16 +400,15 @@ export async function generateReply(personaPrompt, history, userMessage, params 
   }
 
   log('debug', `[ai] chat messages=${messages.length} temp=${temperature}`);
-  const FALLBACK = CHAT_FALLBACK;
-  try {
-    const { text, reasoning, usage, provider, model } = await chatCompleteWithRetry({
-      system: effectiveSystem,
-      messages,
-      temperature,
-      max_tokens,
-      top_p,
-      role,
+  const result = { reply: CHAT_FALLBACK, toolCalls: [], toolOutcomes: [], toolsUnsupported: false };
+  const request = { system: effectiveSystem, messages, temperature, max_tokens, top_p, role };
+  // Count each provider call's actual tokens, but only one conversation turn.
+  async function complete(isFollowup) {
+    const started = isFollowup ? Date.now() : _t0;
+    const response = await chatCompleteWithRetry({
+      ...request, tools: isFollowup ? undefined : tools, toolChoice: isFollowup ? undefined : toolChoice,
     });
+    const { text, reasoning, usage, provider, model } = response;
     let reply = text;
     // P2: 确定性剥离任何泄漏的 [北京时间 ...] 前缀（防历史污染或模型偶发模仿）
     if (purpose !== 'internal') reply = stripTimestampPrefix(reply);
@@ -411,7 +424,7 @@ export async function generateReply(personaPrompt, history, userMessage, params 
           accountId,
           promptTokens: usage.prompt_tokens || 0,
           completionTokens: usage.completion_tokens || 0,
-          messages: 1,
+          messages: isFollowup ? 0 : 1,
         });
       } catch (e) {
         log('warn', `[ai] recordAiUsage 失败: ${e.message}`);
@@ -421,17 +434,43 @@ export async function generateReply(personaPrompt, history, userMessage, params 
     if (!probe) recordAiUsageEvent({
       accountId, companionId, provider, model, purpose,
       capability: 'chat', promptTokens: usage?.prompt_tokens || 0, completionTokens: usage?.completion_tokens || 0,
-      latencyMs: Date.now() - _t0, status: reply === FALLBACK ? 'fallback' : 'ok',
+      latencyMs: Date.now() - started, status: isChatFallback(reply) ? 'fallback' : 'ok',
     });
-    return reply;
+    return { response, reply };
+  }
+
+  try {
+    const { response, reply } = await complete(false);
+    const calls = response.tool_calls || [];
+    if (!calls.length) return { ...result, reply };
+
+    const first = calls.find(call => !call.arguments._parseError && tools?.some(tool => tool.name === call.name));
+    if (!first || calls.length > 1) log('warn', '[ai] ignored invalid or extra tool calls');
+    if (!first || typeof executeTool !== 'function') return result;
+
+    // One execution at most. Only replay the selected call, paired with its matching result.
+    result.toolCalls.push(first);
+    const outcome = await executeTool(first);
+    result.toolOutcomes.push(outcome);
+    result.reply = outcome.fallbackReply || CHAT_FALLBACK;
+    messages.push(
+      { role: 'assistant', content: response.text, tool_calls: [first] },
+      { role: 'tool', tool_call_id: first.id, name: first.name, content: JSON.stringify(outcome.toolResult || {}) },
+    );
+    const followup = await complete(true);
+    if (!isChatFallback(followup.reply)) result.reply = followup.reply;
   } catch (err) {
+    if (err.code === 'tools_unsupported' && !result.toolCalls.length) {
+      log('info', `[ai] chat tool fallback ${JSON.stringify(chatFailureMetadata(err))}`);
+      return { ...result, reply: null, toolsUnsupported: true };
+    }
     log('error', `[ai] chat 错误: ${JSON.stringify(chatFailureMetadata(err))}`);
     if (!probe) recordAiUsageEvent({
       accountId, companionId, provider: err.provider, model: err.model, purpose,
       capability: 'chat', latencyMs: Date.now() - _t0, status: 'error',
     });
-    return FALLBACK;
   }
+  return result;
 }
 
 export async function extractStructuredInfo(systemPrompt, userContent, ctx = {}) {
@@ -442,6 +481,7 @@ export async function extractStructuredInfo(systemPrompt, userContent, ctx = {})
       messages: [{ role: 'user', content: userContent }],
       temperature,
       max_tokens: maxTokens,
+      timeout_ms: ctx.timeout_ms,
       top_p: 0.9,
       role,
     });

@@ -1,5 +1,5 @@
 /** The shared V1 generation/review boundary. It never sends or saves turns. */
-import { generateReply, resolveReplySearchContext } from './ai.mjs';
+import { generateReply, generateReplyWithTools, resolveReplySearchContext } from './ai.mjs';
 import { activityAt } from './activity_time.mjs';
 import { listReplyEvents } from './event_memory.mjs';
 import { CHAT_FALLBACK, isChatFallback } from './chat_response.mjs';
@@ -18,9 +18,10 @@ export async function generateGroundedReply(options, { generate = generateReply,
   const { companion, userText, history = [], memories = [], userProfile = null, events = null,
     behaviorPlan = null, arcState = 'normal', accountId = null, probe = false, channel = 'web',
     personaFacts = [], preferences = null, dailySchedule = null, shapingHint = '', wardrobeHint = '',
-    presenceHint = '', dateModeHint = '', dateSession = null, photoState = null,
+    presenceHint = '', dateModeHint = '', dateSession = null, photoState = null, albumTools = null,
     mode = 'reply', followup = null, relationshipEvent = null, safetyLevel = 'none', now = new Date() } = options;
-  if (!usesGroundedReplies(companion, safetyLevel)) return { reply: CHAT_FALLBACK, review: { status: 'ineligible', reasons: [] } };
+  const toolState = { toolOutcomes: [], toolsUnsupported: false };
+  if (!usesGroundedReplies(companion, safetyLevel)) return { ...toolState, reply: CHAT_FALLBACK, review: { status: 'ineligible', reasons: [] } };
   const recallEnabled = !!Number(companion.memory_enabled);
   let eventRecords = recallEnabled ? events : [];
   if (eventRecords == null) {
@@ -29,7 +30,7 @@ export async function generateGroundedReply(options, { generate = generateReply,
   }
   const context = buildReplyContext({ userText, history, now, memories: recallEnabled ? memories : [],
     userProfile: recallEnabled ? userProfile : null, events: eventRecords, companionId: companion.id, userId: companion.user_id });
-  if (context.unknown.some(item => item.id === 'current')) return { reply: CHAT_FALLBACK, review: { status: 'invalid_context', reasons: [] } };
+  if (context.unknown.some(item => item.id === 'current')) return { ...toolState, reply: CHAT_FALLBACK, review: { status: 'invalid_context', reasons: [] } };
   if (mode === 'followup') context.task = { kind: 'followup', topic: followup?.topic || '', dueAt: followup?.dueAt || null, status: 'claimed' };
   const dateState = dateSession && dateSession.status === 'active'
     ? {
@@ -45,6 +46,7 @@ export async function generateGroundedReply(options, { generate = generateReply,
   context.state = { activity: activityAt(companion, dailySchedule, now, userText), timeZone: 'Asia/Shanghai',
     mood: companion.current_mood || '平静', arcState, relationshipEvent, channel,
     ...(dateState ? { dateSession: dateState } : {}),
+    ...(albumTools?.albumState ? { albumState: albumTools.albumState } : {}),
     ...(photoState ? { photoState } : {}),
     shaping: String(shapingHint || '').slice(0, 1600) };
   let liveWeather = null;
@@ -72,13 +74,29 @@ export async function generateGroundedReply(options, { generate = generateReply,
   const searchContext = mode === 'followup' ? '' : await search(context.current.text);
   if (searchContext) context.webSearch = searchContext;
   const persona = buildReplyPersona(companion, { personaFacts, preferences });
-  const prompt = buildGroundedReplyPrompt(companion, { context, behaviorPlan, persona, mode, followup, wardrobeHint, presenceHint, dateModeHint, weatherHint });
+  const makePrompt = (albumPromptBlock = '') => buildGroundedReplyPrompt(companion, {
+    context, behaviorPlan, persona, mode, followup, wardrobeHint, presenceHint, dateModeHint, albumPromptBlock, weatherHint,
+  });
+  const prompt = makePrompt(albumTools?.albumPromptBlock);
   const currentInput = mode === 'followup' ? '执行本轮已授权的跟进任务。当前没有新来信。' : context.current.text;
   const historyMessages = context.history.map(turn => ({ role: turn.role, content: turn.text, ...(turn.at ? { created_at: turn.at } : {}) }));
   const genParams = { temperature: companion.temperature, max_tokens: companion.max_tokens, top_p: companion.top_p };
   const genMeta = { accountId, companionId: companion.id, probe, purpose: 'reply', searchContext };
-  const draft = await generate(prompt, historyMessages, currentInput, genParams, genMeta);
-  if (isChatFallback(draft)) return { reply: draft, review: { status: 'generation_failed', reasons: [] } };
+  let draft;
+  if (albumTools?.tools?.length && generate === generateReply) {
+    const result = await generateReplyWithTools(prompt, historyMessages, currentInput, genParams, {
+      ...genMeta, tools: albumTools.tools, executeTool: albumTools.executeTool,
+    });
+    toolState.toolOutcomes = result.toolOutcomes;
+    toolState.toolsUnsupported = result.toolsUnsupported;
+    if (result.toolsUnsupported) return { ...toolState, reply: null, review: { status: 'tools_unsupported', reasons: [] } };
+    const outcome = result.toolOutcomes.at(-1);
+    if (outcome) context.state.photoState = { ...photoState, albumToolOutcome: outcome.status, albumResult: outcome.toolResult };
+    draft = result.reply;
+  } else {
+    draft = await generate(prompt, historyMessages, currentInput, genParams, genMeta);
+  }
+  if (isChatFallback(draft)) return { ...toolState, reply: draft, review: { status: 'generation_failed', reasons: [] } };
   const reviewMode = process.env.BEHAVIOR_REVIEW_MODE === 'all' ? 'all' : 'adaptive';
   const reviewed = await review({ draft, context, companion, behaviorPlan, persona, accountId, probe, mode: reviewMode });
   if (reviewed.status === 'revised') {
@@ -86,13 +104,13 @@ export async function generateGroundedReply(options, { generate = generateReply,
     if (dup) {
       log('warn', `[ReplyReview] revised_duplicate_detected companion=${companion.id ?? 'none'} reason=${dup.reason} sim=${Number(dup.sim || 0).toFixed(2)} lcs=${dup.lcs || 0} reviewReasons=${(reviewed.reasons || []).join(',')}`);
       const reasonsText = (reviewed.reasons || []).join('、') || 'unsupported_fact';
-      const retryPrompt = `${prompt}\n\n【防复读重生成要求】\n上一稿审查修订（原因：${reasonsText}）后与近期已发回复重复：「${dup.matchedText.slice(0, 120)}」。请重新生成一句完全不同的简短自然回复：直接回应对方当前来信，严禁复述或改写上一句，也不得编造未发生的新地点或具体事件。`;
+      const retryPrompt = `${makePrompt()}\n\n【防复读重生成要求】\n上一稿审查修订（原因：${reasonsText}）后与近期已发回复重复：「${dup.matchedText.slice(0, 120)}」。请重新生成一句完全不同的简短自然回复：直接回应对方当前来信，严禁复述或改写上一句，也不得编造未发生的新地点或具体事件。`;
       const retryDraft = await generate(retryPrompt, historyMessages, currentInput, genParams, genMeta);
       if (!isChatFallback(retryDraft)) {
         const retryReviewed = await review({ draft: retryDraft, context, companion, behaviorPlan, persona, accountId, probe, mode: reviewMode });
-        return { reply: retryReviewed.reply, review: { status: retryReviewed.status, reasons: retryReviewed.reasons } };
+        return { ...toolState, reply: retryReviewed.reply, review: { status: retryReviewed.status, reasons: retryReviewed.reasons } };
       }
     }
   }
-  return { reply: reviewed.reply, review: { status: reviewed.status, reasons: reviewed.reasons } };
+  return { ...toolState, reply: reviewed.reply, review: { status: reviewed.status, reasons: reviewed.reasons } };
 }

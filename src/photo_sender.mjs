@@ -5,7 +5,7 @@ import { isChatFallback } from './chat_response.mjs';
 
 import path from 'node:path';
 import { accessSync, constants as fsConstants, existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import sharp from 'sharp';
 import { generateImage, generateReply } from './ai.mjs';
@@ -27,7 +27,7 @@ import { sanitizePhotoPrompt } from './photo_planner.mjs';
 import {
   buildIdentityPrompt,
   ensureVisualIdentity,
-  saveGeneratedPhoto,
+  saveGeneratedPhoto, VISUAL_IDENTITY_ROOT,
 } from './visual_identity.mjs';
 import {
   getMaxImageRefs,
@@ -35,7 +35,8 @@ import {
   pickExpressionForMood,
   sanitizeExpressionPrompt,
 } from './pose_outfit_library.mjs';
-import { readAssetBuffer } from './storage.mjs';
+import { runAlbumPhotoJob, normalizeOutfitSnapshot } from './photo_album.mjs';
+import { readAssetBuffer, mirrorBufferToR2Quietly } from './storage.mjs';
 
 const PHOTO_DIR = path.resolve(process.cwd(), 'public/avatars/scenes');
 const FALLBACK_PHOTO_DIR = path.resolve(
@@ -418,7 +419,27 @@ function refMimeFromPath(p) {
   return 'image/png';
 }
 
-export async function sendCompanionPhoto({
+export async function sendCompanionPhoto(options = {}) {
+  const { albumJob, companion, imagePrompt, shotMode, aspect, recordTurn } = options;
+  if (!albumJob) return generateAndSend(options);
+  const scenery = isNoFaceShot({ shotMode, scenePrompt: imagePrompt });
+  const snapshot = normalizeOutfitSnapshot(scenery ? [] : listWardrobeItems(companion.id, { status: 'wearing', limit: 24 }));
+  const { photo, result, delivery } = await runAlbumPhotoJob({
+    promptSummary: imagePrompt?.slice(0, 600), kind: scenery ? 'scenery' : 'selfie', shotMode, aspect, ...albumJob,
+    itemIds: snapshot.itemIds, comboKey: snapshot.comboKey,
+    generate: ({ photo }) => generateAndSend({ ...options, albumId: photo.id, wearingItems: snapshot.items }),
+  });
+  if (delivery?.ok) {
+    try {
+      if (recordTurn) saveConversationTurn(companion.id, 'assistant', '发了一张照片：' + photo.activity + '。' + photo.caption, '场景分享');
+      tryAchievement(companion.id, 'first_scene_photo');
+    } catch (e) { log('warn', '[Photo] delivery history: ' + e.message); }
+  }
+  return { ...result, ok: !!delivery?.ok, code: delivery?.code || 'silent', photo, delivery };
+}
+
+async function generateAndSend({
+  albumId, wearingItems,
   companion,
   user = null,
   context,
@@ -481,7 +502,7 @@ export async function sendCompanionPhoto({
     }
   }
 
-  let generated;
+  let generated, chosenExpression = null;
   if (preGeneratedImagePath && existsSync(preGeneratedImagePath)) {
     generated = { url: preGeneratedImagePath, prompt: 'pre-generated-high-fidelity' };
   } else {
@@ -493,7 +514,7 @@ export async function sendCompanionPhoto({
     const noFacePreview = isNoFaceShot({ shotMode, scenePrompt: rawScene });
     if (!noFacePreview && (!Array.isArray(extraReferenceImagePaths) || !extraReferenceImagePaths.length)) {
       try {
-        const wearing = listWardrobeItems(companion.id, { status: 'wearing', limit: 6 }) || [];
+        const wearing = wearingItems || listWardrobeItems(companion.id, { status: 'wearing', limit: 24 }) || [];
         if (wearing.length) {
           const outfitDesc = wearing.map(it => it.visual_prompt || `${it.color || ''} ${it.name}`.trim()).filter(Boolean).join(', ');
           if (outfitDesc && !rawScene.toLowerCase().includes(outfitDesc.slice(0, 24).toLowerCase())) {
@@ -538,7 +559,6 @@ export async function sendCompanionPhoto({
       }
     }
 
-    let chosenExpression = null;
     let exprAsset = null;
     if (faceRefLoaded && isCustomProvider && !isNoFaceShot({ shotMode, scenePrompt })) {
       try {
@@ -610,6 +630,22 @@ export async function sendCompanionPhoto({
     log('warn', `[Photo] 生成照片失败 companion=${companion.id}: ${e.message}`);
     return { ok: false, code: 'generate_failed', error: e.message, caption: finalCaption, activity: finalActivity };
   }
+  }
+
+  if (albumId) {
+    const response = await fetch(generated.url, { signal: AbortSignal.timeout(30_000) });
+    if (!response.ok || Number(response.headers.get('content-length')) > MAX_PHOTO_BYTES) throw new Error('invalid_photo_download');
+    const data = Buffer.from(await response.arrayBuffer());
+    if (data.length > MAX_PHOTO_BYTES) throw new Error('photo_too_large');
+    const { format } = await sharp(data).metadata();
+    const fileName = 'album_' + albumId + '.' + format;
+    const dir = path.join(VISUAL_IDENTITY_ROOT, String(companion.id), 'album');
+    await mkdir(dir, { recursive: true });
+    const filePath = path.join(dir, fileName);
+    await writeFile(filePath, data, { flag: 'wx' });
+    const mirror = await mirrorBufferToR2Quietly('companions/' + companion.id + '/album/' + fileName, data, 'image/' + format);
+    return { fileName, filePath, r2Key: mirror?.key, publicUrl: mirror?.publicUrl,
+      caption: finalCaption, activity: finalActivity, expressionId: chosenExpression?.id, category, shotMode, aspect, trigger, source };
   }
 
   let converted;
