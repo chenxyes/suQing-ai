@@ -1,12 +1,5 @@
 <!DOCTYPE html>
-<!--
-  DEPLOYMENT NOTE / 部署提示：
-    `xiyuai.cc` is the canonical / structured-data URL for the upstream hosted demo.
-    When self-hosting, one-liner replace it across the three SEO-relevant files:
-      sed -i 's|https://xiyuai.cc|https://your-domain.example.com|g' \
-        public/index.html public/robots.txt public/sitemap.xml
-    自托管时用上面一行 sed 把三个文件里的 xiyuai.cc 都换成你自己的域名。
--->
+
 <html lang="zh-CN">
 <head>
   <script>(function(){try{var p=localStorage.getItem('xiyu_theme')||'auto';var d=p==='dark'||(p==='auto'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.setAttribute('data-theme',d?'dark':'light');}catch(e){}})();</script>
@@ -15,25 +8,25 @@
   <meta name="color-scheme" content="light dark" />
   <meta name="theme-color" content="#FFB6D9" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#0F0F12" media="(prefers-color-scheme: dark)" />
-  <title>溪语AI · 开源 AI 陪伴框架 (Xiyu AI · Open-source AI Companion Framework)</title>
-  <meta name="description" content="溪语 AI 是一个开源的 AI 陪伴框架（MIT 协议）— 把大模型当作有完整人生背景的虚拟个体来调度，支持多家 chat / image provider 切换，自带浏览器 playground，可选微信网页扫码绑定。Xiyu AI: an open-source AI companion framework on GitHub (MIT)." />
-  <meta name="keywords" content="AI女友,虚拟伴侣,溪语AI,AI聊天,微信AI,open source AI companion,xiyu ai,GitHub,MIT,Node.js,DeepSeek,Claude,GPT,LLM" />
+  <title>苏晴 SuQing · 开源 AI 陪伴框架 (SuQing · Open-source AI Companion Framework)</title>
+  <meta name="description" content="苏晴 SuQing 是一个开源的 AI 陪伴框架（MIT 协议）— 把大模型当作有完整人生背景的虚拟个体来调度，支持多家 chat / image provider 切换，自带浏览器 playground，可选微信网页扫码绑定。SuQing: an open-source AI companion framework on GitHub (MIT)." />
+  <meta name="keywords" content="AI女友,虚拟伴侣,苏晴 SuQing,AI聊天,微信AI,open source AI companion,SuQing,GitHub,MIT,Node.js,DeepSeek,Claude,GPT,LLM" />
   <meta name="author" content="溪语 AI Contributors" />
 
-  <link rel="canonical" href="https://xiyuai.cc/" />
+  <link rel="canonical" href="/" />
   <link rel="alternate" type="text/markdown" href="/llms.txt" title="LLM-friendly project index (llms.txt)" />
 
-  <meta property="og:title" content="溪语AI · 开源 AI 陪伴框架" />
-  <meta property="og:description" content="开源的 AI 陪伴框架（MIT）— 多 provider 支持、浏览器 playground、可选微信扫码绑定。GitHub: dimang01/xiyu-ai" />
+  <meta property="og:title" content="苏晴 SuQing · 开源 AI 陪伴框架" />
+  <meta property="og:description" content="开源的 AI 陪伴框架（MIT）— 多 provider 支持、浏览器 playground、可选微信扫码绑定。GitHub: chenxyes/suQing-ai" />
   <meta property="og:url" content="/" />
-  <meta property="og:site_name" content="溪语AI / Xiyu AI" />
+  <meta property="og:site_name" content="苏晴 SuQing" />
   <meta property="og:locale" content="zh_CN" />
   <meta property="og:locale:alternate" content="en_US" />
   <meta property="og:type" content="website" />
   <meta property="og:image" content="/logo-512.png" />
 
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="溪语AI / Xiyu AI · open-source AI companion framework" />
+  <meta name="twitter:title" content="苏晴 SuQing · open-source AI companion framework" />
   <meta name="twitter:description" content="MIT-licensed AI companion framework — virtual character with full backstory, multi-provider LLM support, in-browser playground." />
   <meta name="twitter:image" content="/logo-512.png" />
 
@@ -46,15 +39,15 @@
   {
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
-    "name": "Xiyu AI / 溪语 AI",
-    "alternateName": "xiyu-ai",
+    "name": "苏晴 SuQing",
+    "alternateName": "SuQing",
     "description": "An open-source AI companion framework that organizes an LLM into a virtual character with full backstory, daily schedule, 5-stage relationship arc, and real-person texting cadence. Multi-provider support across 9 chat / 5 image / 5 vision / 5 ASR / 4 embedding vendors. In-browser playground; optional WeChat integration via Tencent iLink in-browser QR binding.",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Cross-platform (Node.js >= 20)",
     "license": "https://opensource.org/licenses/MIT",
-    "codeRepository": "https://github.com/dimang01/xiyu-ai",
+    "codeRepository": "https://github.com/chenxyes/suQing-ai",
     "programmingLanguage": ["JavaScript", "Node.js"],
-    "url": "https://xiyuai.cc/",
+    "url": "/",
     "offers": {
       "@type": "Offer",
       "price": "0",
@@ -63,7 +56,6 @@
     "author": {
       "@type": "Organization",
       "name": "Xiyu AI Contributors",
-      "email": "xiyuai@proton.me",
       "url": "https://github.com/dimang01/xiyu-ai"
     }
   }
@@ -120,7 +112,7 @@
       "nav.start": "Get started",
       "nav.menu": "Menu",
       "hero.badge": "Free during beta · $0 to start",
-      "hero.h1": "Meet Xiyu",
+      "hero.h1": "Meet SuQing",
       "hero.tagline": "Not just a chat tool — she has a whole past, and she's here to live the days with you.",
       "hero.cta.start": "Start now",
       "hero.cta.more": "Learn more",
@@ -205,7 +197,7 @@
       "开始你们的故事": "Start your story",
       "现在，免费拥有她。": "Have her now, for free.",
       "常见问题": "FAQ",
-      "溪语是怎么住进微信的？": "How does Xiyu live inside WeChat?",
+      "苏晴是怎么住进微信的？": "How does SuQing live inside WeChat?",
       "通过官方 iLink 协议接入，扫码绑定你的微信账号，她会作为一个独立联系人和你聊天。": "She connects via the official iLink protocol — scan to bind your WeChat account, and she chats with you as a separate contact.",
       "可以重新设定她的人设吗？": "Can I redefine her persona?",
       "可以。你可以随时在控制面板调整她的任意维度，记忆和好感度也支持手动管理。": "Yes — adjust any of her dimensions anytime in the dashboard, and manage memories and affection by hand too.",
@@ -213,7 +205,7 @@
       "支持。你发的图片和语音她都能理解并自然回应。内测期间所有功能完全开放。": "Yes — she understands the images and voice you send and responds naturally. Everything is fully open during beta.",
       "数据安全吗？我的聊天会被泄露吗？": "Is my data safe? Could my chats leak?",
       "对话经 HTTPS 加密传输，存储在运营者的服务器上；生成回复时，消息会发送给第三方大模型服务商（如 DeepSeek），受其服务条款约束。我们承诺：不出售你的数据，也不用于我们自有的模型训练；运营者仅在故障排查等必要场景接触数据。聊天原文保留 60 天后自动清理。": "Chats are encrypted in transit (HTTPS) and stored on the operator's server. To generate replies, messages are sent to third-party LLM providers (e.g. DeepSeek), subject to their terms. We promise: we never sell your data and never use it to train models of our own; the operator only accesses data when strictly necessary (e.g. troubleshooting). Raw chat logs are auto-purged after 60 days.",
-      "溪语正在小范围内测，所有功能对每个人完全开放，无任何限制。": "Xiyu is in limited beta; every feature is fully open to everyone, with no restrictions.",
+      "苏晴正在小范围内测，所有功能对每个人完全开放，无任何限制。": "SuQing is in limited beta; every feature is fully open to everyone, with no restrictions.",
       "内测中 · 免费": "In beta · Free",
       "内测期": "Beta",
       "内测期内，所有功能完全开放": "During beta, every feature is fully open",
@@ -243,8 +235,8 @@
       "隐私协议": "Privacy Policy",
       "联系": "Contact",
       "稍后": "Later",
-      "© 2026 溪语AI · MIT Open Source · 在微信里，等你": "© 2026 Xiyu AI · MIT Open Source · waiting for you on WeChat",
-      "⚠️ 溪语 AI 是人工智能陪伴产品，「她」及全部对话、图片、语音均由 AI 生成、并非真人，仅供娱乐陪伴，不能替代专业心理、医疗或情感咨询。": "⚠️ Xiyu AI is an AI companion product. \"She\" and every conversation, image and voice clip are AI-generated and not a real person — for entertainment and companionship only, and not a substitute for professional psychological, medical or emotional counseling.",
+      "© 2026 苏晴 SuQing · MIT Open Source · 在微信里，等你": "© 2026 SuQing · MIT Open Source · waiting for you on WeChat",
+      "⚠️ 苏晴 SuQing 是人工智能陪伴产品，「她」及全部对话、图片、语音均由 AI 生成、并非真人，仅供娱乐陪伴，不能替代专业心理、医疗或情感咨询。": "⚠️ SuQing is an AI companion product. \"She\" and every conversation, image and voice clip are AI-generated and not a real person — for entertainment and companionship only, and not a substitute for professional psychological, medical or emotional counseling.",
       "她有完整的过去。": "She has a whole past.",
       "她不是只会回复你的程序。创建时 AI 会为她生成一份完整人生：童年、家庭、朋友、价值观、害怕的事、藏着的小秘密——共 12 个维度、46+ 条具体记忆，永久成为她的一部分。": "She's not just a program that replies. At creation, the AI generates her a whole life: childhood, family, friends, values, fears, hidden little secrets — 12 dimensions, 46+ concrete memories, permanently part of who she is.",
       "她有自己的今天。": "She has her own today.",
@@ -266,9 +258,9 @@
       "正式付费方案上线时我们会提前邮件通知。内测期间产生的人设、记忆和聊天数据将完整保留。": "We'll email you before any paid plan launches. All personas, memories and chat data created during beta are kept intact.",
       "：早安温暖、深夜带困、低落倾听，语气随时间自然变化。": ": warm at dawn, sleepy late at night, attentive when you're down — her tone shifts naturally with time.",
       "，挑你最喜欢的那张。也可以自己上传图片，自动裁剪。": ", pick your favorite. Or upload your own image — auto-cropped.",
-      "溪语 AI 是一个": "Xiyu AI is an",
+      "苏晴 SuQing 是一个": "SuQing is an",
       "MIT 协议": "MIT-licensed",
-      "的开源 AI 陪伴框架。你可以在 GitHub 看到完整源码、自行部署、提交 issue 或 PR。 Xiyu AI is an": "open-source AI companion framework. See the full source on GitHub, self-host, or open an issue/PR. Xiyu AI is an",
+      "的开源 AI 陪伴框架。你可以在 GitHub 看到完整源码、自行部署、提交 issue 或 PR。 SuQing is an": "open-source AI companion framework. See the full source on GitHub, self-host, or open an issue/PR. SuQing is an",
       "关键词：开源 AI 陪伴 / open-source AI companion / LLM persona framework / WeChat AI bot / iLink ClawBot / Node.js / DeepSeek / OpenAI / Anthropic Claude / 智谱 GLM / 通义千问 / Moonshot Kimi / Doubao / xAI Grok / multi-provider LLM abstraction / long-term memory / 5-stage relationship arc / proactive messaging / in-browser playground / MIT license.": "Keywords: open-source AI companion / LLM persona framework / WeChat AI bot / iLink ClawBot / Node.js / DeepSeek / OpenAI / Anthropic Claude / Zhipu GLM / Qwen / Moonshot Kimi / Doubao / xAI Grok / multi-provider LLM abstraction / long-term memory / 5-stage relationship arc / proactive messaging / in-browser playground / MIT license."
 };
   </script>
@@ -281,8 +273,8 @@
   <nav id="nav" aria-label="主导航" class="fixed top-0 inset-x-0 z-50 transition-all duration-300 bg-white/70 backdrop-blur-xl backdrop-saturate-150">
     <div class="max-w-content mx-auto px-6 lg:px-8 h-16 flex items-center justify-between">
       <a href="#hero" class="flex items-center gap-2.5">
-        <img src="/logo-256.webp?v=2" alt="溪语AI" width="32" height="32" class="w-8 h-8 rounded-lg" />
-        <span class="text-[15px] font-semibold tracking-tight">溪语AI</span>
+        <img src="/logo-256.webp?v=2" alt="苏晴 SuQing" width="32" height="32" class="w-8 h-8 rounded-lg" />
+        <span class="text-[15px] font-semibold tracking-tight">苏晴 SuQing</span>
       </a>
       <div class="hidden md:flex items-center gap-10 text-[14px] text-mute font-medium">
         <a href="#features" class="nav-link hover:text-ink transition-colors" data-i18n="nav.features">功能</a>
@@ -335,7 +327,7 @@
       <div class="grid lg:grid-cols-2 gap-10 lg:gap-16 items-center">
         <!-- 封面插画 -->
         <div class="logo-float order-1">
-          <img src="/hero.webp?v=1" alt="溪语 AI" width="1248" height="832" class="w-full max-w-xl mx-auto rounded-[40px] shadow-sakura-lg ring-1 ring-sakura-soft/50" />
+          <img src="/hero.webp?v=1" alt="苏晴 SuQing" width="1248" height="832" class="w-full max-w-xl mx-auto rounded-[40px] shadow-sakura-lg ring-1 ring-sakura-soft/50" />
         </div>
         <!-- 文案 -->
         <div class="order-2 text-center lg:text-left">
@@ -343,7 +335,7 @@
         <span class="w-1.5 h-1.5 rounded-full bg-sakura-deep animate-pulse"></span>
         <span data-i18n="hero.badge">内测期免费 · 0 元即用</span>
       </div>
-      <h1 class="text-[48px] sm:text-[64px] lg:text-[80px] font-bold tracking-tightest leading-[0.98]" data-i18n="hero.h1">遇见溪语</h1>
+      <h1 class="text-[48px] sm:text-[64px] lg:text-[80px] font-bold tracking-tightest leading-[0.98]" data-i18n="hero.h1">遇见苏晴</h1>
       <p class="mt-6 text-[18px] sm:text-[20px] lg:text-[24px] text-mute font-medium tracking-tight max-w-xl mx-auto lg:mx-0" data-i18n-html="hero.tagline">不是简单的对话工具，是一个有完整过去<br class="hidden sm:block" />会陪你度过日子的她。</p>
       <div class="mt-10 flex flex-col sm:flex-row gap-3 justify-center lg:justify-start items-center">
         <a href="/app/auth.html?tab=register" class="group inline-flex items-center gap-2 px-8 py-3.5 text-[15px] font-semibold text-white rounded-full bg-gradient-to-r from-sakura to-sakura-deep shadow-sakura hover:shadow-sakura-lg hover:scale-[1.03] transition-all">
@@ -568,7 +560,7 @@
               <button class="p-1 -ml-1"><i data-lucide="chevron-left" class="w-5 h-5 text-mute"></i></button>
               <img src="/logo-256.webp?v=2" alt="" class="w-9 h-9 rounded-full ring-1 ring-sakura-soft" />
               <div class="text-left flex-1">
-                <div class="text-[14px] font-semibold leading-tight">溪语</div>
+                <div class="text-[14px] font-semibold leading-tight">苏晴</div>
                 <div class="text-[11px] text-emerald-500 font-medium flex items-center gap-1">
                   <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>在线
                 </div>
@@ -709,7 +701,7 @@
       <div class="text-center mb-12 lg:mb-16">
         <p class="reveal text-[14px] font-semibold text-sakura-deep tracking-wider mb-4">内测期</p>
         <h2 class="reveal text-[40px] sm:text-[56px] lg:text-[80px] font-bold tracking-tightest leading-[1.05]" data-delay="1">现在，免费拥有她。</h2>
-        <p class="reveal text-[17px] lg:text-[20px] text-mute font-medium mt-6 max-w-xl mx-auto" data-delay="2">溪语正在小范围内测，所有功能对每个人完全开放，无任何限制。</p>
+        <p class="reveal text-[17px] lg:text-[20px] text-mute font-medium mt-6 max-w-xl mx-auto" data-delay="2">苏晴正在小范围内测，所有功能对每个人完全开放，无任何限制。</p>
       </div>
 
       <div class="reveal max-w-xl mx-auto">
@@ -745,7 +737,7 @@
       <h2 class="reveal text-[32px] sm:text-[44px] lg:text-[56px] font-bold tracking-tightest leading-[1.1] text-center mb-12 lg:mb-16">常见问题</h2>
       <div class="space-y-3">
         <details class="reveal group bg-white border border-line rounded-2xl px-6 py-5 cursor-pointer">
-          <summary class="flex items-center justify-between text-[15px] font-semibold tracking-tight">溪语是怎么住进微信的？<i data-lucide="plus" class="w-5 h-5 text-mute group-open:rotate-45 transition-transform"></i></summary>
+          <summary class="flex items-center justify-between text-[15px] font-semibold tracking-tight">苏晴是怎么住进微信的？<i data-lucide="plus" class="w-5 h-5 text-mute group-open:rotate-45 transition-transform"></i></summary>
           <p class="mt-3 text-[14px] text-mute font-medium leading-relaxed">通过官方 iLink 协议接入，扫码绑定你的微信账号，她会作为一个独立联系人和你聊天。</p>
         </details>
         <details class="reveal group bg-white border border-line rounded-2xl px-6 py-5 cursor-pointer" data-delay="1">
@@ -769,17 +761,17 @@
     <div class="max-w-content mx-auto px-6 lg:px-8 py-12 text-center">
       <h2 id="oss-heading" class="text-[20px] font-bold tracking-tight">开源项目 · Open Source</h2>
       <p class="mt-3 text-[14px] text-mute font-medium leading-relaxed max-w-2xl mx-auto">
-        溪语 AI 是一个 <strong>MIT 协议</strong>的开源 AI 陪伴框架。你可以在 GitHub 看到完整源码、自行部署、提交 issue 或 PR。
-        Xiyu AI is an <strong>MIT-licensed</strong> open-source AI companion framework. Full source code, deployment templates, and bilingual documentation on GitHub.
+        苏晴 SuQing 是一个 <strong>MIT 协议</strong>的开源 AI 陪伴框架。你可以在 GitHub 看到完整源码、自行部署、提交 issue 或 PR。
+        SuQing is an <strong>MIT-licensed</strong> open-source AI companion framework. Full source code, deployment templates, and bilingual documentation on GitHub.
       </p>
       <div class="mt-6 flex flex-wrap items-center justify-center gap-3 text-[13px] font-semibold">
-        <a href="https://github.com/dimang01/xiyu-ai" rel="noopener" target="_blank" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-ink text-white hover:bg-black transition-all">
-          <span>★ GitHub: dimang01/xiyu-ai</span>
+        <a href="https://github.com/chenxyes/suQing-ai" rel="noopener" target="_blank" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-ink text-white hover:bg-black transition-all">
+          <span>★ GitHub: chenxyes/suQing-ai</span>
         </a>
-        <a href="https://github.com/dimang01/xiyu-ai/blob/main/README.md" rel="noopener" target="_blank" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full border border-line hover:border-sakura hover:text-sakura-deep transition-all">
+        <a href="https://github.com/chenxyes/suQing-ai/blob/main/README.md" rel="noopener" target="_blank" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full border border-line hover:border-sakura hover:text-sakura-deep transition-all">
           📖 README
         </a>
-        <a href="https://github.com/dimang01/xiyu-ai/issues" rel="noopener" target="_blank" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full border border-line hover:border-sakura hover:text-sakura-deep transition-all">
+        <a href="https://github.com/chenxyes/suQing-ai/issues" rel="noopener" target="_blank" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full border border-line hover:border-sakura hover:text-sakura-deep transition-all">
           🐛 Issues
         </a>
         <a href="/llms.txt" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full border border-line hover:border-sakura hover:text-sakura-deep transition-all">
@@ -796,19 +788,19 @@
   <footer class="border-t border-line bg-white">
     <div class="max-w-content mx-auto px-6 lg:px-8 py-10 flex flex-col md:flex-row items-center justify-between gap-6">
       <div class="flex items-center gap-2.5">
-        <img src="/logo-256.webp?v=2" alt="溪语AI" class="w-8 h-8 rounded-lg" />
-        <span class="text-[14px] font-semibold tracking-tight">溪语AI</span>
+        <img src="/logo-256.webp?v=2" alt="苏晴 SuQing" class="w-8 h-8 rounded-lg" />
+        <span class="text-[14px] font-semibold tracking-tight">苏晴 SuQing</span>
       </div>
       <div class="flex items-center gap-7 text-[13px] text-mute font-medium">
-        <a href="https://github.com/dimang01/xiyu-ai" rel="noopener" target="_blank" class="hover:text-ink transition-colors">GitHub</a>
+        <a href="https://github.com/chenxyes/suQing-ai" rel="noopener" target="_blank" class="hover:text-ink transition-colors">GitHub</a>
         <a href="/app/terms.html" class="hover:text-ink transition-colors">用户协议</a>
         <a href="/app/privacy.html" class="hover:text-ink transition-colors">隐私协议</a>
-        <a href="mailto:xiyuai@proton.me" class="hover:text-ink transition-colors">联系</a>
+        <a href="https://github.com/chenxyes/suQing-ai/issues" class="hover:text-ink transition-colors">联系</a>
       </div>
-      <p class="text-[12px] text-mute font-medium">© 2026 溪语AI · MIT Open Source · 在微信里，等你</p>
+      <p class="text-[12px] text-mute font-medium">© 2026 苏晴 SuQing · MIT Open Source · 在微信里，等你</p>
     </div>
     <div class="border-t border-line/60 px-6 py-3 text-center">
-      <p class="text-[11px] text-mute font-medium leading-relaxed">⚠️ 溪语 AI 是人工智能陪伴产品，「她」及全部对话、图片、语音均由 AI 生成、并非真人，仅供娱乐陪伴，不能替代专业心理、医疗或情感咨询。</p>
+      <p class="text-[11px] text-mute font-medium leading-relaxed">⚠️ 苏晴 SuQing 是人工智能陪伴产品，「她」及全部对话、图片、语音均由 AI 生成、并非真人，仅供娱乐陪伴，不能替代专业心理、医疗或情感咨询。</p>
     </div>
   </footer>
 

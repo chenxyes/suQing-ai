@@ -57,4 +57,5 @@ echo "（可选，不扫码也能启动 — 微信功能会处于 disabled 状�
 echo
 
 green "==> 启动服务  (http://localhost:${API_PORT:-3000})"
+npm run build:console
 exec node index.mjs

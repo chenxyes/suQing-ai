@@ -1272,7 +1272,7 @@ function initSchema() {
       bot_id TEXT NOT NULL,
 
       -- 【1. 基础身份】
-      name TEXT DEFAULT '溪语',
+      name TEXT DEFAULT '苏晴',
       age INTEGER DEFAULT 20,
       role_title TEXT DEFAULT '邻家女孩',
       avatar_url TEXT,
@@ -3859,7 +3859,7 @@ export function ensureCompanion(wechatUserId, botId) {
   let c = getCompanion(wechatUserId, botId);
   if (!c) {
     const db = getDb();
-    db.prepare(`INSERT INTO companions (user_id, bot_id, name, persona_prompt) VALUES (?, ?, '溪语', '')`).run(user.id, botId);
+    db.prepare(`INSERT INTO companions (user_id, bot_id, name, persona_prompt) VALUES (?, ?, '苏晴', '')`).run(user.id, botId);
     c = getCompanion(wechatUserId, botId);
   }
   return c;

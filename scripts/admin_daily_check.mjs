@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
+import { dailyCost } from '../src/admin_daily.mjs';
+
+const db = new Database(':memory:');
+db.exec(`CREATE TABLE ai_usage_events (created_at, account_id, provider, model, capability,
+  prompt_tokens, completion_tokens, images, status, latency_ms, estimated_cost, currency)`);
+const insert = db.prepare("INSERT INTO ai_usage_events VALUES(?, ?, 'p', 'm', 'chat', 10, 2, 1, ?, ?, ?, ?)");
+const now = Date.parse('2026-01-01T00:00:00Z');
+const day = 86400000;
+for (let i = 600; i > 0; i--) insert.run(now, 1, 'ok', i, 0.01, 'CNY');
+insert.run(now - 6 * day, null, 'error', null, 1, 'usd');
+insert.run(now - 1, 2, 'ok', null, null, 'CNY');
+insert.run(now - 1, 2, 'ok', null, 0, 'CNY');
+insert.run(now - 1, 2, 'ok', null, 1, null);
+insert.run(now - 6 * day - 1, 2, 'ok', null, 9, 'USD');
+insert.run(now + day, 2, 'ok', null, 10, 'USD');
+const { total, daily, groups } = dailyCost(db, '7', now);
+assert.deepEqual(total.costs, { CNY: 6, USD: 1 });
+assert.equal(total.unpriced, 2);
+assert.equal(total.events, 604);
+assert.equal(total.tokens, 604 * 12);
+assert.equal(total.images, 604);
+assert.equal(total.p95_latency_ms, 570);
+assert.equal(total.failure_rate, 1 / 604);
+assert.deepEqual(daily.map(d => d.events), [1, 0, 0, 0, 0, 3, 600]);
+assert.equal(daily[0].key, '2025-12-26');
+assert.equal(daily[1].p95_latency_ms, null);
+assert.deepEqual(groups.account.map(row => row.key), ['#1', '#2', 'system']);
+for (const group of [groups.provider, groups.model, groups.capability]) assert.deepEqual(group[0].costs, total.costs);
+assert.equal(dailyCost(db, '1', now).total.events, 600);
+assert.equal(dailyCost(db, 30, now).total.events, 605);
+assert.equal(dailyCost(db, 500, now).days, 7);
+db.close();
+console.log('Admin daily cost checks passed');

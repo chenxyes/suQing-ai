@@ -1,4 +1,4 @@
-/* 溪语 AI · 模型设置抽屉逻辑（Master-Detail：一竖列能力 + 点击弹出配置详情与连通性测试） */
+/* 苏晴 SuQing · 模型设置抽屉逻辑（Master-Detail：一竖列能力 + 点击弹出配置详情与连通性测试） */
 (function () {
   const CAP_META = {
     chat: {

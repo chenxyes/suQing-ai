@@ -1,0 +1,185 @@
+.sq-journal {
+  --tone: #a65424;
+  --ink: #2a231c;
+  --paper: white;
+  --wash: #f6f4f1;
+  --rule: #2a231c19;
+  max-width: 860px;
+  margin: 16px auto 100px;
+  color: var(--ink);
+  font:
+    15px/1.65 system-ui,
+    sans-serif;
+  overflow-wrap: anywhere;
+}
+.dark .sq-journal {
+  --tone: #ffc596;
+  --ink: #fff9f4;
+  --paper: #212120;
+  --wash: #302f2d;
+  --rule: #ffffff25;
+}
+.sq-journal :is(button, a, label, select, input, textarea) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 12px;
+  padding: 8px 12px;
+  color: inherit;
+  background: var(--wash);
+  font-size: 14px;
+  cursor: pointer;
+  min-height: 38px;
+  max-width: 100%;
+  transition: background 0.18s;
+}
+.sq-journal :is(input, textarea) {
+  cursor: text;
+  min-width: 80px;
+  flex: 1;
+  resize: vertical;
+  font-size: 16px;
+}
+.sq-journal :is(button, a, label):hover {
+  background: color-mix(in srgb, var(--tone) 18%, transparent);
+}
+.sq-journal :is(button, a).primary,
+.sq-journal button[aria-pressed='true'] {
+  background: var(--ink);
+  color: var(--paper);
+}
+.sq-journal button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.sq-journal :is(:focus-visible, label:focus-within) {
+  outline: 2px solid var(--tone);
+}
+.sq-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-block: 8px;
+}
+.sq-journal :is(article, details),
+.sq-bind,
+.sq-chat {
+  padding: clamp(14px, 3vw, 28px);
+  border-radius: 22px;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  margin-block: 12px;
+}
+.sq-journal h2 {
+  font-weight: 650;
+  font-size: 24px;
+  letter-spacing: -0.03em;
+}
+.sq-journal summary {
+  cursor: pointer;
+  font:
+    600 21px/1.6 'Songti SC',
+    serif;
+}
+.sq-journal p {
+  white-space: pre-wrap;
+  margin-block: 14px;
+  line-height: 1.9;
+}
+.sq-journal :is(time, small) {
+  color: var(--tone);
+  font-size: 13px;
+}
+.sq-bind {
+  text-align: center;
+}
+.sq-bind img {
+  margin: auto;
+}
+.sq-chat {
+  display: flex;
+  height: calc(100dvh - 158px);
+  min-height: 450px;
+  flex-direction: column;
+  padding-block: 10px 16px;
+}
+.sq-face {
+  height: 36px;
+  width: 36px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+.sq-log {
+  flex: 1;
+  min-height: 58px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-block: 1px solid var(--rule);
+}
+.sq-log > p,
+.sq-log > .notice {
+  text-align: center;
+  opacity: 0.75;
+  margin: 24px auto;
+}
+.sq-msg {
+  margin: 16px 0;
+  white-space: pre-wrap;
+  padding: 10px 16px;
+  border-radius: 18px 18px 18px 4px;
+  background: var(--wash);
+  width: fit-content;
+  max-width: 82%;
+}
+.sq-msg.user {
+  margin-left: auto;
+  border-radius: 18px 18px 4px 18px;
+  background: var(--ink);
+  color: var(--paper);
+}
+.sq-msg img {
+  max-width: min(100%, 240px);
+  max-height: 300px;
+  object-fit: contain;
+}
+.sq-msg :is(a, button) {
+  vertical-align: middle;
+  min-height: 22px;
+  padding: 2px 6px;
+}
+.sq-sheet {
+  max-height: 26dvh;
+  overflow: auto;
+  border-bottom: 1px solid var(--rule);
+}
+.sq-chat fieldset {
+  border: none;
+  min-width: 0;
+}
+.sq-chat .primary {
+  padding: 14px;
+  border-radius: 50%;
+}
+@media (max-width: 680px) {
+  .sq-chat {
+    height: calc(100dvh - 176px - env(safe-area-inset-bottom));
+    margin-bottom: 100px;
+  }
+  .sq-journal .sq-row > :is(a, button, label, select) {
+    font-size: 13px;
+    padding: 7px 8px;
+  }
+  .sq-row {
+    gap: 5px;
+  }
+  .sq-journal summary {
+    font-size: 18px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sq-journal * {
+    transition: none;
+  }
+}

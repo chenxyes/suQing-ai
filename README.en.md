@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="./assets/cover.png" alt="SuQing AI · Xiyu AI — Open-source AI companion framework with continuous memory, digital wardrobe & virtual dating" width="100%" />
+<img src="./assets/cover.png" alt="SuQing AI — Open-source AI companion framework with continuous memory, digital wardrobe & virtual dating" width="100%" />
 
-# SuQing AI · Xiyu AI
+# SuQing AI
+
+[Web console · Node 20.19+](./web/README.md)
 
 **An open-source AI companion framework with continuous memory, an autonomous digital wardrobe, and settleable virtual dating.**
 
@@ -31,6 +33,7 @@ git clone https://github.com/chenxyes/suQing-ai.git
 cd suQing-ai
 npm install        # Node.js >= 20 required
 npm run setup      # Generates minimal .env and checks better-sqlite3 build toolchain
+npm run build:console
 npm start
 ```
 
@@ -199,6 +202,7 @@ Open `/app/bind.html` to scan a live QR code (requires Tencent iLink/ClawBot app
 ```bash
 npm install
 npm run build:css      # Rebuild Tailwind CSS after UI style changes
+npm run build:console
 npm start              # Starts server on http://localhost:3000
 ```
 
@@ -307,6 +311,6 @@ This repository **does not ship** any copyrighted third-party sticker or gallery
 
 <div align="center">
 
-[⬆ Back to top](#suqing-ai--溪语-ai) · [简体中文](./README.md)
+[⬆ Back to top](#suqing-ai) · [简体中文](./README.md)
 
 </div>

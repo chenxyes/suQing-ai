@@ -210,7 +210,7 @@ export async function generatePersonaFacts(companion) {
   const sys = `你帮一个虚拟角色构造"她的完整人生与世界观"——像真实存在的人那样，她的过去是一个**有因果链**的整体，每个回忆有具体的人名、地点、感官细节，不是一堆孤立标签。
 
 【输入人设】
-- 姓名：${c.name || '溪语'}
+- 姓名：${c.name || '苏晴'}
 - 年龄：${c.age || 22}
 - 身份：${c.role_title || '邻家女孩'}
 - 性格：${personality || '温柔'}

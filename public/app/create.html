@@ -9,7 +9,7 @@
   <meta name="theme-color" content="#0F0F12" media="(prefers-color-scheme: dark)" />
   <meta name="robots" content="noindex, nofollow" />
   <meta name="description" content="定制你的专属 AI 伴侣性格、称呼、作息与人设背景。" />
-  <title>定义她 · 溪语AI</title>
+  <title>定义她 · 苏晴 SuQing</title>
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
   <link rel="icon" type="image/png" sizes="64x64" href="/favicon-64.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
@@ -175,8 +175,8 @@
   <header class="border-b border-line bg-white/80 backdrop-blur-xl sticky top-0 z-20">
     <div class="max-w-3xl mx-auto px-6 lg:px-8 h-16 flex items-center justify-between">
       <a href="/" class="flex items-center gap-2.5">
-        <img src="/logo-256.webp?v=2" alt="溪语AI" class="w-8 h-8 rounded-lg" />
-        <span class="text-[15px] font-semibold tracking-tight">溪语AI</span>
+        <img src="/logo-256.webp?v=2" alt="苏晴 SuQing" class="w-8 h-8 rounded-lg" />
+        <span class="text-[15px] font-semibold tracking-tight">苏晴 SuQing</span>
       </a>
       <div class="flex items-center gap-4">
         <span id="user-badge" class="hidden text-[13px] font-medium text-mute"></span>
@@ -216,7 +216,7 @@
         <div class="space-y-5">
           <div>
             <label class="block text-[13px] font-semibold mb-2">名字</label>
-            <input name="name" type="text" maxlength="20" value="溪语"
+            <input name="name" type="text" maxlength="20" value="苏晴"
               class="w-full px-4 py-3 text-[15px] bg-cloud border border-line rounded-2xl font-medium" />
           </div>
           <div class="grid grid-cols-2 gap-4">
@@ -477,7 +477,7 @@
     const isEditMode = params.get('edit') === 'true';
     const editCompanionId = params.get('id');
     if (isEditMode) {
-      document.title = '调整她的人设 · 溪语AI';
+      document.title = '调整她的人设 · 苏晴 SuQing';
       document.getElementById('page-title').textContent = '调整她的人设';
     }
     document.getElementById('user-badge').classList.remove('hidden');
@@ -624,7 +624,7 @@
 
       return {
         ...state,
-        name:             val('name', '溪语'),
+        name:             val('name', '苏晴'),
         age:              val('age', 22),
         height:           val('height', 165),
         introvert_level:  Number(inp('introvert_level')?.value || 5),

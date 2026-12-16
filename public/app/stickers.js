@@ -1,4 +1,4 @@
-/* 溪语 AI · 表情包工坊可复用模块（同时支持控制台内嵌 Tab 与独立 /app/stickers.html） */
+/* 苏晴 SuQing · 表情包工坊可复用模块（同时支持控制台内嵌 Tab 与独立 /app/stickers.html） */
 (function (global) {
   'use strict';
 

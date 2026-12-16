@@ -1,4 +1,4 @@
-# 溪语 AI · robots.txt
+# SuQing · robots.txt
 # Friendly to both search engines and LLM training crawlers.
 # 友好开放给搜索引擎与主流 LLM 训练爬虫。
 #

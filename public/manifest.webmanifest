@@ -1,11 +1,11 @@
 {
-  "name": "Xiyu AI",
-  "short_name": "Xiyu",
-  "description": "溪语 AI — 你的专属 AI 伙伴",
+  "name": "SuQing",
+  "short_name": "SuQing",
+  "description": "苏晴 SuQing — 你的专属 AI 伙伴",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#FAF7FB",
-  "theme_color": "#FFB6D9",
+  "background_color": "#F8F8F6",
+  "theme_color": "#A65424",
   "orientation": "portrait-primary",
   "icons": [
     {

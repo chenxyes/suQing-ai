@@ -1,0 +1,113 @@
+.admin-shell {
+  display: flex;
+  min-height: 100vh;
+  background: var(--paper);
+  font-variant-numeric: tabular-nums;
+}
+.admin aside {
+  background: var(--surface);
+  padding: 24px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.admin button,
+.admin a {
+  padding: 12px 16px;
+  border-radius: 12px;
+  color: var(--fg);
+  text-decoration: none;
+  display: inline-flex;
+  justify-content: start;
+}
+.admin button:hover,
+.admin a:hover {
+  background: var(--hover);
+}
+.admin button[aria-current] {
+  background: #1262bc;
+  color: white;
+}
+.admin main {
+  min-width: 0;
+  flex: 1;
+  padding: 2vw 4vw;
+  max-width: 1480px;
+  margin: auto;
+  margin-top: 0;
+}
+.admin-card {
+  overflow: auto;
+  padding: 20px;
+}
+.admin-line,
+.metrics {
+  display: flex;
+  align-items: center;
+  justify-content: space-between !important;
+  gap: 12px;
+}
+.metrics {
+  flex-wrap: wrap;
+}
+.metrics strong {
+  display: block;
+  font-size: 1.3rem;
+}
+.admin small {
+  color: var(--sub);
+}
+.admin table {
+  width: 100%;
+  text-align: left;
+  white-space: nowrap;
+  border-collapse: collapse;
+}
+.admin :is(th, td) {
+  padding: 14px;
+  border-bottom: 1px solid var(--hair);
+}
+.admin h2 {
+  font-size: 20px;
+}
+@media (max-width: 760px) {
+  .admin-shell {
+    display: block;
+  }
+  .admin aside {
+    flex-direction: row;
+    overflow: auto;
+    padding: 4px;
+    gap: 0;
+  }
+  .admin aside button {
+    flex-direction: column;
+    align-items: center;
+    white-space: nowrap;
+    font-size: 12px;
+    padding: 10px;
+    flex: 1;
+  }
+  .admin aside button:first-child {
+    display: none;
+  }
+}
+.admin article {
+  padding: 20px 0;
+  border-top: 1px solid var(--hair);
+  overflow-wrap: anywhere;
+}
+.admin button[aria-pressed='true'] {
+  background: #1662bd;
+  color: white;
+}
+.admin article p,
+.admin article h3 {
+  margin: 12px 0;
+}
+.admin .metrics {
+  padding: 16px 0;
+}
+.admin .admin-card.metrics {
+  padding: 22px;
+}
