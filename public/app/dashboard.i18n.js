@@ -1,4 +1,4 @@
-/* 溪语 AI · 控制台双语字典（从 dashboard.html 拆分） */
+/* 苏晴 SuQing · 控制台双语字典（从 dashboard.html 拆分） */
     window.XIYU_I18N_TEXT = {
       "登出": "Log out",
       "还没有创建她": "You haven't created her yet",
@@ -94,7 +94,7 @@
       "调整人设": "Edit persona",
       "网页聊天": "Web chat",
       "打开微信": "Open WeChat",
-      "请打开微信，找到溪语与她聊天；或用上面「网页聊天」": "Open WeChat and find Xiyu to chat with her; or use \"Web chat\" above",
+      "请打开微信，找到苏晴与她聊天；或用上面「网页聊天」": "Open WeChat and find SuQing to chat with her; or use \"Web chat\" above",
       "记忆管理": "Memory manager",
       "依恋风格": "Attachment style",
       "你们的默契": "Your shared rituals",

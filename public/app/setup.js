@@ -1,4 +1,4 @@
-/* 溪语 AI · 配置向导主逻辑（从 setup.html 拆分） */
+/* 苏晴 SuQing · 配置向导主逻辑（从 setup.html 拆分） */
 'use strict';
 // ─── Provider 元信息 ──────────────────────────────────────────────────────
 const PROVIDER_META = {

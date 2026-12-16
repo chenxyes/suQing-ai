@@ -1,4 +1,4 @@
-/* 溪语 AI · 个人抖音工作台（3-Tab 分栏工作台） */
+/* 苏晴 SuQing · 个人抖音工作台（3-Tab 分栏工作台） */
 (function () {
   'use strict';
 

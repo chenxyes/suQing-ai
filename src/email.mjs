@@ -8,7 +8,7 @@ import { log } from './logger.mjs';
 
 const RESEND_EMAILS_URL = 'https://api.resend.com/emails';
 const APP_URL = process.env.APP_URL || 'http://localhost:3000';
-const APP_NAME = process.env.APP_NAME || '溪语 AI';
+const APP_NAME = process.env.APP_NAME || '苏晴 SuQing';
 
 function normalizeFrom(value) {
   const raw = (value || '').trim();
@@ -70,7 +70,7 @@ export async function sendOpsAlertEmail(to, subject, text) {
     body: JSON.stringify({
       from: normalizeFrom(process.env.RESEND_FROM),
       to: [to],
-      subject: `[溪语运维告警] ${subject}`,
+      subject: `[苏晴运维告警] ${subject}`,
       text: String(text),
     }),
   });
@@ -106,14 +106,14 @@ export async function sendVerificationEmail(email, code) {
     body: JSON.stringify({
       from: normalizeFrom(process.env.RESEND_FROM),
       to: [email],
-      subject: '你的溪语 AI 验证码',
+      subject: '你的苏晴 SuQing 验证码',
       text: `你的验证码是：${code}\n\n验证码 5 分钟内有效。若不是你本人操作，请忽略此邮件。`,
       html: `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>溪语 AI 验证码</title>
+  <title>苏晴 SuQing 验证码</title>
 </head>
 <body style="margin:0;padding:0;background-color:#FFF5F9;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#FFF5F9;padding:40px 0;">
@@ -126,7 +126,7 @@ export async function sendVerificationEmail(email, code) {
             <td style="background:linear-gradient(135deg,#FFB6D9 0%,#FF8FB8 100%);border-radius:20px 20px 0 0;padding:36px 40px;text-align:center;">
               <img src="${APP_URL}/logo.png" alt="${APP_NAME}" width="60" height="60"
                    style="border-radius:16px;display:block;margin:0 auto 14px;" />
-              <div style="color:#fff;font-size:22px;font-weight:700;letter-spacing:-0.02em;line-height:1.2;">溪语 AI</div>
+              <div style="color:#fff;font-size:22px;font-weight:700;letter-spacing:-0.02em;line-height:1.2;">苏晴 SuQing</div>
               <div style="color:rgba(255,255,255,0.85);font-size:13px;font-weight:500;margin-top:4px;letter-spacing:0.02em;">你的专属 AI 伴侣</div>
             </td>
           </tr>
@@ -136,7 +136,7 @@ export async function sendVerificationEmail(email, code) {
             <td style="background:#ffffff;padding:40px 40px 32px;border-left:1px solid #FFE8F2;border-right:1px solid #FFE8F2;">
               <p style="margin:0 0 8px;font-size:18px;font-weight:700;color:#1D1D1F;letter-spacing:-0.02em;">你好！</p>
               <p style="margin:0 0 28px;font-size:15px;color:#86868B;font-weight:500;line-height:1.6;">
-                你正在验证你的溪语 AI 账号。请使用下方验证码完成操作：
+                你正在验证你的苏晴 SuQing 账号。请使用下方验证码完成操作：
               </p>
 
               <!-- Code box -->
@@ -155,7 +155,7 @@ export async function sendVerificationEmail(email, code) {
           <tr>
             <td style="background:#FAFAFA;border:1px solid #FFE8F2;border-top:0;border-radius:0 0 20px 20px;padding:24px 40px;text-align:center;">
               <p style="margin:0 0 6px;font-size:12px;color:#86868B;font-weight:500;">
-                &copy; 2025 溪语 AI &nbsp;·&nbsp;
+                &copy; 2025 苏晴 SuQing &nbsp;·&nbsp;
                 <a href="${APP_URL}" style="color:#FF8FB8;text-decoration:none;font-weight:600;">${APP_URL.replace(/^https?:\/\//, '')}</a>
               </p>
               <p style="margin:0;font-size:11px;color:#C0C0C5;">此邮件由系统自动发送，请勿直接回复。</p>

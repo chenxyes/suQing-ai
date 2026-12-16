@@ -50,3 +50,7 @@ README.md.bak
 .worktrees/
 .superpowers/
 .release/
+
+web/node_modules
+web/test-results
+public/console

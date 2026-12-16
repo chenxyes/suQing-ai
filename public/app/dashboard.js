@@ -1,4 +1,4 @@
-/* 溪语 AI · 控制台主逻辑（从 dashboard.html 拆分） */
+/* 苏晴 SuQing · 控制台主逻辑（从 dashboard.html 拆分） */
 lucide.createIcons({ attrs: { 'stroke-width': 1.8, 'aria-hidden': 'true' } });
 
 let user = JSON.parse(localStorage.getItem('xiyu_user') || 'null');
@@ -264,7 +264,7 @@ async function load() {
   }
 
   document.getElementById('has-companion').classList.remove('hidden');
-  document.getElementById('c-name').textContent  = c.name || '溪语';
+  document.getElementById('c-name').textContent  = c.name || '苏晴';
   document.getElementById('c-avatar').src = c.avatar_url || '/default-avatar.webp';
   document.getElementById('c-mood').textContent  = (c.mood || '平静');
   document.getElementById('c-meta').textContent  =
@@ -398,7 +398,7 @@ async function load() {
       const r = await fetch(`/api/companions/${companionId}/tts-preview`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: '你好呀，我是' + (c.name || '溪语') + '，今天过得怎么样？' }),
+        body: JSON.stringify({ text: '你好呀，我是' + (c.name || '苏晴') + '，今天过得怎么样？' }),
       });
       if (!r.ok) {
         const j = await r.json().catch(() => ({}));
@@ -1164,7 +1164,7 @@ document.getElementById('card-modal').addEventListener('click', (e) => {
 document.getElementById('btn-download-card').addEventListener('click', () => {
   const canvas = document.getElementById('cp-canvas');
   const a = document.createElement('a');
-  a.download = `xiyu-cp-${Date.now()}.png`;
+  a.download = `suqing-cp-${Date.now()}.png`;
   a.href = canvas.toDataURL('image/png');
   a.click();
 });
@@ -1172,10 +1172,10 @@ document.getElementById('btn-share-card').addEventListener('click', async () => 
   const canvas = document.getElementById('cp-canvas');
   canvas.toBlob(async blob => {
     if (!blob) return;
-    const file = new File([blob], 'xiyu-cp.png', { type: 'image/png' });
+    const file = new File([blob], 'suqing-cp.png', { type: 'image/png' });
     if (navigator.share && navigator.canShare?.({ files: [file] })) {
       try {
-        await navigator.share({ files: [file], title: '溪语 AI · 我们的关系' });
+        await navigator.share({ files: [file], title: '苏晴 SuQing · 我们的关系' });
       } catch {}
     } else {
       // fallback: 触发下载
@@ -1211,7 +1211,7 @@ function drawCpCard(data) {
   ctx.fillStyle = '#1D1D1F';
   ctx.font = 'bold 56px -apple-system, "PingFang SC", sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('溪语 · 我们的故事', W / 2, 140);
+  ctx.fillText('苏晴 · 我们的故事', W / 2, 140);
 
   // 主标 "你 ❤ 她名字"
   ctx.font = 'bold 80px -apple-system, "PingFang SC", sans-serif';
@@ -1257,7 +1257,7 @@ function drawCpCard(data) {
   ctx.fillText(location.host, W / 2, 1080);
   ctx.font = '22px -apple-system, "PingFang SC", sans-serif';
   ctx.fillStyle = '#86868B';
-  ctx.fillText('溪语 AI · 你的微信 AI 女友', W / 2, 1130);
+  ctx.fillText('苏晴 SuQing · 你的微信 AI 女友', W / 2, 1130);
 }
 
 function roundRect(ctx, x, y, w, h, r) {
@@ -4913,6 +4913,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     }
   }
   tabs.forEach((btn) => btn.addEventListener('click', () => switchDashTab(btn.dataset.dashTab)));
+  if (params.get('tab') === 'models') switchDashTab('models');
   document.querySelectorAll('[data-jump-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const target = btn.dataset.jumpTab;

@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="./assets/cover.png" alt="SuQing AI · 溪语 AI — 拥有独立记忆、数字衣橱与虚拟约会剧场的开源 AI 陪伴框架" width="100%" />
+<img src="./assets/cover.png" alt="SuQing AI — 拥有独立记忆、数字衣橱与虚拟约会剧场的开源 AI 陪伴框架" width="100%" />
 
-# SuQing AI · 溪语 AI
+# SuQing AI
+
+[Web console · Node 20.19+](./web/README.md)
 
 **有独立记忆、专属数字衣橱与真实相处节奏的开源 AI 陪伴框架**
 
@@ -31,8 +33,9 @@
 ```bash
 git clone https://github.com/chenxyes/suQing-ai.git
 cd suQing-ai
-npm install        # 需要 Node.js >= 20
+npm install        # 需要 Node.js >= 20.19
 npm run setup      # 生成最小 .env 并检测 better-sqlite3 编译环境
+npm run build:console
 npm start
 ```
 
@@ -204,6 +207,7 @@ node scripts/sync_posewear_r2.mjs --poses all --costumes 60
 ```bash
 npm install
 npm run build:css      # 编译 Tailwind CSS（修改前端样式后执行）
+npm run build:console
 npm start              # 启动服务（默认 http://localhost:3000）
 ```
 
@@ -312,6 +316,6 @@ npm run check:imports && npm run check:field-drift && npm run check:release
 
 <div align="center">
 
-[⬆ 回到顶部](#suqing-ai--溪语-ai) · [English](./README.en.md)
+[⬆ 回到顶部](#suqing-ai) · [English](./README.en.md)
 
 </div>

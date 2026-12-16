@@ -1,5 +1,5 @@
 /**
- * 溪语 AI · 前端公共工具层 (window.XiyuUI)
+ * 苏晴 SuQing · 前端公共工具层 (window.XiyuUI)
  *
  * 提供跨页面复用的基础工具：
  *   - token 读取与 Bearer 请求头构造

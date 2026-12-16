@@ -63,6 +63,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { promisify } from 'util';
 import { spawn } from 'child_process';
+import { dailyCost } from './admin_daily.mjs';
+import { todayPhoto } from './today_photo.mjs';
 import { readFileSync, writeFileSync, unlinkSync, existsSync, mkdirSync } from 'fs';
 import QRCode from 'qrcode';
 import { log }  from './logger.mjs';
@@ -584,7 +586,7 @@ function companionSummary(companion) {
   const memoryCount = db.prepare('SELECT COUNT(*) as n FROM companion_memories WHERE companion_id = ?').get(companion.id)?.n ?? 0;
   return {
     id: companion.id,
-    name: fallbackText(companion.name, '溪语'),
+    name: fallbackText(companion.name, '苏晴'),
     avatar_url: fallbackText(companion.avatar_url, null),
     age: fallbackText(companion.age, ''),
     height: fallbackText(companion.height, ''),
@@ -1012,7 +1014,7 @@ router.get('/me/export', requireAuth, (req, res) => {
     : [];
 
   log('info', `[API] data export account=${accountId}`);
-  res.set('Content-Disposition', `attachment; filename="xiyuai-export-${accountId}-${Date.now()}.json"`);
+  res.set('Content-Disposition', `attachment; filename="suqing-export-${accountId}-${Date.now()}.json"`);
   return res.json({
     exported_at: new Date().toISOString(),
     account: { id: account.id, username: account.username, email: account.email, created_at: account.created_at },
@@ -2973,7 +2975,7 @@ router.get('/companions/:id/today', requireAuth, (req, res) => {
   // v1.9.9 Bug 1：今天日程缺失时**异步**触发生成（不 await，避免阻塞响应）。
   // ensureScheduleForCompanion 内部 30 分钟 idempotent cooldown，不会重复发起。
   // 用户下次刷新 dashboard 时通常已生成完毕。
-  if (!sched) {
+  if (!sched && req.query.readonly !== '1') {
     ensureScheduleForCompanion(id, todayKey).catch(err =>
       log('warn', `[API] today auto-ensure failed companion=${id}: ${err.message}`)
     );
@@ -3395,7 +3397,7 @@ router.post('/companions/:id/sleep/wake', requireAuth, async (req, res) => {
         if (!comp || !comp.wechat_user_id) return;
         const ctx = getBotContextForCompanion(id);
         if (!ctx?.token) return;
-        const sys = `你叫${comp.name || '溪语'}。当前场景：他刚刚打电话把你从熟睡中吵醒。
+        const sys = `你叫${comp.name || '苏晴'}。当前场景：他刚刚打电话把你从熟睡中吵醒。
 你必须以被吵醒的真实反应回复：含糊、不耐烦、抱怨、想再睡，但不骂人。
 ${r.prompt_hint}`;
         let reply = await generateReply(sys, [], '（铃声响起，你被吵醒）', {
@@ -3856,9 +3858,7 @@ router.get('/companions/:id/wardrobe', requireAuth, async (req, res) => {
   const outfitSets = listWardrobeOutfitSets(id, { seasonGroup, occasion });
   const activeOutfit = {};
   const activeOutfitSlots = {};
-  const allItemsForCombo = (status || slot || seasonGroup || occasion)
-    ? listWardrobeItems(id, { status: 'wearing', limit: 30 })
-    : items;
+  const allItemsForCombo = listWardrobeItems(id, { status: 'wearing', limit: 200 });
   const wearingItems = allItemsForCombo.filter(it => it.status === 'wearing');
   for (const it of wearingItems) {
     activeOutfit[it.slot] = it;
@@ -3937,10 +3937,18 @@ router.get('/companions/:id/wardrobe', requireAuth, async (req, res) => {
     const { listImageProfiles } = await import('./providers/image.mjs');
     imageProfiles = listImageProfiles({ includeBuiltinDefault: true });
   } catch { /* non-blocking */ }
+  const { normalizeOutfitSnapshot, resolveWardrobeImagePath } = await import('./wardrobe.mjs');
+  const photo = todayPhoto(getDb(), id, normalizeOutfitSnapshot(wearingItems).comboKey,
+    getWechatAccountByAccountId(req.authUser.id), file => {
+      const safe = resolveWardrobeImagePath(id, file);
+      return safe ? '/api/companions/' + id + '/wardrobe/outfit-image/' + encodeURIComponent(path.basename(safe)) : null;
+    });
+  noStore(res);
   const referencePublicUrl = getAppSetting(`visual_ref_public_url:${id}`) || null;
   return ok(res, {
     companion_id: id,
     total: items.length,
+    today_outfit_photo: photo,
     active_outfit: activeOutfit,
     active_outfit_slots: activeOutfitSlots,
     items,
@@ -5681,7 +5689,7 @@ router.get('/companions/:id/daily-thought', requireAuth, (req, res) => {
 
   // 自愈：今日还没有 thought 时（首次安装 / cron 没跑到 / 新建 companion），
   // 后台异步生成一次。当前请求仍按现状返回（thought 可能为 null）。
-  if (!thought) {
+  if (!thought && req.query.readonly !== '1') {
     generateDailyThoughtForCompanion(id, { dateKey: today })
       .catch(e => log('warn', `[API] daily-thought 自愈生成失败 companion=${id}: ${e.message}`));
   }
@@ -6853,6 +6861,7 @@ router.get('/admin/stats/ai-usage', requireAdmin, (req, res) => {
 // GET /api/admin/stats/cost?days=7 — P1-7 成本明细聚合（provider/model/capability/失败率/p95 延迟）
 router.get('/admin/stats/cost', requireAdmin, (req, res) => {
   noStore(res);
+  if (req.query.view === 'daily') return ok(res, dailyCost(getDb(), req.query.days));
   const days = Math.min(90, Math.max(1, parseInt(req.query.days, 10) || 7));
   const since = Date.now() - days * 86_400_000;
   const db = getDb();
@@ -6905,7 +6914,7 @@ router.post('/admin/regenerate-password', requireAdmin, (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 // 创建并启动 Express
 // ─────────────────────────────────────────────────────────────────────────────
-export function startApiServer() {
+export function startApiServer({ host = '0.0.0.0' } = {}) {
   refreshLiveWeatherQuietly();
   const app  = express();
   const port = Number(process.env.API_PORT) || 3000;
@@ -6961,6 +6970,11 @@ export function startApiServer() {
     next();
   });
 
+  const consoleEntry = path.join(PUBLIC_DIR, 'console', 'index.html');
+  app.get(/^\/app\/(dashboard|create|studio|plugins|stickers|debug-prompt|playground|wardrobe|memories|diary|bind|settings|admin|admin-user-profile|annotate|emotion-debug)\.html$/, (req, res, next) => {
+    if (req.query.legacy === '1' || !existsSync(consoleEntry)) return next();
+    res.set('Cache-Control','no-cache').sendFile('index.html', { root: path.dirname(consoleEntry) });
+  });
   app.use(express.static(PUBLIC_DIR));
 
   // 健康检查 + 当前激活的 AI provider（开源版本提供，便于排查"为什么没回复"）
@@ -7016,6 +7030,6 @@ export function startApiServer() {
     res.status(500).json({ ok: false, error: '服务器内部错误' });
   });
 
-  app.listen(port, '0.0.0.0', () => log('info', `[API] REST 服务已启动 port=${port}`));
+  app.listen(port, host, () => log('info', `[API] REST 服务已启动 port=${port}`));
   return app;
 }

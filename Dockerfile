@@ -15,6 +15,13 @@
 # Copyright (c) 2026 溪语 AI Contributors. MIT License.
 
 # ─── builder ────────────────────────────────────────────────────────────────
+FROM node:20-bookworm-slim AS console
+WORKDIR /app/web
+COPY web/package*.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
+
 FROM node:20-bookworm-slim AS builder
 
 ENV NODE_ENV=production
@@ -33,6 +40,7 @@ RUN npm ci --omit=dev --no-audit --no-fund
 
 # 拷源码（.dockerignore 控制实际拷贝范围）
 COPY . .
+COPY --from=console /app/public/console /app/public/console
 
 # ─── runtime ────────────────────────────────────────────────────────────────
 FROM node:20-bookworm-slim AS runtime

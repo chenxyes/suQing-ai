@@ -1,5 +1,5 @@
 /**
- * Xiyu AI Service Worker
+ * SuQing Service Worker
  *
  * Strategy:
  *   - HTML / root path: network-first with cache fallback — pages must reflect
@@ -20,7 +20,7 @@
  * stored in the service worker cache.
  */
 
-const CACHE_NAME = 'xiyu-static-v35-slim-sidebar';
+const CACHE_NAME = 'suqing-static-v36';
 
 const ASSET_EXTENSIONS = ['.png', '.webp', '.jpg', '.jpeg',
   '.gif', '.svg', '.ico', '.woff', '.woff2', '.ttf', '.webmanifest'];
@@ -65,6 +65,9 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   const { request } = event;
   if (request.method !== 'GET') return;
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin || request.headers.has('Authorization') ||
+      /^\/(avatars|generated|uploads|assets\/scenes)\//.test(url.pathname)) return;
 
   // API routes: always go to network, never cache.
   if (isApiRoute(request.url)) {
