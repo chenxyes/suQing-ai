@@ -118,10 +118,25 @@ export async function customVision(buffer, mime = 'image/jpeg', options = {}) {
   const prompt = typeof options?.prompt === 'string' && options.prompt.trim()
     ? options.prompt.trim()
     : DEFAULT_CUSTOM_VISION_PROMPT;
-  const response = await post('vision', '/chat/completions', c => ({ model: c.model, messages: [{ role: 'user', content: [
+  const extras = Array.isArray(options?.extraImages) ? options.extraImages : [];
+  const imageParts = [
     { type: 'image_url', image_url: { url: `data:${mime};base64,${buffer.toString('base64')}` } },
-    { type: 'text', text: prompt },
-  ] }] }), options);
+    ...extras
+      .filter(img => Buffer.isBuffer(img?.buffer) && img.buffer.length > 0)
+      .map(img => ({
+        type: 'image_url',
+        image_url: { url: `data:${img.mimeType || img.mime || 'image/jpeg'};base64,${img.buffer.toString('base64')}` },
+      })),
+  ];
+  const response = await post('vision', '/chat/completions', c => {
+    const payload = {
+      model: c.model,
+      messages: [{ role: 'user', content: [...imageParts, { type: 'text', text: prompt }] }],
+    };
+    if (Number.isFinite(options?.temperature)) payload.temperature = options.temperature;
+    if (Number.isFinite(options?.maxTokens) && options.maxTokens > 0) payload.max_tokens = options.maxTokens;
+    return payload;
+  }, options);
   const text = (await readJson(response, 'vision')).choices?.[0]?.message?.content;
   if (typeof text !== 'string' || !text.trim()) throw new Error('custom vision empty or invalid response');
   return text.trim();

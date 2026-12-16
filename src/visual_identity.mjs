@@ -8,6 +8,7 @@
 import path from 'node:path';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, unlinkSync, readdirSync } from 'node:fs';
 import { generateImage } from './ai.mjs';
+import { deletePhotoFingerprintsByKind } from './db.mjs';
 import { getImageProviderCapabilities } from './providers/image.mjs';
 import { log } from './logger.mjs';
 
@@ -217,6 +218,7 @@ export function resetVisualIdentity(companionId) {
       }
     }
   } catch {}
+  try { deletePhotoFingerprintsByKind(companionId, 'reference'); } catch { /* fail-open */ }
   return removed > 0;
 }
 

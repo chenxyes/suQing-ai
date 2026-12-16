@@ -1,0 +1,634 @@
+/**
+ * 伴侣照片自识（双层识别 + 下游防劫持/防误收）离线验收测试：
+ *   1. Layer 1：确定性感知指纹（微信压缩/缩放/北裁切回传、懒回填历史库与目录、排除用户上传图、低熵抗碰撞、重置清理）
+ *   2. Layer 2：多图视觉核验（裁剪兜底、单图模型左右拼接降级、非人像跳过、电商模特/低置信拒识）
+ *   3. 下游护栏：stripInboundImageTags 防强索图劫持、衣橱防误收、约会防误覆写、Grounded Prompt & Review 放行
+ *   4. 真实 HTTP 协议层校验：visionRecognize / customVision 多图载荷与单图向后兼容
+ */
+
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import sharp from 'sharp';
+
+const root = mkdtempSync(joinPath(tmpdir(), 'suqing-photo-id-'));
+function joinPath(...parts) { return path.join(...parts); }
+
+Object.assign(process.env, {
+  DB_PATH: path.join(root, 'test.db'),
+  LOG_DIR: path.join(root, 'logs'),
+  LOG_LEVEL: 'error',
+  PHOTO_VISUAL_IDENTITY_DIR: path.join(root, 'visuals'),
+  XIYU_DATA_DIR: path.join(root, 'data'),
+  PHOTO_SEND_ENABLED: '1',
+  PHOTO_IDENTITY_RECOGNITION_ENABLED: 'true',
+  PHOTO_AUTO_SEND_WINDOW_MS: '600000',
+  WEATHER_LIVE_ENABLED: '0',
+  BEHAVIOR_ENABLED: 'true',
+  R2_ENDPOINT: '',
+});
+
+async function makeTexturedImage(width, height, variant = 1, format = 'png', quality = 90) {
+  const raw = Buffer.alloc(width * height * 3);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 3;
+      const nx = x / width;
+      const ny = y / height;
+      if (variant === 1) {
+        // 模拟人物自拍：顶部偏暗头发区 + 中上部暖肤色椭圆 + 下半身浅米色上衣 + 左亮右暗窗光
+        const dx = (nx - 0.5) * 2.2;
+        const dy = (ny - 0.32) * 3.2;
+        const inFace = (dx * dx + dy * dy) < 0.35;
+        const hairBand = ny < 0.22 || (ny < 0.42 && Math.abs(nx - 0.5) > 0.24);
+        const light = Math.round(45 * (1 - nx) + 25 * Math.sin(nx * 9 + ny * 6));
+        if (hairBand) {
+          raw[i] = Math.max(15, 42 + light);
+          raw[i + 1] = Math.max(12, 34 + light);
+          raw[i + 2] = Math.max(10, 30 + light);
+        } else if (inFace) {
+          raw[i] = Math.min(250, 205 + Math.round(25 * Math.cos(nx * 10)));
+          raw[i + 1] = Math.min(240, 172 + Math.round(20 * Math.sin(ny * 8)));
+          raw[i + 2] = Math.min(230, 150 + Math.round(18 * Math.sin(nx * 6)));
+        } else {
+          raw[i] = Math.min(255, Math.max(20, 155 + light + (ny > 0.6 ? 40 : 0)));
+          raw[i + 1] = Math.min(255, Math.max(20, 145 + light));
+          raw[i + 2] = Math.min(255, Math.max(20, 130 + light - (ny > 0.6 ? 15 : 0)));
+        }
+      } else if (variant === 2) {
+        // 完全不同的冷色夜景/他人图
+        raw[i] = Math.min(255, Math.max(5, Math.round(30 + 60 * Math.sin(ny * 14) + 25 * nx)));
+        raw[i + 1] = Math.min(255, Math.max(10, Math.round(80 + 70 * Math.cos(nx * 11))));
+        raw[i + 2] = Math.min(255, Math.max(40, Math.round(170 + 70 * Math.sin(nx * 7 - ny * 9))));
+      } else if (variant === 3) {
+        // 晚霞风景：上暖橙渐变 + 下深色剪影
+        const sky = ny < 0.62;
+        raw[i] = sky ? Math.min(255, Math.round(230 - ny * 90 + 25 * Math.sin(nx * 8))) : Math.round(28 + 20 * nx);
+        raw[i + 1] = sky ? Math.min(255, Math.round(145 - ny * 80 + 18 * Math.cos(nx * 5))) : Math.round(35 + 15 * ny);
+        raw[i + 2] = sky ? Math.min(255, Math.round(90 + ny * 110)) : Math.round(48 + 25 * Math.sin(nx * 12));
+      } else {
+        // 双人合影：左右双主体色块差异
+        const leftSide = nx < 0.48;
+        raw[i] = leftSide ? Math.round(185 + 40 * Math.sin(ny * 10)) : Math.round(70 + 35 * Math.cos(nx * 12));
+        raw[i + 1] = leftSide ? Math.round(115 + 30 * Math.cos(nx * 8)) : Math.round(140 + 40 * Math.sin(ny * 9));
+        raw[i + 2] = leftSide ? Math.round(125 + 35 * Math.sin(nx * 6)) : Math.round(195 + 30 * Math.cos(ny * 7));
+      }
+    }
+  }
+  const pipeline = sharp(raw, { raw: { width, height, channels: 3 } });
+  return format === 'jpeg'
+    ? pipeline.jpeg({ quality }).toBuffer()
+    : format === 'webp'
+      ? pipeline.webp({ quality }).toBuffer()
+      : pipeline.png().toBuffer();
+}
+
+const serverRequests = [];
+let serverQueue = [];
+const mockServer = http.createServer(async (req, res) => {
+  let raw = '';
+  for await (const chunk of req) raw += chunk;
+  serverRequests.push({ url: req.url, body: raw ? JSON.parse(raw) : {} });
+  const next = serverQueue.shift() || { status: 200, body: { choices: [{ message: { content: 'ok' } }] } };
+  res.writeHead(next.status || 200, { 'content-type': 'application/json' });
+  res.end(typeof next.body === 'string' ? next.body : JSON.stringify(next.body));
+});
+await new Promise(resolve => mockServer.listen(0, '127.0.0.1', resolve));
+const mockBaseUrl = `http://127.0.0.1:${mockServer.address().port}/v1`;
+
+let db;
+const cwd = process.cwd();
+try {
+  process.chdir(root);
+  const dao = await import('../src/db.mjs');
+  db = dao.getDb();
+
+  const { runAlbumPhotoJob } = await import('../src/photo_album.mjs');
+  const {
+    computeImageFingerprint,
+    compareFingerprints,
+    indexCompanionPhotoBuffer,
+    loadCompanionReferenceBuffer,
+    matchCompanionPhotoFingerprint,
+    recognizeInboundImageForCompanion,
+    stripInboundImageTags,
+    syncCompanionPhotoFingerprints,
+    extractInboundPhotoIdentity,
+    buildInboundPhotoIdentityHint,
+  } = await import('../src/photo_identity.mjs');
+  const { saveReferenceImage, resetVisualIdentity } = await import('../src/visual_identity.mjs');
+  const { detectPhotoIntent } = await import('../src/photo_intent.mjs');
+  const { handleInboundWardrobeTurn } = await import('../src/wardrobe.mjs');
+  const { handleInboundDateTurn, getUserPortraitReference } = await import('../src/date_mode.mjs');
+  const { buildGroundedReplyPrompt } = await import('../src/reply_prompt.mjs');
+  const { generateGroundedReply } = await import('../src/reply_pipeline.mjs');
+  const { visionRecognize } = await import('../src/providers/vision.mjs');
+  const { customVision } = await import('../src/providers/custom.mjs');
+
+  db.exec(`
+    INSERT INTO users(id, wechat_user_id) VALUES (1, 'wx_user_1');
+    INSERT INTO companions(id, user_id, bot_id, name, age, personality_tags, hair_style, hair_color)
+      VALUES (1, 1, 'bot_1', '苏晴', 21, '["温柔","爱拍照"]', '齐肩微卷', '深棕');
+    INSERT INTO wechat_accounts(bot_id, bot_token, wechat_user_id, companion_id)
+      VALUES ('bot_1', 'tok_1', 'wx_user_1', 1);
+  `);
+  const companion = dao.getCompanionById(1);
+
+  // ── 1. Layer 1：生成 -> 微信北裁切投递 -> 二次压缩/缩放回传（零 Layer 2 调用）──────────
+  const originalSelfiePng = await makeTexturedImage(1024, 1536, 1, 'png');
+  const deliveredUploads = [];
+  const albumJobRes = await runAlbumPhotoJob({
+    companionId: 1,
+    recipientId: 'wx_user_1',
+    botId: 'bot_1',
+    ctx: { botId: 'bot_1', token: 'tok_1' },
+    contextToken: 'ctx_1',
+    sourceChannel: 'wechat',
+    kind: 'selfie',
+    aspect: '3:4',
+    activity: '午后咖啡馆看书',
+    caption: '阳光刚好落在桌角',
+    deps: {
+      async uploadFile(opts) {
+        deliveredUploads.push(opts.data);
+        return { item: { type: 2 } };
+      },
+      async sendMessageItemDetailed() {
+        return { ok: true, status: 'accepted', clientId: 'c1', httpStatus: 200 };
+      },
+    },
+    async generate({ photo }) {
+      const albumDir = path.join(process.env.PHOTO_VISUAL_IDENTITY_DIR, '1', 'album');
+      mkdirSync(albumDir, { recursive: true });
+      const filePath = path.join(albumDir, `album_${photo.id}.png`);
+      writeFileSync(filePath, originalSelfiePng);
+      return {
+        filePath,
+        activity: '午后咖啡馆看书',
+        caption: '阳光刚好落在桌角',
+        items: [{ color: '米白', name: '针织开衫' }],
+      };
+    },
+  });
+  assert.equal(albumJobRes.delivery.ok, true);
+  assert.equal(deliveredUploads.length, 1);
+
+  const fpRows = dao.listPhotoFingerprints(1);
+  assert.ok(fpRows.some(r => r.variant === 'original' && r.photo_id === albumJobRes.photo.id));
+  assert.ok(fpRows.some(r => r.variant === 'north_crop' && r.photo_id === albumJobRes.photo.id));
+  assert.ok(fpRows.some(r => r.variant === 'wechat_derivative' && r.photo_id === albumJobRes.photo.id));
+
+  // 模拟微信把 1080x1440 压缩成 720x960 JPEG (q=55) 与 WebP (q=60) 再发回
+  const wechatCompressedJpeg = await sharp(deliveredUploads[0]).resize(720, 960).jpeg({ quality: 55 }).toBuffer();
+  const wechatCompressedWebp = await sharp(deliveredUploads[0]).resize(720, 960).webp({ quality: 60 }).toBuffer();
+
+  for (const [label, buf, mime] of [
+    ['720x960 JPEG', wechatCompressedJpeg, 'image/jpeg'],
+    ['720x960 WebP', wechatCompressedWebp, 'image/webp'],
+  ]) {
+    const calls = [];
+    const rec = await recognizeInboundImageForCompanion({
+      companion,
+      imageBuffer: buf,
+      mimeType: mime,
+      recognize: async (_b, _m, opts) => {
+        calls.push(opts?.prompt || '');
+        return '你穿着米白针织开衫坐在窗边看书，阳光斜照在肩头。';
+      },
+    });
+    assert.equal(calls.length, 1, `${label} 必须仅调 1 次 Stage 1（不走 Layer 2）`);
+    assert.match(calls[0], /她本人/, `${label} Stage 1 prompt 应切到第一人称/本人视角`);
+    assert.equal(rec.identity.isCompanionPhoto, true, `${label} 应识别为本人照片`);
+    assert.equal(rec.identity.method, 'fingerprint_perceptual');
+    assert.equal(rec.identity.subjectMode, 'self');
+    assert.equal(rec.identity.photoId, albumJobRes.photo.id);
+    assert.equal(rec.identity.activity, '午后咖啡馆看书');
+    assert.equal(rec.identity.outfitSummary, '米白针织开衫');
+    assert.match(rec.userTag, /\[他发了一张你的照片/);
+  }
+
+  // Vision 接口挂掉时，Layer 1 依然能确定性认出本人
+  const offlineRec = await recognizeInboundImageForCompanion({
+    companion,
+    imageBuffer: wechatCompressedJpeg,
+    mimeType: 'image/jpeg',
+    recognize: async () => '[图片识别失败]',
+  });
+  assert.equal(offlineRec.identity.isCompanionPhoto, true);
+  assert.match(offlineRec.userTag, /午后咖啡馆看书/);
+
+  // ── 2. 懒回填历史相册/旧目录 + 严格排除用户上传商品图/环境图 ──────────────────────
+  db.exec(`
+    INSERT INTO companions(id, user_id, bot_id, name, age) VALUES (2, 1, 'bot_2', '小晴', 20);
+  `);
+  const comp2 = dao.getCompanionById(2);
+  const comp2Dir = path.join(process.env.PHOTO_VISUAL_IDENTITY_DIR, '2');
+  mkdirSync(path.join(comp2Dir, 'album'), { recursive: true });
+  mkdirSync(path.join(comp2Dir, 'wardrobe'), { recursive: true });
+  mkdirSync(path.join(comp2Dir, 'dates'), { recursive: true });
+  mkdirSync(path.join(comp2Dir, 'generated'), { recursive: true });
+
+  const sceneryOrig = await makeTexturedImage(1024, 1536, 3, 'png');
+  const sceneryPath = path.join(comp2Dir, 'album', 'album_hist_scenery.png');
+  writeFileSync(sceneryPath, sceneryOrig);
+  const sceneryJob = dao.createAlbumPhotoJob({
+    id: 'hist-scenery-1',
+    companionId: 2,
+    recipientId: 'wx_user_1',
+    botId: 'bot_2',
+    kind: 'scenery',
+    aspect: '3:4',
+    activity: '阳台看晚霞',
+    autoSend: false,
+  });
+  dao.markAlbumPhotoReady(sceneryJob.id, { filePath: sceneryPath, width: 1024, height: 1536 });
+
+  const coupleBuf = await makeTexturedImage(900, 1200, 4, 'jpeg', 92);
+  writeFileSync(path.join(comp2Dir, 'dates', 'couple_1700000_aa11.jpg'), coupleBuf);
+  const tryonBuf = await makeTexturedImage(800, 1200, 1, 'jpeg', 92);
+  writeFileSync(path.join(comp2Dir, 'wardrobe', 'tryon_99_1700000.jpg'), tryonBuf);
+
+  // 绝不能被当作她照片的外部图（用户上传衣服 & 环境照）
+  const userGarmentBuf = await makeTexturedImage(900, 1200, 2, 'jpeg', 90);
+  writeFileSync(path.join(comp2Dir, 'wardrobe', 'item_1700000_abc.jpg'), userGarmentBuf);
+  const userEnvBuf = await makeTexturedImage(1000, 1000, 2, 'jpeg', 90);
+  writeFileSync(path.join(comp2Dir, 'dates', 'env_1700000_xyz.jpg'), userEnvBuf);
+
+  // 微信北裁切后的历史风景照
+  const sceneryWechat = await sharp(sceneryOrig).resize(1080, 1440, { fit: 'cover', position: 'north' }).resize(720, 960).jpeg({ quality: 58 }).toBuffer();
+  const sceneryRec = await recognizeInboundImageForCompanion({
+    companion: comp2,
+    imageBuffer: sceneryWechat,
+    mimeType: 'image/jpeg',
+    recognize: async () => '橘红色的夕阳和城市天际线剪影',
+  });
+  assert.equal(sceneryRec.identity.isCompanionPhoto, true);
+  assert.equal(sceneryRec.identity.subjectMode, 'scenery');
+  assert.match(sceneryRec.userTag, /他发回了一张你之前拍过的照片/);
+
+  const coupleCompressed = await sharp(coupleBuf).resize(600, 800).jpeg({ quality: 60 }).toBuffer();
+  const coupleMatch = await matchCompanionPhotoFingerprint(comp2, coupleCompressed);
+  assert.equal(coupleMatch?.subjectMode, 'couple');
+
+  const tryonCompressed = await sharp(tryonBuf).resize(600, 900).jpeg({ quality: 65 }).toBuffer();
+  const tryonMatch = await matchCompanionPhotoFingerprint(comp2, tryonCompressed);
+  assert.equal(tryonMatch?.sourceKind, 'wardrobe_tryon');
+
+  assert.equal(await matchCompanionPhotoFingerprint(comp2, userGarmentBuf), null, 'wardrobe/item_* 绝不能被索引成她本人');
+  assert.equal(await matchCompanionPhotoFingerprint(comp2, userEnvBuf), null, 'dates/env_* 绝不能被索引成她本人');
+
+  // ── 2b. 审计补强：单人 cyber_/date_ 判 self、sync 幂等、分离 XIYU_DATA_DIR/dates、avatar_url 兜底 ──
+  const soloCyberPath = path.join(comp2Dir, 'dates', 'cyber_1700000_solo.jpg');
+  const soloCyberBuf = await makeTexturedImage(900, 1200, 1, 'jpeg', 92);
+  writeFileSync(soloCyberPath, soloCyberBuf);
+  const soloDateJob = dao.createAlbumPhotoJob({
+    id: 'hist-solo-date-1',
+    companionId: 2,
+    recipientId: 'wx_user_1',
+    botId: 'bot_2',
+    kind: 'date_photo',
+    aspect: '3:4',
+    activity: '约会合影',
+    autoSend: false,
+  });
+  dao.markAlbumPhotoReady(soloDateJob.id, { filePath: soloCyberPath, width: 900, height: 1200 });
+  assert.equal((await matchCompanionPhotoFingerprint(comp2, soloCyberBuf))?.subjectMode, 'self', '单人 cyber_ 打卡照即使 activity 含“约会合影”也必须判 self');
+
+  // XIYU_DATA_DIR/companion_visuals/<id>/dates 分离目录覆盖
+  db.exec(`INSERT INTO companions(id, user_id, bot_id, name, age, avatar_url) VALUES (3, 1, 'bot_3', '阿清', 21, '/avatars/preset/avatar_test.webp');`);
+  const comp3 = dao.getCompanionById(3);
+  const splitDatesDir = path.join(process.env.XIYU_DATA_DIR, 'companion_visuals', '3', 'dates');
+  mkdirSync(splitDatesDir, { recursive: true });
+  const splitDateBuf = await makeTexturedImage(768, 1024, 3, 'jpeg', 90);
+  writeFileSync(path.join(splitDatesDir, 'date_1700000_split.jpg'), splitDateBuf);
+  assert.equal((await matchCompanionPhotoFingerprint(comp3, splitDateBuf))?.subjectMode, 'self', 'XIYU_DATA_DIR 下 dates/ 必须能被扫描识别');
+
+  // 3:4 等比例原图 sync 幂等性（不再重复读盘）
+  const comp3Dir = path.join(process.env.PHOTO_VISUAL_IDENTITY_DIR, '3', 'album');
+  mkdirSync(comp3Dir, { recursive: true });
+  const exactAspectPath = path.join(comp3Dir, 'album_exact34.png');
+  writeFileSync(exactAspectPath, await makeTexturedImage(768, 1024, 1, 'png'));
+  const exactJob = dao.createAlbumPhotoJob({
+    id: 'exact-34-1', companionId: 3, recipientId: 'wx_user_1', botId: 'bot_3',
+    kind: 'selfie', aspect: '3:4', activity: '窗边发呆', autoSend: false,
+  });
+  dao.markAlbumPhotoReady(exactJob.id, { filePath: exactAspectPath, width: 768, height: 1024 });
+  const sync1 = await syncCompanionPhotoFingerprints(comp3);
+  const sync2 = await syncCompanionPhotoFingerprints(comp3);
+  assert.equal(sync1, 1);
+  assert.equal(sync2, 0, '比例已匹配且已入库的 3:4 原图再次 sync 必须幂等返回 0');
+
+  // avatar_url 兜底作为 Layer 2 参考照 + deletePhotoFingerprintsByKind('avatar')
+  const presetAvatarDir = path.join(root, 'public_avatars', 'preset');
+  mkdirSync(presetAvatarDir, { recursive: true });
+  process.env.AVATAR_PRESET_DIR = presetAvatarDir;
+  const avatarBuf = await sharp(await makeTexturedImage(512, 512, 4, 'png')).webp({ quality: 85 }).toBuffer();
+  writeFileSync(path.join(presetAvatarDir, 'avatar_test.webp'), avatarBuf);
+  const loadedAvatarRef = await loadCompanionReferenceBuffer({ id: 4, avatar_url: '/avatars/preset/avatar_test.webp' });
+  assert.equal(loadedAvatarRef?.source, 'avatar_fallback', '无定妆照与自拍时 Layer 2 应能回落到本地 avatar_url');
+
+  // photo_sender 衍生图元数据不被 generated_legacy 副本覆盖
+  const dupBuf = await makeTexturedImage(720, 960, 4, 'jpeg', 90);
+  await indexCompanionPhotoBuffer(3, dupBuf, {
+    sourceKind: 'selfie', variant: 'wechat_derivative', activity: '阳台喝茶', caption: '风挺舒服', createdAt: 1000,
+  });
+  await indexCompanionPhotoBuffer(3, dupBuf, {
+    sourceKind: 'generated_legacy', variant: 'original', activity: null, caption: null, createdAt: 9999999999999,
+  });
+  const bestTie = await matchCompanionPhotoFingerprint(comp3, dupBuf, { skipSync: true });
+  assert.equal(bestTie?.activity, '阳台喝茶', '同分命中应优先保留带 activity/caption 的衍生图记录');
+  assert.equal(bestTie?.caption, '风挺舒服');
+
+  // ── 3. 低熵纯色抗碰撞 + resetVisualIdentity 清理旧参考图指纹 ─────────────────
+  const solidRed = await sharp({ create: { width: 300, height: 400, channels: 3, background: { r: 220, g: 30, b: 30 } } }).png().toBuffer();
+  const solidBlue = await sharp({ create: { width: 300, height: 400, channels: 3, background: { r: 30, g: 60, b: 220 } } }).png().toBuffer();
+  const fpRed = await computeImageFingerprint(solidRed);
+  const fpBlue = await computeImageFingerprint(solidBlue);
+  assert.equal(fpRed.lowEntropy, true);
+  assert.equal(fpBlue.lowEntropy, true);
+  assert.equal(compareFingerprints(fpRed, fpBlue).matched, false, '不同纯色低熵图绝不能误匹配');
+
+  const refTmp = path.join(root, 'ref_seed.png');
+  const refBuf = await makeTexturedImage(1024, 1024, 1, 'png');
+  writeFileSync(refTmp, refBuf);
+  saveReferenceImage(2, refTmp);
+  assert.equal((await matchCompanionPhotoFingerprint(comp2, refBuf))?.sourceKind, 'reference');
+  resetVisualIdentity(2);
+  const refAfterReset = dao.listPhotoFingerprints(2).filter(r => r.source_kind === 'reference');
+  assert.equal(refAfterReset.length, 0, 'resetVisualIdentity 后必须清除旧 reference 指纹');
+
+  // ── 4. Layer 2：重度裁剪兜底（多图视觉核验）+ 单图模型左右拼接降级 ────────────
+  const refComp2 = await makeTexturedImage(1024, 1024, 4, 'png');
+  const refTmp2 = path.join(root, 'ref_seed_2.png');
+  writeFileSync(refTmp2, refComp2);
+  saveReferenceImage(2, refTmp2);
+
+  // 从原自拍图裁出 40% 方形局部（aspect 与比例全部打破，确保 Layer 1 miss）
+  const croppedFace = await sharp(originalSelfiePng)
+    .extract({ left: 280, top: 140, width: 420, height: 420 })
+    .jpeg({ quality: 82 })
+    .toBuffer();
+
+  const layer2Calls = [];
+  const layer2Rec = await recognizeInboundImageForCompanion({
+    companion,
+    imageBuffer: croppedFace,
+    mimeType: 'image/jpeg',
+    recognize: async (buf, mime, opts) => {
+      layer2Calls.push({ buf, mime, opts });
+      if (!opts?.extraImages) return '一位年轻女生近景自拍，齐肩深棕发，温和微笑';
+      assert.equal(opts.extraImages.length, 1);
+      assert.equal(opts.temperature, 0);
+      assert.equal(opts.maxTokens, 260);
+      assert.equal(opts.throwOnError, true);
+      return JSON.stringify({ has_human_face: true, same_person: true, confidence: 'high', reason: '五官和发型与本人一致' });
+    },
+  });
+  assert.equal(layer2Calls.length, 2);
+  assert.equal(layer2Rec.identity.isCompanionPhoto, true);
+  assert.equal(layer2Rec.identity.method, 'vision_reference');
+  assert.match(layer2Rec.userTag, /系统经本人参考照比对确认为你本人/);
+
+  // 单图模型报错 HTTP 400 -> 自动降级左右拼接图
+  const fallbackCalls = [];
+  const fallbackRec = await recognizeInboundImageForCompanion({
+    companion,
+    imageBuffer: croppedFace,
+    mimeType: 'image/jpeg',
+    recognize: async (buf, _mime, opts) => {
+      fallbackCalls.push({ buf, opts });
+      if (fallbackCalls.length === 1) return '一个女孩在室内对镜头微笑的自拍';
+      if (opts?.extraImages?.length) throw new Error('Vision HTTP 400: multiple image inputs unsupported');
+      const meta = await sharp(buf).metadata();
+      assert.ok(meta.width > meta.height, '左右拼接降级图应为横向宽图');
+      return '{"has_human_face":true,"same_person":true,"confidence":"high","reason":"左右对比五官一致"}';
+    },
+  });
+  assert.equal(fallbackCalls.length, 3);
+  assert.equal(fallbackRec.identity.isCompanionPhoto, true);
+  assert.equal(fallbackRec.identity.method, 'vision_reference');
+
+  // ── 5. Layer 2 效率与防误报护栏 ────────────────────────────────────────────────
+  let nonPersonCount = 0;
+  const coffeeRec = await recognizeInboundImageForCompanion({
+    companion,
+    imageBuffer: userEnvBuf,
+    mimeType: 'image/jpeg',
+    recognize: async () => {
+      nonPersonCount++;
+      return '木桌上放着一杯冰美式咖啡和翻开的笔记本';
+    },
+  });
+  assert.equal(nonPersonCount, 1, '非人物图不得触发 Layer 2');
+  assert.equal(coffeeRec.identity.isCompanionPhoto, false);
+
+  for (const verifyJson of [
+    '{"has_human_face":true,"same_person":false,"confidence":"high","reason":"不是同一个人"}',
+    '{"has_human_face":true,"same_person":true,"confidence":"medium","reason":"光线太暗不确定"}',
+  ]) {
+    const rejectRec = await recognizeInboundImageForCompanion({
+      companion,
+      imageBuffer: croppedFace,
+      mimeType: 'image/jpeg',
+      recognize: async (_b, _m, opts) => {
+        if (!opts?.extraImages) return '一位穿白色连衣裙的女生在拍淘宝展示图';
+        return verifyJson;
+      },
+    });
+    assert.equal(rejectRec.identity.isCompanionPhoto, false, `应拒绝：${verifyJson}`);
+  }
+
+  // ── 6. 下游防劫持/防误收 + Grounded Prompt/Review ───────────────────────────────
+  const bracketRec = await recognizeInboundImageForCompanion({
+    companion,
+    imageBuffer: croppedFace,
+    mimeType: 'image/jpeg',
+    recognize: async (_b, _m, opts) => {
+      if (!opts?.extraImages) return '右下角有[小红书]水印，女生在室内自拍';
+      return JSON.stringify({ has_human_face: true, same_person: true, confidence: 'high', reason: '本人' });
+    },
+  });
+  assert.equal(stripInboundImageTags(bracketRec.userTag), '', 'Vision 描述内含 [] 时 stripInboundImageTags 也必须完整剥除标签');
+
+  const strippedOnlyImg = stripInboundImageTags(layer2Rec.userTag);
+  assert.equal(strippedOnlyImg, '');
+  assert.equal(detectPhotoIntent(strippedOnlyImg).type, 'none', '视觉描述含“自拍”不得再误触发强索图');
+  const strippedWithRequest = stripInboundImageTags(`${layer2Rec.userTag}\n再给我拍一张看看`);
+  assert.equal(strippedWithRequest, '再给我拍一张看看');
+  assert.equal(detectPhotoIntent(strippedWithRequest).type, 'strong_photo_request');
+
+  const inboundImages = [{ buffer: wechatCompressedJpeg, mime: 'image/jpeg', identity: offlineRec.identity }];
+  const wardrobeRes = await handleInboundWardrobeTurn({
+    companion,
+    userText: `${offlineRec.userTag}\n这件毛衣好好看`,
+    inboundImages,
+    allowLlmIntent: false,
+  });
+  assert.equal(wardrobeRes, null, '伴侣自己的照片绝不能被衣橱误收成新商品');
+
+  const dateRes = await handleInboundDateTurn({
+    companion,
+    userText: `${offlineRec.userTag}\n在咖啡馆买菜单点咖啡这是我的照片`,
+    inboundImages,
+  });
+  assert.equal(dateRes.savedUserPortrait, false, '伴侣自己的照片绝不能覆盖我的形象照');
+  assert.equal(dateRes.triggerCyberPhoto, null);
+  assert.equal(getUserPortraitReference(1), null);
+
+  const inboundPhotoIdentity = extractInboundPhotoIdentity(inboundImages);
+  assert.equal(inboundPhotoIdentity.isCompanionPhoto, true);
+  assert.match(buildInboundPhotoIdentityHint({ isCompanionPhoto: true, subjectMode: 'scenery', activity: '阳台看晚霞' }), /风景\/日常照片/);
+  assert.match(buildInboundPhotoIdentityHint({ isCompanionPhoto: true, subjectMode: 'couple' }), /双人合照/);
+  const groundedPrompt = buildGroundedReplyPrompt(companion, {
+    context: { state: { inboundPhotoIdentity }, facts: [], events: [] },
+    inboundPhotoIdentity,
+  });
+  assert.match(groundedPrompt, /系统已核实：对方发来的这张图片就是你本人/);
+  assert.doesNotMatch(groundedPrompt, /用户/);
+
+  const groundedRes = await generateGroundedReply({
+    companion,
+    userText: offlineRec.userTag,
+    inboundPhotoIdentity,
+    weather: null,
+  }, {
+    generate: async (sysPrompt) => {
+      assert.match(sysPrompt, /系统已核实：对方发来的这张图片就是你本人/);
+      return '哈哈这不是我上次在咖啡馆拍的那张嘛';
+    },
+    review: async ({ draft, context }) => {
+      assert.equal(context.state.inboundPhotoIdentity.isCompanionPhoto, true);
+      return { reply: draft, status: 'kept', reasons: [] };
+    },
+    search: async () => '',
+  });
+  assert.equal(groundedRes.reply, '哈哈这不是我上次在咖啡馆拍的那张嘛');
+  const { readFileSync } = await import('node:fs');
+  assert.match(readFileSync(new URL('../src/reply_review.mjs', import.meta.url), 'utf8'), /state\.inboundPhotoIdentity/);
+
+  // ── 7. HTTP 协议层校验：visionRecognize & customVision 多图载荷 + 向后兼容 ──────
+  process.env.VISION_PROVIDER = 'custom';
+  process.env.VISION_BASE_URL = mockBaseUrl;
+  process.env.VISION_API_KEY = 'fixture-vis-key';
+  process.env.VISION_MODEL = 'vision-test-model';
+
+  serverQueue = [
+    { body: { choices: [{ message: { content: 'single ok' } }] } },
+    { body: { choices: [{ message: { content: '{"has_human_face":true,"same_person":true,"confidence":"high","reason":"一致"}' } }] } },
+    { body: { choices: [{ message: { content: '{"has_human_face":true,"same_person":true,"confidence":"high","reason":"一致"}' } }] } },
+  ];
+
+  const singleOut = await customVision(Buffer.from('img1'), 'image/jpeg');
+  assert.equal(singleOut, 'single ok');
+  assert.equal(serverRequests[0].body.messages[0].content.length, 2);
+  assert.equal(serverRequests[0].body.temperature, undefined, '单图不传 opts 时不得改变既有载荷');
+
+  const customMultiOut = await visionRecognize(Buffer.from('ref'), 'image/png', {
+    extraImages: [{ buffer: Buffer.from('inb'), mimeType: 'image/webp' }],
+    prompt: 'compare',
+    temperature: 0,
+    maxTokens: 260,
+    throwOnError: true,
+  });
+  assert.match(customMultiOut, /"same_person":true/);
+  assert.equal(serverRequests[1].body.messages[0].content.filter(p => p.type === 'image_url').length, 2);
+  assert.equal(serverRequests[1].body.temperature, 0);
+  assert.equal(serverRequests[1].body.max_tokens, 260);
+
+  // 原生 openai-compat 分支同样透传多图
+  process.env.VISION_PROVIDER = 'openai';
+  process.env.OPENAI_API_KEY = 'fixture-openai-key';
+  process.env.VISION_MODEL = 'gpt-4o-mini';
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith('https://api.openai.com/')) {
+      return realFetch(`${mockBaseUrl}/chat/completions`, init);
+    }
+    return realFetch(url, init);
+  };
+  try {
+    const oaiMultiOut = await visionRecognize(Buffer.from('ref'), 'image/png', {
+      extraImages: [{ buffer: Buffer.from('inb'), mimeType: 'image/jpeg' }],
+      prompt: 'compare openai',
+      temperature: 0,
+      maxTokens: 260,
+      throwOnError: true,
+    });
+    assert.match(oaiMultiOut, /"same_person":true/);
+    assert.equal(serverRequests[2].body.messages[0].content.filter(p => p.type === 'image_url').length, 2);
+    assert.equal(serverRequests[2].body.temperature, 0);
+    assert.equal(serverRequests[2].body.max_tokens, 260);
+
+    serverQueue = [{ status: 400, body: 'bad multi-image request' }];
+    await assert.rejects(
+      visionRecognize(Buffer.from('ref'), 'image/png', { throwOnError: true }),
+      /Vision HTTP 400/,
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+
+  // ── 7b. 端到端链路实测：playgroundChat + bot.mjs processUserTurn 全链路 ────────────
+  process.env.CHAT_PROVIDER = 'openai-compatible';
+  process.env.CHAT_MODEL = 'fixture-chat';
+  process.env.CHAT_AUX_PROVIDER = '';
+  process.env.CHAT_AUX_MODEL = '';
+  process.env.OPENAI_COMPATIBLE_BASE_URL = mockBaseUrl;
+  process.env.OPENAI_COMPATIBLE_API_KEY = 'fixture-chat-key';
+  process.env.VISION_PROVIDER = 'custom';
+  process.env.VISION_BASE_URL = mockBaseUrl;
+  process.env.VISION_API_KEY = 'fixture-vis-key';
+  process.env.VISION_MODEL = 'vision-test-model';
+
+  const { playgroundChat } = await import('../src/playground.mjs');
+  const { createTurnHarness } = await import('./behavior_bot_check.mjs');
+
+  serverQueue = [
+    { body: { choices: [{ message: { content: '你在窗边微笑自拍，穿着米白针织开衫' } }] } }, // Vision Stage 1
+    { body: { choices: [{ message: { content: '哈哈这不是我上次看书拍的嘛' } }] } },     // Inner OS
+    { body: { choices: [{ message: { content: '哈哈这不是我刚才拍的嘛' } }] } },         // Grounded draft
+    { body: { choices: [{ message: { content: JSON.stringify({ decision: 'keep', reasons: [] }) } }] } }, // Review
+  ];
+  const pgRes = await playgroundChat(companion, '', {
+    inboundImages: [{ buffer: wechatCompressedJpeg, mime: 'image/jpeg' }],
+  });
+  assert.equal(pgRes.reply, '哈哈这不是我刚才拍的嘛', 'playgroundChat 应认出本人且不被 scrubPhotoImpersonation 误删');
+  assert.equal(pgRes.wardrobeAction, null);
+  assert.equal(pgRes.shouldTriggerCyberPhoto, false);
+
+  const { run, turn, seen, context } = createTurnHarness('sent');
+  let botIntentCalls = 0;
+  let botScrubCalls = 0;
+  Object.assign(context, {
+    detectPhotoIntentSmart: async () => { botIntentCalls++; return { type: 'strong_photo_request' }; },
+    scrubPhotoImpersonation: (r) => { botScrubCalls++; return r; },
+    generateReply: async (sysPrompt) => {
+      seen.prompts.push(sysPrompt);
+      return '哈哈这不是我刚才拍的嘛';
+    },
+  });
+  await run({
+    ...turn,
+    userText: offlineRec.userTag,
+    inboundImages: [{ buffer: wechatCompressedJpeg, mime: 'image/jpeg', identity: offlineRec.identity }],
+  });
+  assert.equal(botIntentCalls, 0, '纯发本人图片时 bot.mjs 绝不能触发强索图');
+  assert.equal(botScrubCalls, 0, '识别为伴侣照片时 bot.mjs 必须绕过 scrubPhotoImpersonation');
+  assert.match(seen.prompts[0], /系统已核实：对方发来的这张图片就是你本人/);
+  assert.deepEqual(seen.sends.map(s => s.text), ['哈哈这不是我刚才拍的嘛']);
+
+  // ── 8. 删除人设级联清理指纹表 ──────────────────────────────────────────────────
+  const delRes = dao.deleteCompanionForAccount(1, 1);
+  assert.ok(delRes.cleaned.companion_photo_fingerprints > 0);
+  assert.equal(dao.listPhotoFingerprints(1).length, 0);
+
+  console.log('photo_identity_recognition_check: all checks passed');
+} finally {
+  process.chdir(cwd);
+  mockServer.closeAllConnections();
+  await new Promise(resolve => mockServer.close(resolve));
+  db?.close();
+  rmSync(root, { recursive: true, force: true });
+}

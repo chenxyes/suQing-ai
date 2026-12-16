@@ -223,6 +223,7 @@ jobs:
           node scripts/photo_album_tool_check.mjs
           node scripts/photo_album_web_check.mjs
           node scripts/photo_intent_check.mjs
+          node scripts/photo_identity_recognition_check.mjs
 
       - name: 月相锚定（PR-C 纯数学/物理锚点/红色验证）
         run: node scripts/moon_phase_smoke.mjs

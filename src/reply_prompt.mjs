@@ -1,6 +1,7 @@
 /** Compile a single V1 prompt from persona, evidence and one current action. */
 import { readFileSync } from 'node:fs';
 import { buildBehaviorReplyHint } from './behavior_runtime.mjs';
+import { buildInboundPhotoIdentityHint } from './photo_identity.mjs';
 
 const SOUL = readFileSync(new URL('../config/SOUL.md', import.meta.url), 'utf8').trim();
 const text = (value, limit = 600) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
@@ -28,12 +29,13 @@ export function buildReplyPersona(companion, { personaFacts = [], preferences = 
   };
 }
 
-export function buildGroundedReplyPrompt(companion, { context, behaviorPlan = null, persona = buildReplyPersona(companion), mode = 'reply', followup = null, wardrobeHint = '', presenceHint = '', dateModeHint = '', albumPromptBlock = '', weatherHint = '' } = {}) {
+export function buildGroundedReplyPrompt(companion, { context, behaviorPlan = null, persona = buildReplyPersona(companion), mode = 'reply', followup = null, wardrobeHint = '', presenceHint = '', dateModeHint = '', albumPromptBlock = '', weatherHint = '', inboundPhotoIdentity = null } = {}) {
   // 工具提示已有完整快照。审查仍可读取状态，首次生成无需重复发送。
   const state = albumPromptBlock ? { ...context.state, albumState: undefined } : context.state;
   const stage = persona.relationship.stage;
   const reserved = ['陌生人', '朋友'].includes(stage) && context.state.relationshipEvent?.confession !== 'accepted';
   const action = buildBehaviorReplyHint(behaviorPlan);
+  const photoIdentityHint = buildInboundPhotoIdentityHint(inboundPhotoIdentity);
   return [
     SOUL,
     '【角色资料，仅描述你自身】\n' + JSON.stringify(persona),
@@ -41,6 +43,7 @@ export function buildGroundedReplyPrompt(companion, { context, behaviorPlan = nu
     weatherHint && typeof weatherHint === 'string' && weatherHint.trim() ? weatherHint.trim() : '',
     wardrobeHint && typeof wardrobeHint === 'string' && wardrobeHint.trim() ? wardrobeHint.trim() : '',
     dateModeHint && typeof dateModeHint === 'string' && dateModeHint.trim() ? dateModeHint.trim() : '',
+    photoIdentityHint,
     albumPromptBlock,
     '【当前状态】activity.scheduled 是此时段最近的计划，dayPlan 是应询提供的全天计划，scene 是当前时段场景记录；lastScene（若有）仅代表今天早些时候的去向/活动，不代表此刻仍在原地，可用于自然过渡（如刚在外面逛了会儿/正准备回去）。若 dateSession 非空，说明你们此刻正在约会剧场中，顺着共同约会画面互动，不退回独处日程。问人物在做什么时，若不在约会剧场且只有日程就用“原本打算…”回答；没有新场景记录就不补地点或行程结果。旧计划和旧消息里的“现在”只属于当时。shaping 是对方明确表达的相处偏好。如有 relationshipEvent，按程序本轮实际决定回应表白或阶段变化。\n' + JSON.stringify(state),
     reserved ? '当前仅以普通朋友相处，不使用恋爱称呼、想念或撒娇表达。' : '亲密程度以当前关系为准，不因本轮行为自行宣布升级、原谅或和好。',

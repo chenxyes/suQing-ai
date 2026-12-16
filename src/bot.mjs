@@ -13,7 +13,7 @@ import { usesGroundedReplies, generateGroundedReply } from './reply_pipeline.mjs
 import { availabilityWindowForReply, preserveAvailabilityWindow, reviewPressureTail } from './pressure_tail.mjs';
 import { parseMessage, sendTextMessage, sendTyping, sendMessageItem, rememberContextToken, peekSendQuota } from './ilink.mjs';
 import { stripCurrentTurnFromHistory, isProtocolDuplicate } from './inbound_dedup.mjs';   // v1.21.4 #279
-import { generateReply, generateReplyWithTools, recognizeImage, embedTextWithDescriptor } from './ai.mjs';
+import { generateReply, generateReplyWithTools, embedTextWithDescriptor } from './ai.mjs';
 import { isChatFallback } from './chat_response.mjs';
 import { downloadInboundVoiceToMp3 } from './voice_inbound.mjs';
 import { analyzeVoiceWithQwen } from './voice_emotion.mjs';
@@ -72,6 +72,12 @@ import { matchesAlbumPose, detectPhotoIntentSmart, detectPhotoPromise, hasUnsafe
 import { detectMinorSmart, activateSafeMode } from './minor_guard.mjs';
 import { getPhotoLimits, getPhotoGateState, planPhotoMessage } from './photo_planner.mjs';
 import { sendCompanionPhoto } from './photo_sender.mjs';
+import {
+  recognizeInboundImageForCompanion,
+  stripInboundImageTags,
+  extractInboundPhotoIdentity,
+  buildInboundPhotoIdentityHint,
+} from './photo_identity.mjs';
 import { recordUserReplied } from './proactive_engine.mjs';
 import { updateEventsFromTurn } from './event_memory.mjs';
 import { buildOpenLoopsHint } from './open_loops.mjs';
@@ -627,7 +633,16 @@ export async function handleMessage(rawMsg, botContext = {}) {
         if (downloaded?.buffer?.length) {
           inboundImage = { buffer: downloaded.buffer, mime: downloaded.mime || 'image/jpeg' };
           log('info', `[Bot] 入站图片下载成功 bytes=${downloaded.buffer.length} mime=${inboundImage.mime} decrypted=${downloaded.decrypted}`);
-          userText = `[他发了一张图片，内容：${await recognizeImage(downloaded.buffer, inboundImage.mime)}]`;
+          const recognized = await recognizeInboundImageForCompanion({
+            companion,
+            imageBuffer: downloaded.buffer,
+            mimeType: inboundImage.mime,
+          });
+          inboundImage.identity = recognized.identity;
+          userText = recognized.userTag;
+          if (recognized.identity?.isCompanionPhoto) {
+            log('info', `[PhotoIdentity] 识别出伴侣照片 companion=${companion.id} method=${recognized.identity.method} subject=${recognized.identity.subjectMode} photoId=${recognized.identity.photoId || 'none'}`);
+          }
         } else {
           log('warn', `[Bot] 入站图片无可用下载地址 imageItemKeys=${Object.keys(msg.imageItem || {}).join(',')}`);
           userText = '[他发了一张图片]';
@@ -850,13 +865,17 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
       || dateOutcome?.triggerCyberPhoto
       || dateOutcome?.triggerDatePhoto,
     );
+    const inboundPhotoIdentity = extractInboundPhotoIdentity(inboundImages);
     const albumContext = canUseAlbum && !hasDedicatedPhotoFlow
       ? buildAlbumToolContext({ companion, scope: job, recentMessages, activeDateSession: dateOutcome?.activeSession })
       : null;
     const enableAlbumTools = !!albumContext?.hasAnyAlbumPhoto;
     // v1.10.38: regex fast path + LLM 兜底。regex 命中 strong → 直接 strong；
     // 不命中 → LLM 二分类（轻量短 token）兜底，终结 regex 漏识别循环。
-    const photoIntent = enableAlbumTools ? { type: 'none' } : await detectPhotoIntentSmart(userText, getRecentHistory(msg.fromUser, botId, 6));
+    const textForPhotoIntent = stripInboundImageTags(userText);
+    const photoIntent = (enableAlbumTools || (!textForPhotoIntent && (inboundImages.length > 0 || /^\[他发了一张图片/.test(userText))))
+      ? { type: 'none', reason: '' }
+      : await detectPhotoIntentSmart(textForPhotoIntent, getRecentHistory(msg.fromUser, botId, 6));
     if (photoIntent.type === 'weak_photo_context') {
       log('debug', `[Bot] weak photo context companion=${companion.id} reason=${photoIntent.reason}`);
     }
@@ -1185,6 +1204,9 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
           }
         }
       }
+      if (inboundPhotoIdentity) {
+        systemPrompt += `\n\n${buildInboundPhotoIdentityHint(inboundPhotoIdentity)}`;
+      }
       return systemPrompt;
     }
 
@@ -1229,7 +1251,7 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
         return generateGroundedReply({ companion, userText, history, memories, userProfile, behaviorPlan,
           arcState: arcCtx.arcState, accountId: binding.account_id || null, channel: 'wechat',
           personaFacts, preferences, dailySchedule, shapingHint, wardrobeHint, presenceHint, dateModeHint,
-          dateSession: dateOutcome?.activeSession || null, relationshipEvent, albumTools,
+          dateSession: dateOutcome?.activeSession || null, relationshipEvent, albumTools, inboundPhotoIdentity,
           photoState: outcome ? { ...photoState, albumToolOutcome: outcome.status, albumResult: outcome.toolResult } : photoState });
       }
       const params = {
@@ -1291,7 +1313,7 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
       // 命中埋点在函数内部单一卡口，fail-open）
       reply = scrubConflictRedline(reply, arcCtx.arcState, companion.id);
       // 相册重发和查进度补发也会进入文字回复链，只有本轮实际送达才豁免。
-      if (!turnAlbumOutcomes.some(o => o.status === 'delivered')) {
+      if (!turnAlbumOutcomes.some(o => o.status === 'delivered') && !inboundPhotoIdentity) {
         reply = scrubPhotoImpersonation(reply, companion.id);
       }
       // #317 四档身体事件出站闸（v1.22 PR-L1 升级为「档案即事实源」）：severe/自伤无条件拦 /
@@ -1461,7 +1483,7 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     // 老经验：纯 prompt/单边识别不可靠，要配确定性兜底。planner 仍是第二道闸（它拒绝
     // 时静默，因为她没被直接索图，补"拍不了"反而突兀）。
     try {
-      const promise = detectPhotoPromise(reply, userText);
+      const promise = detectPhotoPromise(reply, textForPhotoIntent || userText);
       if (_crisisLevel !== 'high' && !enableAlbumTools && !hasDedicatedPhotoFlow && !grounded && promise.promised && !inflightPhoto.has(companion.id) && !hasUnsafePhotoContent(userText)) {
         const photoCompanion = { ...companion, wechat_user_id: msg.fromUser };
         const promiseGate = getPhotoGateState({ companion: photoCompanion, trigger: 'user_request', source: 'request' });

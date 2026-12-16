@@ -75,6 +75,7 @@ export function getDb() {
     migrateCompanionShaping();  // 共建留痕（教她说话/称呼/雷区/约定/专属梗）
     migrateOpenLoops();    // v1.8.0 #4
     migratePhotoAlbum(db);
+    migratePhotoFingerprints(db);
     migrateBehaviorTasks(); // 相处行为：独立执行账本与有限延时任务
     migrateSafetyEvents(); // v1.9.0 #1 安全事件记录（高危后暂停普通主动消息）
     migrateRelationshipArc(); // v1.21.0 冲突与和好弧（关系事件状态机）
@@ -304,6 +305,110 @@ function migratePhotoAlbum(db) {
   `);
 }
 
+function migratePhotoFingerprints(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS companion_photo_fingerprints (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      companion_id INTEGER NOT NULL REFERENCES companions(id) ON DELETE CASCADE,
+      photo_id TEXT,
+      source_kind TEXT NOT NULL,
+      variant TEXT NOT NULL DEFAULT 'original',
+      file_path TEXT,
+      sha256 TEXT NOT NULL,
+      dhash TEXT NOT NULL,
+      vhash TEXT NOT NULL,
+      color_sig TEXT NOT NULL,
+      width INTEGER,
+      height INTEGER,
+      low_entropy INTEGER NOT NULL DEFAULT 0,
+      subject_mode TEXT NOT NULL DEFAULT 'self',
+      activity TEXT,
+      caption TEXT,
+      outfit_summary TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_photo_fp_unique
+      ON companion_photo_fingerprints(companion_id, sha256, variant);
+    CREATE INDEX IF NOT EXISTS idx_photo_fp_companion
+      ON companion_photo_fingerprints(companion_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_photo_fp_photo_id
+      ON companion_photo_fingerprints(companion_id, photo_id);
+  `);
+}
+
+export function upsertPhotoFingerprint({
+  companionId,
+  photoId = null,
+  sourceKind,
+  variant = 'original',
+  filePath = null,
+  sha256,
+  dhash,
+  vhash,
+  colorSig,
+  width = null,
+  height = null,
+  lowEntropy = false,
+  subjectMode = 'self',
+  activity = null,
+  caption = null,
+  outfitSummary = null,
+  createdAt = Date.now(),
+}) {
+  if (!companionId || !sourceKind || !sha256 || !dhash || !vhash || !colorSig) return null;
+  return getDb().prepare(`
+    INSERT INTO companion_photo_fingerprints (
+      companion_id, photo_id, source_kind, variant, file_path,
+      sha256, dhash, vhash, color_sig, width, height, low_entropy,
+      subject_mode, activity, caption, outfit_summary, created_at
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(companion_id, sha256, variant) DO UPDATE SET
+      photo_id = COALESCE(excluded.photo_id, companion_photo_fingerprints.photo_id),
+      file_path = COALESCE(excluded.file_path, companion_photo_fingerprints.file_path),
+      subject_mode = COALESCE(excluded.subject_mode, companion_photo_fingerprints.subject_mode),
+      activity = COALESCE(excluded.activity, companion_photo_fingerprints.activity),
+      caption = COALESCE(excluded.caption, companion_photo_fingerprints.caption),
+      outfit_summary = COALESCE(excluded.outfit_summary, companion_photo_fingerprints.outfit_summary)
+    RETURNING *
+  `).get(
+    companionId,
+    photoId || null,
+    sourceKind,
+    variant || 'original',
+    filePath || null,
+    sha256,
+    dhash,
+    vhash,
+    colorSig,
+    width ?? null,
+    height ?? null,
+    lowEntropy ? 1 : 0,
+    subjectMode || 'self',
+    activity || null,
+    caption || null,
+    outfitSummary || null,
+    Number(createdAt) || Date.now(),
+  );
+}
+
+export function listPhotoFingerprints(companionId, { limit = 600 } = {}) {
+  if (!companionId) return [];
+  return getDb().prepare(`
+    SELECT * FROM companion_photo_fingerprints
+    WHERE companion_id = ?
+    ORDER BY created_at DESC, id DESC
+    LIMIT ?
+  `).all(companionId, limit);
+}
+
+export function deletePhotoFingerprintsByKind(companionId, sourceKind) {
+  if (!companionId || !sourceKind) return 0;
+  return getDb().prepare(`
+    DELETE FROM companion_photo_fingerprints
+    WHERE companion_id = ? AND source_kind = ?
+  `).run(companionId, sourceKind).changes;
+}
+
 export function getAlbumPhotoById(id) {
   return getDb().prepare('SELECT * FROM companion_photo_album WHERE id=?').get(id) || null;
 }
@@ -467,6 +572,7 @@ export function hasAcceptedDelivery(photoId) {
 export function deleteCompanionAlbum(companionId, cleaned = {}) {
   const db = getDb();
   const assets = db.prepare('SELECT file_path, r2_key FROM companion_photo_album WHERE companion_id=?').all(companionId);
+  cleaned.companion_photo_fingerprints = db.prepare('DELETE FROM companion_photo_fingerprints WHERE companion_id=?').run(companionId).changes;
   cleaned.companion_photo_deliveries = db.prepare('DELETE FROM companion_photo_deliveries WHERE companion_id=?').run(companionId).changes;
   cleaned.companion_photo_album = db.prepare('DELETE FROM companion_photo_album WHERE companion_id=?').run(companionId).changes;
   return assets.flatMap(row => [row.file_path, row.r2_key && `r2://${row.r2_key}`]).filter(Boolean);

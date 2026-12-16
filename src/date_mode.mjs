@@ -971,8 +971,10 @@ export async function handleInboundDateTurn({
 
   // Layer 2：若本轮带图片且未被数字衣橱抢占（非送礼/试穿商品图）
   const hasImage = Array.isArray(inboundImages) && inboundImages.length > 0;
-  if (!wardrobeHandled && hasImage && /(?:这是我的照片|我的形象照|锁定我的照片|保存我的照片|合影用我这张|记住我的样子|本人照片)/.test(userText)) {
-    const lastImg = inboundImages[inboundImages.length - 1];
+  const externalImages = hasImage ? inboundImages.filter(img => !img?.identity?.isCompanionPhoto) : [];
+  const allCompanionPhotos = hasImage && externalImages.length === 0;
+  if (!wardrobeHandled && externalImages.length > 0 && /(?:这是我的照片|我的形象照|锁定我的照片|保存我的照片|合影用我这张|记住我的样子|本人照片)/.test(userText)) {
+    const lastImg = externalImages[externalImages.length - 1];
     const saved = saveUserPortraitReference(companion.id, lastImg.buffer, lastImg.mime || 'image/jpeg');
     if (saved) {
       mirrorUserPortraitToR2(companion.id, lastImg.buffer, lastImg.mime || 'image/jpeg').catch(() => {});
@@ -982,12 +984,12 @@ export async function handleInboundDateTurn({
         '【系统状态变更：已记下他的本人形象照】以后约会合影或赛博同框时，可以把你们两个人画在同一画面里；开心夸一句他的照片并记在心里。',
       ].filter(Boolean).join('\n');
     }
-  } else if (!wardrobeHandled && (hasImage || /\[他发了一张图片/.test(userText))) {
+  } else if (!wardrobeHandled && !allCompanionPhotos && (externalImages.length > 0 || /\[他发了一张图片/.test(userText))) {
     const cloud = detectCloudDatePhotoContext(userText, userText);
     if (cloud) {
       contextNote = [contextNote, cloud.promptHint].filter(Boolean).join('\n');
-      if (cloud.kind === 'cyber_group_photo' && hasImage) {
-        const lastImg = inboundImages[inboundImages.length - 1];
+      if (cloud.kind === 'cyber_group_photo' && externalImages.length > 0) {
+        const lastImg = externalImages[externalImages.length - 1];
         triggerCyberPhoto = {
           sceneImageBuffer: lastImg.buffer,
           sceneMime: lastImg.mime || 'image/jpeg',
