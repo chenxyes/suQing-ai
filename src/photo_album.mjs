@@ -12,7 +12,21 @@ import { deleteAsset, readAssetBuffer } from './storage.mjs';
 import { uploadFile } from './media.mjs';
 import { sendMessageItemDetailed } from './ilink.mjs';
 import { log } from './logger.mjs';
+import { indexCompanionPhotoBuffer, indexCompanionPhotoFile } from './photo_identity.mjs';
 export { normalizeOutfitSnapshot } from './wardrobe.mjs';
+
+function albumSubjectMode(photo, result = null) {
+  if (!photo) return 'self';
+  if (photo.kind === 'scenery') return 'scenery';
+  if (photo.kind === 'date_photo') {
+    if (typeof result?.hasUserRef === 'boolean') return result.hasUserRef ? 'couple' : 'self';
+    const base = path.basename(String(photo.file_path || ''));
+    if (/^couple_/i.test(base)) return 'couple';
+    if (/^(?:date|cyber)_/i.test(base)) return 'self';
+    if (/双人|同框|合影|合照|couple/i.test(`${photo.activity || ''} ${photo.prompt_summary || ''}`)) return 'couple';
+  }
+  return 'self';
+}
 
 const inflightAlbumJobs = new Map();
 const pendingDeliveries = new Map();
@@ -84,6 +98,19 @@ async function deliver({ photoId, ctx, contextToken, triggerMessageId, reason = 
       derivative.resize(1800, 1800, { fit: 'inside', withoutEnlargement: true });
     }
     const data = await derivative.jpeg({ quality: 92 }).toBuffer();
+    try {
+      await indexCompanionPhotoBuffer(photo.companion_id, data, {
+        photoId: photo.id,
+        sourceKind: photo.kind,
+        variant: 'wechat_derivative',
+        filePath: photo.file_path,
+        subjectMode: albumSubjectMode(photo),
+        activity: photo.activity || null,
+        caption: photo.caption || null,
+        itemIdsJson: photo.item_ids_json || null,
+        createdAt: photo.ready_at || photo.created_at,
+      });
+    } catch (e) { log('warn', '[Album] delivery fingerprint index: ' + e.message); }
     const { item } = await (deps.uploadFile || uploadFile)({
       data, fileName: photoId + '.jpg', toUserId: photo.recipient_id, ctx, mediaType: 'image',
     });
@@ -178,6 +205,24 @@ async function executeJob(photo, { generate, onProgress, ctx, contextToken, deps
     const { width, height } = await sharp(result.filePath).metadata();
     ready = markAlbumPhotoReady(photo.id, { ...result, width, height });
     if (!ready) throw new Error('album_job_removed');
+    try {
+      const outfitSummary = Array.isArray(result?.items) && result.items.length
+        ? result.items.map(it => [it.color, it.name].filter(Boolean).join('')).filter(Boolean).join('、').slice(0, 120)
+        : null;
+      await indexCompanionPhotoFile(ready.companion_id, ready.file_path, {
+        photoId: ready.id,
+        sourceKind: ready.kind,
+        variant: 'original',
+        subjectMode: albumSubjectMode(ready, result),
+        activity: ready.activity || null,
+        caption: ready.caption || null,
+        outfitSummary,
+        itemIdsJson: ready.item_ids_json || null,
+        createdAt: ready.ready_at || ready.created_at,
+        alsoIndexAspectCrop: ['selfie', 'scenery'].includes(ready.kind),
+        aspect: ready.aspect || '3:4',
+      });
+    } catch (e) { log('warn', '[Album] fingerprint index: ' + e.message); }
   } catch (e) {
     markAlbumPhotoFailed(photo.id, { errorMessage: e.message });
     throw e;

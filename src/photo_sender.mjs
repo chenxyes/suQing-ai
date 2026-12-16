@@ -36,6 +36,7 @@ import {
   sanitizeExpressionPrompt,
 } from './pose_outfit_library.mjs';
 import { runAlbumPhotoJob, normalizeOutfitSnapshot } from './photo_album.mjs';
+import { indexCompanionPhotoBuffer } from './photo_identity.mjs';
 import { readAssetBuffer, mirrorBufferToR2Quietly } from './storage.mjs';
 
 const PHOTO_DIR = path.resolve(process.cwd(), 'public/avatars/scenes');
@@ -668,6 +669,17 @@ async function generateAndSend({
   let item;
   try {
     const data = await readFile(converted.outPath);
+    try {
+      const noFace = isNoFaceShot({ shotMode, scenePrompt: imagePrompt });
+      await indexCompanionPhotoBuffer(companion.id, data, {
+        sourceKind: noFace ? 'scenery' : 'selfie',
+        variant: 'wechat_derivative',
+        filePath: converted.outPath,
+        subjectMode: noFace ? 'scenery' : 'self',
+        activity: finalActivity || null,
+        caption: finalCaption || null,
+      });
+    } catch (e) { log('warn', `[Photo] fingerprint index skipped companion=${companion.id}: ${e.message}`); }
     const uploaded = await uploadFile({ data, fileName: converted.outName, toUserId, ctx: context, mediaType: 'image' });
     item = uploaded.item;
   } catch (e) {

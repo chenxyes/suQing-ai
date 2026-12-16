@@ -1,0 +1,902 @@
+/**
+ * 伴侣照片自识模块（双层防失忆机制）：
+ *   1. Layer 1：确定性感知指纹（SHA-256 + 128-bit dhash/vhash + 4x4 sRGB 色彩签名）
+ *      对微信二次压缩、缩放与竖屏北裁切零 LLM 成本秒级认出，同时懒回填历史存量图。
+ *   2. Layer 2：多图视觉身份核验（[本人定妆参考照, 入站图] 对比，单图模型自动降级左右拼接图）
+ *      兜底极度裁剪、截屏、加滤镜或未入库的人像照，严格抗误报。
+ */
+
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import sharp from 'sharp';
+import { recognizeImage } from './ai.mjs';
+import {
+  getAppSetting,
+  getWardrobeItem,
+  listAlbumCandidates,
+  listPhotoFingerprints,
+  upsertPhotoFingerprint,
+} from './db.mjs';
+import { log } from './logger.mjs';
+import { readAssetBuffer } from './storage.mjs';
+import { getVisualIdentity, selectReferenceImage, VISUAL_IDENTITY_ROOT } from './visual_identity.mjs';
+
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
+const PERSON_SIGNAL_RE = /女孩|女生|女子|姑娘|少女|女人|女性|美女|小姐姐|人像|自拍|镜前|对镜|脸|五官|头发|刘海|长发|短发|马尾|丸子头|双眼|微笑|穿搭|连衣裙|半身裙|上衣|外套|毛衣|卫衣|衬衫|裙子|侧脸|正脸|半身|全身|woman|girl|female|selfie|portrait|face|person/i;
+
+const POPCOUNT_NIBBLE = [0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4];
+
+const ASPECT_TARGET_HALF = {
+  '3:4': [540, 720],
+  '4:3': [720, 540],
+  '1:1': [540, 540],
+};
+
+function envFlag(name, fallback = true) {
+  const raw = process.env[name];
+  if (raw == null || raw === '') return fallback;
+  return !['0', 'false', 'no', 'off'].includes(String(raw).toLowerCase());
+}
+
+function mimeFromFilePath(filePath) {
+  const ext = path.extname(String(filePath || '')).toLowerCase();
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+  if (ext === '.webp') return 'image/webp';
+  if (ext === '.gif') return 'image/gif';
+  return 'image/png';
+}
+
+function popcountHex(hex) {
+  let count = 0;
+  const s = String(hex || '');
+  for (let i = 0; i < s.length; i++) {
+    const v = parseInt(s[i], 16);
+    if (Number.isFinite(v)) count += POPCOUNT_NIBBLE[v];
+  }
+  return count;
+}
+
+function hammingHex64(a, b) {
+  if (!a || !b || a.length !== b.length) return 64;
+  let dist = 0;
+  for (let i = 0; i < a.length; i++) {
+    const va = parseInt(a[i], 16);
+    const vb = parseInt(b[i], 16);
+    if (!Number.isFinite(va) || !Number.isFinite(vb)) return 64;
+    dist += POPCOUNT_NIBBLE[va ^ vb];
+  }
+  return dist;
+}
+
+function colorHexMad(a, b) {
+  if (!a || !b || a.length !== b.length || a.length % 2 !== 0) return 255;
+  const bytes = a.length / 2;
+  let total = 0;
+  for (let i = 0; i < a.length; i += 2) {
+    const va = parseInt(a.slice(i, i + 2), 16);
+    const vb = parseInt(b.slice(i, i + 2), 16);
+    if (!Number.isFinite(va) || !Number.isFinite(vb)) return 255;
+    total += Math.abs(va - vb);
+  }
+  return total / bytes;
+}
+
+function bitsToHex64(bits) {
+  let out = '';
+  for (let i = 0; i < 64; i += 4) {
+    const nibble = (bits[i] << 3) | (bits[i + 1] << 2) | (bits[i + 2] << 1) | bits[i + 3];
+    out += nibble.toString(16);
+  }
+  return out;
+}
+
+export async function computeImageFingerprint(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 16) return null;
+  try {
+    const sha256 = createHash('sha256').update(buffer).digest('hex');
+    const meta = await sharp(buffer).metadata();
+    const swapped = meta?.orientation >= 5 && meta?.orientation <= 8;
+    const width = swapped ? (meta.height || null) : (meta.width || null);
+    const height = swapped ? (meta.width || null) : (meta.height || null);
+
+    const [dRaw, vRaw, cRaw] = await Promise.all([
+      sharp(buffer).rotate().resize(9, 8, { fit: 'fill' }).greyscale().raw().toBuffer(),
+      sharp(buffer).rotate().resize(8, 9, { fit: 'fill' }).greyscale().raw().toBuffer(),
+      sharp(buffer).rotate().resize(4, 4, { fit: 'fill' }).removeAlpha().toColourspace('srgb').raw().toBuffer(),
+    ]);
+
+    if (dRaw.length !== 72 || vRaw.length !== 72 || cRaw.length !== 48) return null;
+
+    const dBits = new Array(64);
+    let idx = 0;
+    for (let y = 0; y < 8; y++) {
+      for (let x = 0; x < 8; x++) {
+        dBits[idx++] = dRaw[y * 9 + x] > dRaw[y * 9 + x + 1] ? 1 : 0;
+      }
+    }
+
+    const vBits = new Array(64);
+    idx = 0;
+    for (let y = 0; y < 8; y++) {
+      for (let x = 0; x < 8; x++) {
+        vBits[idx++] = vRaw[y * 8 + x] > vRaw[(y + 1) * 8 + x] ? 1 : 0;
+      }
+    }
+
+    const dhash = bitsToHex64(dBits);
+    const vhash = bitsToHex64(vBits);
+    const colorSig = cRaw.toString('hex');
+
+    let minGray = 255;
+    let maxGray = 0;
+    for (let i = 0; i < dRaw.length; i++) {
+      if (dRaw[i] < minGray) minGray = dRaw[i];
+      if (dRaw[i] > maxGray) maxGray = dRaw[i];
+    }
+    const setBits = popcountHex(dhash) + popcountHex(vhash);
+    const lowEntropy = (maxGray - minGray) < 12 || setBits <= 4 || setBits >= 124;
+
+    return { sha256, dhash, vhash, colorSig, width, height, lowEntropy };
+  } catch {
+    return null;
+  }
+}
+
+export function compareFingerprints(a, b) {
+  const miss = { matched: false, exact: false, hamming: 128, colorMad: 255, score: 999 };
+  if (!a || !b) return miss;
+  if (a.sha256 && b.sha256 && a.sha256 === b.sha256) {
+    return { matched: true, exact: true, hamming: 0, colorMad: 0, score: 0 };
+  }
+  const lowA = Boolean(a.lowEntropy ?? a.low_entropy);
+  const lowB = Boolean(b.lowEntropy ?? b.low_entropy);
+  if (lowA || lowB) return miss;
+
+  const wA = Number(a.width);
+  const hA = Number(a.height);
+  const wB = Number(b.width);
+  const hB = Number(b.height);
+  if (wA > 0 && hA > 0 && wB > 0 && hB > 0) {
+    const arA = wA / hA;
+    const arB = wB / hB;
+    if (Math.max(arA / arB, arB / arA) > 1.28) return miss;
+  }
+
+  const hamming = hammingHex64(a.dhash, b.dhash) + hammingHex64(a.vhash, b.vhash);
+  const colorMad = colorHexMad(a.colorSig ?? a.color_sig, b.colorSig ?? b.color_sig);
+  const matched = (hamming <= 14 && colorMad <= 18) || (hamming <= 8 && colorMad <= 24);
+  return { matched, exact: false, hamming, colorMad, score: hamming + colorMad * 0.5 };
+}
+
+export async function indexCompanionPhotoBuffer(companionId, buffer, meta = {}) {
+  if (!companionId || !Buffer.isBuffer(buffer) || buffer.length < 16) return null;
+  try {
+    const fp = await computeImageFingerprint(buffer);
+    if (!fp) return null;
+    let outfitSummary = meta.outfitSummary || resolveOutfitSummary(companionId, meta.itemIdsJson) || null;
+    if (!outfitSummary && meta.photoId) {
+      const prev = listPhotoFingerprints(companionId, { limit: 100 }).find(r => r.photo_id === meta.photoId && r.outfit_summary);
+      if (prev) outfitSummary = prev.outfit_summary;
+    }
+    return upsertPhotoFingerprint({
+      companionId,
+      photoId: meta.photoId || null,
+      sourceKind: meta.sourceKind || 'generated_legacy',
+      variant: meta.variant || 'original',
+      filePath: meta.filePath ? path.resolve(meta.filePath) : null,
+      sha256: fp.sha256,
+      dhash: fp.dhash,
+      vhash: fp.vhash,
+      colorSig: fp.colorSig,
+      width: fp.width,
+      height: fp.height,
+      lowEntropy: fp.lowEntropy,
+      subjectMode: meta.subjectMode || 'self',
+      activity: meta.activity || null,
+      caption: meta.caption || null,
+      outfitSummary,
+      createdAt: meta.createdAt || Date.now(),
+    });
+  } catch (e) {
+    log('warn', `[PhotoIdentity] index buffer failed companion=${companionId}: ${e.message}`);
+    return null;
+  }
+}
+
+export async function indexCompanionPhotoFile(companionId, filePath, meta = {}) {
+  if (!companionId || !filePath || !existsSync(filePath)) return null;
+  try {
+    const resolved = path.resolve(filePath);
+    const raw = await readFile(resolved);
+    let primary = null;
+    if (!meta.skipOriginal) {
+      primary = await indexCompanionPhotoBuffer(companionId, raw, {
+        ...meta,
+        filePath: resolved,
+        variant: meta.variant || 'original',
+      });
+    }
+    if (meta.alsoIndexAspectCrop && !meta.skipCrop) {
+      const [tw, th] = ASPECT_TARGET_HALF[meta.aspect] || ASPECT_TARGET_HALF['3:4'];
+      const origFp = primary || await computeImageFingerprint(raw);
+      if (origFp?.width > 0 && origFp?.height > 0) {
+        const origAr = origFp.width / origFp.height;
+        const targetAr = tw / th;
+        if (Math.abs(origAr - targetAr) / targetAr > 0.03) {
+          const cropped = await sharp(raw)
+            .rotate()
+            .resize(tw, th, { fit: 'cover', position: 'north' })
+            .jpeg({ quality: 92 })
+            .toBuffer();
+          await indexCompanionPhotoBuffer(companionId, cropped, {
+            ...meta,
+            filePath: resolved,
+            variant: 'north_crop',
+          });
+        }
+      }
+    }
+    return primary;
+  } catch (e) {
+    log('warn', `[PhotoIdentity] index file failed companion=${companionId}: ${e.message}`);
+    return null;
+  }
+}
+
+function resolveOutfitSummary(companionId, itemIdsJson) {
+  if (!itemIdsJson) return null;
+  try {
+    const ids = typeof itemIdsJson === 'string' ? JSON.parse(itemIdsJson) : itemIdsJson;
+    if (!Array.isArray(ids) || !ids.length) return null;
+    const names = [];
+    for (const id of ids.slice(0, 6)) {
+      const item = getWardrobeItem(companionId, id);
+      if (!item?.name) continue;
+      names.push([item.color, item.name].filter(Boolean).join(''));
+    }
+    return names.length ? names.join('、').slice(0, 120) : null;
+  } catch {
+    return null;
+  }
+}
+
+function inferAlbumSubjectMode(row) {
+  if (!row) return 'self';
+  if (row.kind === 'scenery') return 'scenery';
+  if (row.kind === 'date_photo') {
+    const base = path.basename(String(row.file_path || ''));
+    if (/^couple_/i.test(base)) return 'couple';
+    if (/^(?:date|cyber)_/i.test(base)) return 'self';
+    const text = `${row.activity || ''} ${row.prompt_summary || ''}`;
+    if (/双人|同框|合影|合照|couple/i.test(text)) return 'couple';
+  }
+  return 'self';
+}
+
+function listDirFilesSafe(dir) {
+  if (!dir || !existsSync(dir)) return [];
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
+function fileMtimeMs(filePath) {
+  try {
+    const st = statSync(filePath);
+    return Number.isFinite(st.mtimeMs) ? Math.round(st.mtimeMs) : Date.now();
+  } catch {
+    return Date.now();
+  }
+}
+
+function aspectMatchesTarget(dims, aspect) {
+  if (!dims?.width || !dims?.height) return true;
+  const [tw, th] = ASPECT_TARGET_HALF[aspect] || ASPECT_TARGET_HALF['3:4'];
+  const origAr = dims.width / dims.height;
+  const targetAr = tw / th;
+  return Math.abs(origAr - targetAr) / targetAr <= 0.03;
+}
+
+function resolveLocalAvatarPath(avatarUrl) {
+  if (typeof avatarUrl !== 'string' || !avatarUrl.startsWith('/avatars/')) return null;
+  const cleanRel = avatarUrl.split('?')[0].replace(/^\/+/, '');
+  if (!cleanRel || cleanRel.includes('..')) return null;
+  const candidates = [];
+  if (cleanRel.startsWith('avatars/preset/') && process.env.AVATAR_PRESET_DIR) {
+    const basePreset = path.basename(cleanRel);
+    candidates.push({ root: path.resolve(process.env.AVATAR_PRESET_DIR), target: path.resolve(process.env.AVATAR_PRESET_DIR, basePreset) });
+  }
+  if (process.env.AVATAR_DIR) {
+    const sub = cleanRel.replace(/^avatars\//, '');
+    candidates.push({ root: path.resolve(process.env.AVATAR_DIR), target: path.resolve(process.env.AVATAR_DIR, sub) });
+  }
+  const publicAvatars = path.resolve(process.cwd(), 'public', 'avatars');
+  candidates.push({ root: publicAvatars, target: path.resolve(process.cwd(), 'public', cleanRel) });
+  for (const { root, target } of candidates) {
+    if (target.startsWith(root + path.sep) && existsSync(target)) return target;
+  }
+  return null;
+}
+
+export async function syncCompanionPhotoFingerprints(companion, { maxNew = 80 } = {}) {
+  const companionId = companion?.id;
+  if (!companionId) return 0;
+  try {
+    const existing = listPhotoFingerprints(companionId, { limit: 1000 });
+    const seenPathVar = new Set();
+    const seenPhotoVar = new Set();
+    const origDimsByPath = new Map();
+    const origDimsByPhotoId = new Map();
+    const wechatDonePaths = new Set();
+    const wechatDonePhotoIds = new Set();
+    for (const row of existing) {
+      const absPath = row.file_path ? path.resolve(row.file_path) : null;
+      if (absPath) seenPathVar.add(`${absPath}::${row.variant}`);
+      if (row.photo_id) seenPhotoVar.add(`${row.photo_id}::${row.variant}`);
+      if (row.variant === 'original' && row.width > 0 && row.height > 0) {
+        const dims = { width: row.width, height: row.height };
+        if (absPath) origDimsByPath.set(absPath, dims);
+        if (row.photo_id) origDimsByPhotoId.set(row.photo_id, dims);
+      }
+      if (row.variant === 'wechat_derivative') {
+        if (absPath) wechatDonePaths.add(absPath);
+        if (row.photo_id) wechatDonePhotoIds.add(row.photo_id);
+      }
+    }
+
+    let added = 0;
+    const indexIfMissing = async (filePath, meta) => {
+      if (added >= maxNew || !filePath || !existsSync(filePath)) return;
+      const abs = path.resolve(filePath);
+      const variant = meta.variant || 'original';
+      const origDone = seenPathVar.has(`${abs}::${variant}`)
+        || (meta.photoId ? seenPhotoVar.has(`${meta.photoId}::${variant}`) : false);
+      const storedDims = (meta.photoId && origDimsByPhotoId.get(meta.photoId)) || origDimsByPath.get(abs) || null;
+      const cropDone = !meta.alsoIndexAspectCrop
+        || seenPathVar.has(`${abs}::north_crop`)
+        || (meta.photoId ? seenPhotoVar.has(`${meta.photoId}::north_crop`) : false)
+        || wechatDonePaths.has(abs)
+        || (meta.photoId ? wechatDonePhotoIds.has(meta.photoId) : false)
+        || (origDone && aspectMatchesTarget(storedDims, meta.aspect || '3:4'));
+      if (origDone && cropDone) return;
+
+      await indexCompanionPhotoFile(companionId, abs, {
+        ...meta,
+        skipOriginal: origDone,
+        skipCrop: cropDone,
+      });
+      seenPathVar.add(`${abs}::${variant}`);
+      if (meta.photoId) seenPhotoVar.add(`${meta.photoId}::${variant}`);
+      if (meta.alsoIndexAspectCrop) {
+        seenPathVar.add(`${abs}::north_crop`);
+        if (meta.photoId) seenPhotoVar.add(`${meta.photoId}::north_crop`);
+      }
+      added++;
+    };
+
+    // 1. Locked visual identity reference images
+    const identity = getVisualIdentity(companionId);
+    const compDir = path.join(VISUAL_IDENTITY_ROOT, String(companionId));
+    for (const rel of identity?.referenceImages || []) {
+      if (added >= maxNew) break;
+      const full = path.isAbsolute(rel) ? rel : path.join(compDir, rel);
+      await indexIfMissing(full, {
+        sourceKind: 'reference',
+        subjectMode: 'reference',
+        activity: '角色参考定妆照',
+        createdAt: fileMtimeMs(full),
+      });
+    }
+
+    // 2. Ready rows in companion_photo_album
+    const albumRows = listAlbumCandidates({ companionId, includeSuperseded: true, limit: 150 })
+      .filter(r => ['ready', 'degraded_ready'].includes(r.generation_status) && r.file_path);
+    for (const row of albumRows) {
+      if (added >= maxNew) break;
+      await indexIfMissing(row.file_path, {
+        photoId: row.id,
+        sourceKind: row.kind,
+        variant: 'original',
+        subjectMode: inferAlbumSubjectMode(row),
+        activity: row.activity || null,
+        caption: row.caption || null,
+        outfitSummary: resolveOutfitSummary(companionId, row.item_ids_json),
+        createdAt: row.ready_at || row.created_at,
+        alsoIndexAspectCrop: ['selfie', 'scenery'].includes(row.kind),
+        aspect: row.aspect || '3:4',
+      });
+    }
+
+    // 3. Legacy directories (strictly skip wardrobe/item_* and dates/env_*)
+    for (const fname of listDirFilesSafe(path.join(compDir, 'generated'))) {
+      if (added >= maxNew) break;
+      if (!IMAGE_EXT_RE.test(fname)) continue;
+      const full = path.join(compDir, 'generated', fname);
+      await indexIfMissing(full, {
+        sourceKind: 'generated_legacy',
+        subjectMode: 'self',
+        createdAt: fileMtimeMs(full),
+      });
+    }
+    for (const fname of listDirFilesSafe(path.join(compDir, 'wardrobe'))) {
+      if (added >= maxNew) break;
+      if (!/^(?:tryon_|outfit_).*\.(png|jpe?g|webp)$/i.test(fname)) continue;
+      const full = path.join(compDir, 'wardrobe', fname);
+      await indexIfMissing(full, {
+        sourceKind: 'wardrobe_tryon',
+        subjectMode: 'self',
+        createdAt: fileMtimeMs(full),
+      });
+    }
+    const dateDirs = [...new Set([
+      path.resolve(compDir, 'dates'),
+      path.resolve(process.env.XIYU_DATA_DIR || path.join(process.cwd(), 'data'), 'companion_visuals', String(companionId), 'dates'),
+    ])];
+    for (const ddir of dateDirs) {
+      for (const fname of listDirFilesSafe(ddir)) {
+        if (added >= maxNew) break;
+        if (!/^(?:couple_|cyber_|date_).*\.(png|jpe?g|webp)$/i.test(fname)) continue;
+        const full = path.join(ddir, fname);
+        await indexIfMissing(full, {
+          sourceKind: 'date_photo',
+          subjectMode: /^couple_/i.test(fname) ? 'couple' : 'self',
+          createdAt: fileMtimeMs(full),
+        });
+      }
+    }
+
+    const scenePrefix = `scene_${companionId}_`;
+    const sceneDirs = [...new Set([
+      path.resolve(process.cwd(), 'public/avatars/scenes'),
+      path.resolve(process.env.XIYU_DATA_DIR || path.join(process.cwd(), 'data'), 'companion_visuals', 'scenes'),
+    ])];
+    for (const sdir of sceneDirs) {
+      for (const fname of listDirFilesSafe(sdir)) {
+        if (added >= maxNew) break;
+        if (!fname.startsWith(scenePrefix) || !IMAGE_EXT_RE.test(fname)) continue;
+        const full = path.join(sdir, fname);
+        await indexIfMissing(full, {
+          sourceKind: 'generated_legacy',
+          subjectMode: 'self',
+          createdAt: fileMtimeMs(full),
+        });
+      }
+    }
+
+    // 4. Local companion avatar_url under public/avatars/
+    if (added < maxNew) {
+      const fullAvatar = resolveLocalAvatarPath(companion?.avatar_url);
+      if (fullAvatar) {
+        await indexIfMissing(fullAvatar, {
+          sourceKind: 'avatar',
+          subjectMode: 'reference',
+          activity: '头像',
+          createdAt: fileMtimeMs(fullAvatar),
+        });
+      }
+    }
+
+    return added;
+  } catch (e) {
+    log('warn', `[PhotoIdentity] sync failed companion=${companionId}: ${e.message}`);
+    return 0;
+  }
+}
+
+function metaWeight(row) {
+  return (row.photo_id ? 4 : 0)
+    + (row.activity ? 2 : 0)
+    + (row.outfit_summary ? 2 : 0)
+    + (row.caption ? 1 : 0)
+    + (row.source_kind && row.source_kind !== 'generated_legacy' ? 1 : 0);
+}
+
+export async function matchCompanionPhotoFingerprint(companion, imageBuffer, { skipSync = false } = {}) {
+  if (!companion?.id || !Buffer.isBuffer(imageBuffer) || imageBuffer.length < 16) return null;
+  try {
+    if (!skipSync) await syncCompanionPhotoFingerprints(companion);
+    const inboundFp = await computeImageFingerprint(imageBuffer);
+    if (!inboundFp) return null;
+
+    const candidates = listPhotoFingerprints(companion.id, { limit: 600 });
+    let best = null;
+    for (const row of candidates) {
+      const cmp = compareFingerprints(inboundFp, row);
+      if (!cmp.matched) continue;
+      if (!best || cmp.score < best.score) {
+        best = { ...cmp, row };
+      } else if (cmp.score === best.score) {
+        const wCand = metaWeight(row);
+        const wBest = metaWeight(best.row);
+        if (wCand > wBest || (wCand === wBest && (row.created_at || 0) > (best.row.created_at || 0))) {
+          best = { ...cmp, row };
+        }
+      }
+    }
+    if (!best) return null;
+    return {
+      matched: true,
+      exact: best.exact,
+      score: best.score,
+      hamming: best.hamming,
+      colorMad: best.colorMad,
+      photoId: best.row.photo_id || null,
+      sourceKind: best.row.source_kind,
+      variant: best.row.variant,
+      subjectMode: best.row.subject_mode || 'self',
+      activity: best.row.activity || null,
+      caption: best.row.caption || null,
+      outfitSummary: best.row.outfit_summary || null,
+    };
+  } catch (e) {
+    log('warn', `[PhotoIdentity] fingerprint match failed companion=${companion?.id}: ${e.message}`);
+    return null;
+  }
+}
+
+export function hasPersonInVisionDescription(text) {
+  return PERSON_SIGNAL_RE.test(String(text || ''));
+}
+
+export async function loadCompanionReferenceBuffer(companion) {
+  const companionId = companion?.id;
+  if (!companionId) return null;
+
+  try {
+    const refPath = selectReferenceImage(companionId);
+    if (refPath && existsSync(refPath)) {
+      const buffer = await readFile(refPath);
+      if (buffer.length > 0) return { buffer, mimeType: mimeFromFilePath(refPath), source: 'reference' };
+    }
+  } catch { /* fall through */ }
+
+  try {
+    const r2Ref = getAppSetting(`visual_ref_r2_ref:${companionId}`);
+    if (r2Ref) {
+      const asset = await readAssetBuffer(r2Ref);
+      if (asset?.buffer?.length > 0) {
+        return { buffer: asset.buffer, mimeType: asset.contentType || 'image/png', source: 'reference_r2' };
+      }
+    }
+  } catch { /* fall through */ }
+
+  try {
+    const recent = listAlbumCandidates({ companionId, includeSuperseded: true, limit: 30 })
+      .find(r => ['ready', 'degraded_ready'].includes(r.generation_status)
+        && (['selfie', 'wardrobe_tryon', 'today_ootd', 'delivery_unbox'].includes(r.kind)
+          || (r.kind === 'date_photo' && !/^couple_/i.test(path.basename(String(r.file_path || '')))))
+        && r.file_path && existsSync(r.file_path));
+    if (recent) {
+      const buffer = await readFile(recent.file_path);
+      if (buffer.length > 0) return { buffer, mimeType: mimeFromFilePath(recent.file_path), source: 'album_fallback' };
+    }
+  } catch { /* fall through */ }
+
+  try {
+    const avatarPath = resolveLocalAvatarPath(companion?.avatar_url);
+    if (avatarPath) {
+      const buffer = await readFile(avatarPath);
+      if (buffer.length > 0) return { buffer, mimeType: mimeFromFilePath(avatarPath), source: 'avatar_fallback' };
+    }
+  } catch { /* fail-open */ }
+
+  return null;
+}
+
+const MULTI_IMAGE_VERIFY_PROMPT = [
+  '你将看到两张图片：第 1 张是人物设定参考照（可能是单人照或多视角设定图），第 2 张是对方发来的待核验图片。',
+  '请严格判断第 2 张图片中出现的人物是否是第 1 张图里的同一位本人（仅在五官、脸型、气质与发型高度一致时才判定为 true；网图、电商模特、路人、明星、完全不同的人或无明确人脸一律判定为 false）。',
+  '只输出一个 JSON 对象，不要 markdown 代码块或额外解释：',
+  '{"has_human_face":true/false,"same_person":true/false,"confidence":"high|medium|low","reason":"不超过25字的中文理由"}',
+].join('\n');
+
+const SIDE_BY_SIDE_VERIFY_PROMPT = [
+  '这是一张左右拼接对比图：左半边是人物设定参考照（可能是多视角设定图），右半边是对方发来的待核验图片。',
+  '请严格判断右半边图片中的人物是否与左半边参考照属于同一位本人（仅在五官、脸型、气质与发型高度一致时才判定为 true；网图、电商模特、路人、明星或无明确人脸一律判定为 false）。',
+  '只输出一个 JSON 对象，不要 markdown 代码块或额外解释：',
+  '{"has_human_face":true/false,"same_person":true/false,"confidence":"high|medium|low","reason":"不超过25字的中文理由"}',
+].join('\n');
+
+async function prepareCompareBuffer(buf, mimeType, { isReference = false } = {}) {
+  try {
+    const meta = await sharp(buf).metadata();
+    const swapped = meta?.orientation >= 5 && meta?.orientation <= 8;
+    const w = swapped ? (meta.height || 0) : (meta.width || 0);
+    const h = swapped ? (meta.width || 0) : (meta.height || 0);
+    const maxDim = isReference && w > h * 1.15 ? 1024 : 768;
+    const out = await sharp(buf)
+      .rotate()
+      .resize({ width: maxDim, height: maxDim, fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 82 })
+      .toBuffer();
+    return { buffer: out, mimeType: 'image/jpeg' };
+  } catch {
+    return { buffer: buf, mimeType: mimeType || 'image/jpeg' };
+  }
+}
+
+async function buildSideBySideComposite(refBuf, inboundBuf) {
+  const [left, right] = await Promise.all([
+    sharp(refBuf).rotate().resize({ width: 768, height: 512, fit: 'inside', withoutEnlargement: true }).toBuffer({ resolveWithObject: true }),
+    sharp(inboundBuf).rotate().resize({ width: 512, height: 512, fit: 'inside', withoutEnlargement: true }).toBuffer({ resolveWithObject: true }),
+  ]);
+  const gap = 16;
+  const width = left.info.width + gap + right.info.width;
+  const height = Math.max(left.info.height, right.info.height);
+  return await sharp({
+    create: { width, height, channels: 3, background: { r: 255, g: 255, b: 255 } },
+  })
+    .composite([
+      { input: left.data, left: 0, top: 0 },
+      { input: right.data, left: left.info.width + gap, top: 0 },
+    ])
+    .jpeg({ quality: 84 })
+    .toBuffer();
+}
+
+function parseVerifyJson(rawText) {
+  const cleaned = String(rawText || '').trim().replace(/^```(?:json)?\s*|\s*```$/gi, '');
+  const match = cleaned.match(/\{[\s\S]*\}/);
+  if (!match) return null;
+  try {
+    const parsed = JSON.parse(match[0]);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    if (typeof parsed.has_human_face !== 'boolean' || typeof parsed.same_person !== 'boolean') return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function isTimeoutError(err) {
+  const msg = String(err?.message || err || '').toLowerCase();
+  return Boolean(err?.isTimeout) || /timeout|timed out|abort/.test(msg);
+}
+
+function evaluateVerifyDecision(parsed) {
+  if (!parsed) return null;
+  const conf = String(parsed.confidence || '').toLowerCase();
+  const matched = parsed.has_human_face === true && parsed.same_person === true && conf === 'high';
+  return {
+    matched,
+    method: 'vision_reference',
+    subjectMode: 'self',
+    confidence: conf || 'low',
+    reason: String(parsed.reason || '').slice(0, 120),
+  };
+}
+
+export async function verifyCompanionIdentityWithVision({
+  companion,
+  imageBuffer,
+  mimeType = 'image/jpeg',
+  recognize = recognizeImage,
+  refLoader = loadCompanionReferenceBuffer,
+} = {}) {
+  if (!companion?.id || !Buffer.isBuffer(imageBuffer) || imageBuffer.length < 16) return null;
+  const ref = await refLoader(companion);
+  if (!ref?.buffer?.length) return null;
+
+  const refPrep = await prepareCompareBuffer(ref.buffer, ref.mimeType, { isReference: true });
+  const inbPrep = await prepareCompareBuffer(imageBuffer, mimeType, { isReference: false });
+
+  try {
+    const raw = await recognize(refPrep.buffer, refPrep.mimeType, {
+      extraImages: [{ buffer: inbPrep.buffer, mimeType: inbPrep.mimeType }],
+      prompt: MULTI_IMAGE_VERIFY_PROMPT,
+      temperature: 0,
+      maxTokens: 260,
+      timeoutMs: 25_000,
+      throwOnError: true,
+    });
+    const parsed = parseVerifyJson(raw);
+    if (parsed) return evaluateVerifyDecision(parsed);
+  } catch (err) {
+    if (isTimeoutError(err)) {
+      log('warn', `[PhotoIdentity] Layer 2 timeout companion=${companion.id}: ${err.message}`);
+      return null;
+    }
+    log('info', `[PhotoIdentity] multi-image verify failed (${err.message}), trying side-by-side fallback`);
+  }
+
+  try {
+    const composite = await buildSideBySideComposite(refPrep.buffer, inbPrep.buffer);
+    const rawFallback = await recognize(composite, 'image/jpeg', {
+      prompt: SIDE_BY_SIDE_VERIFY_PROMPT,
+      temperature: 0,
+      maxTokens: 260,
+      timeoutMs: 25_000,
+      throwOnError: true,
+    });
+    const parsedFallback = parseVerifyJson(rawFallback);
+    return parsedFallback ? evaluateVerifyDecision(parsedFallback) : null;
+  } catch (err) {
+    log('warn', `[PhotoIdentity] side-by-side fallback failed companion=${companion.id}: ${err.message}`);
+    return null;
+  }
+}
+
+function buildSelfAwareVisionPrompt(fpMatch) {
+  if (fpMatch?.subjectMode === 'scenery') {
+    return '这张图是她自己之前拍过发给对方的照片。请用中文简洁转述画面里的风景、物件、光线与氛围（不超过 180 字），直接用 2-3 句自然描述，不要分点。';
+  }
+  if (fpMatch?.subjectMode === 'couple') {
+    return '这张图是她和他之前一起拍的双人合影。请用中文简洁转述画面里两人的互动姿势、衣着、表情与背景氛围（不超过 180 字），直接用 2-3 句自然描述，不要分点。';
+  }
+  return '这张图里的人就是她本人（她自己拍的照片或参考照）。请以“她本人”而不是陌生女孩的视角，用中文简洁转述她在这张照片里的穿搭、表情、姿势、场景与光线氛围（不超过 180 字），直接用 2-3 句自然描述，不要分点。';
+}
+
+function sanitizeTagText(value) {
+  return String(value || '')
+    .replace(/\[/g, '「')
+    .replace(/\]/g, '」')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function formatKnownMetaBits(identity) {
+  const bits = [];
+  if (identity?.activity) bits.push(`拍摄背景：${sanitizeTagText(identity.activity)}`);
+  if (identity?.outfitSummary) bits.push(`穿搭：${sanitizeTagText(identity.outfitSummary)}`);
+  return bits.length ? `，${bits.join('；')}` : '';
+}
+
+function formatCompanionUserTag(identity) {
+  const desc = sanitizeTagText(identity.visionDescription || identity.activity || '');
+  const metaBits = formatKnownMetaBits(identity);
+  if (identity.subjectMode === 'scenery') {
+    return `[他发回了一张你之前拍过的照片（确认出自你的相册${metaBits}）${desc ? `，画面内容：${desc}` : ''}]`;
+  }
+  if (identity.subjectMode === 'couple') {
+    return `[他发了一张你和他的合照（系统核验确认为你们之前的合影${metaBits}）${desc ? `，画面内容：${desc}` : ''}]`;
+  }
+  if (identity.subjectMode === 'reference') {
+    return `[他发了一张你本人的参考照/头像（系统核验确认为你本人）${desc ? `，画面内容：${desc}` : ''}]`;
+  }
+  if (identity.method === 'vision_reference') {
+    return `[他发了一张你的照片（系统经本人参考照比对确认为你本人；若下文识别文本写成第三方外貌描述，实为不同角度/光线下的你自己）${desc ? `，画面内容：${desc}` : ''}]`;
+  }
+  return `[他发了一张你的照片（系统核验确认为你本人之前拍的照片${metaBits}）${desc ? `，画面内容：${desc}` : ''}]`;
+}
+
+export async function recognizeInboundImageForCompanion({
+  companion,
+  imageBuffer,
+  mimeType = 'image/jpeg',
+  recognize = recognizeImage,
+  deps = {},
+} = {}) {
+  const safeRecognize = async (buf, mime, opts) => {
+    try {
+      const out = await recognize(buf, mime, opts);
+      return out && out !== '[图片识别失败]' ? sanitizeTagText(out) : '';
+    } catch {
+      return '';
+    }
+  };
+
+  if (!envFlag('PHOTO_IDENTITY_RECOGNITION_ENABLED', true) || !companion?.id) {
+    const visionDesc = await safeRecognize(imageBuffer, mimeType);
+    return {
+      userTag: visionDesc ? `[他发了一张图片，内容：${visionDesc}]` : '[他发了一张图片]',
+      visionDescription: visionDesc,
+      identity: { isCompanionPhoto: false, matched: false, visionDescription: visionDesc || null },
+    };
+  }
+
+  const fpMatch = await (deps.matchFingerprint || matchCompanionPhotoFingerprint)(companion, imageBuffer);
+  if (fpMatch) {
+    const visionDesc = await safeRecognize(imageBuffer, mimeType, {
+      prompt: buildSelfAwareVisionPrompt(fpMatch),
+    });
+    const identity = {
+      isCompanionPhoto: true,
+      matched: true,
+      method: fpMatch.exact ? 'fingerprint_exact' : 'fingerprint_perceptual',
+      photoId: fpMatch.photoId || null,
+      sourceKind: fpMatch.sourceKind,
+      subjectMode: fpMatch.subjectMode || 'self',
+      activity: fpMatch.activity || null,
+      caption: fpMatch.caption || null,
+      outfitSummary: fpMatch.outfitSummary || null,
+      visionDescription: visionDesc || null,
+    };
+    return {
+      userTag: formatCompanionUserTag(identity),
+      visionDescription: visionDesc,
+      identity,
+    };
+  }
+
+  const visionDesc = await safeRecognize(imageBuffer, mimeType);
+  if (visionDesc && hasPersonInVisionDescription(visionDesc)) {
+    const verifyFn = deps.verifyWithVision || verifyCompanionIdentityWithVision;
+    const verifyRes = await verifyFn({
+      companion,
+      imageBuffer,
+      mimeType,
+      recognize,
+      ...(deps.refLoader ? { refLoader: deps.refLoader } : {}),
+    });
+    if (verifyRes?.matched) {
+      const identity = {
+        isCompanionPhoto: true,
+        matched: true,
+        method: verifyRes.method || 'vision_reference',
+        photoId: null,
+        sourceKind: 'reference_match',
+        subjectMode: verifyRes.subjectMode || 'self',
+        activity: null,
+        caption: null,
+        outfitSummary: null,
+        visionDescription: visionDesc,
+        reason: verifyRes.reason || '',
+      };
+      return {
+        userTag: formatCompanionUserTag(identity),
+        visionDescription: visionDesc,
+        identity,
+      };
+    }
+  }
+
+  return {
+    userTag: visionDesc ? `[他发了一张图片，内容：${visionDesc}]` : '[他发了一张图片]',
+    visionDescription: visionDesc,
+    identity: { isCompanionPhoto: false, matched: false, visionDescription: visionDesc || null },
+  };
+}
+
+export function stripInboundImageTags(text) {
+  return String(text || '')
+    .replace(/\[他发(?:了一张图片|回了一张[^\]\n]*|了一张你的照片[^\]\n]*|了一张你本人的[^\]\n]*|了一张你和他的合照[^\]\n]*)[^\]]*\]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function extractInboundPhotoIdentity(inboundImages) {
+  if (!Array.isArray(inboundImages) || !inboundImages.length) return null;
+  for (let i = inboundImages.length - 1; i >= 0; i--) {
+    const id = inboundImages[i]?.identity;
+    if (!id?.isCompanionPhoto) continue;
+    return {
+      isCompanionPhoto: true,
+      method: id.method || 'fingerprint_perceptual',
+      sourceKind: id.sourceKind || 'selfie',
+      subjectMode: id.subjectMode || 'self',
+      ...(id.photoId ? { photoId: id.photoId } : {}),
+      ...(id.activity ? { activity: id.activity } : {}),
+      ...(id.outfitSummary ? { outfitSummary: id.outfitSummary } : {}),
+      ...(id.caption ? { caption: id.caption } : {}),
+    };
+  }
+  return null;
+}
+
+export function buildInboundPhotoIdentityHint(identity) {
+  if (!identity?.isCompanionPhoto) return '';
+  const lead = identity.subjectMode === 'scenery'
+    ? '【系统已核实：对方发来的这张图片是你之前拍过发给他的风景/日常照片】'
+    : identity.subjectMode === 'couple'
+      ? '【系统已核实：对方发来的这张图片是你和他的双人合照】'
+      : identity.subjectMode === 'reference'
+        ? '【系统已核实：对方发来的这张图片就是你本人的照片/头像】'
+        : '【系统已核实：对方发来的这张图片就是你本人（你自己的自拍或穿搭照）】';
+  const meta = [];
+  if (identity.activity) meta.push(`拍摄场景：${identity.activity}`);
+  if (identity.outfitSummary) meta.push(`当时穿搭：${identity.outfitSummary}`);
+  if (identity.caption) meta.push(`原配文参考：${identity.caption}`);
+  return [
+    lead,
+    meta.length ? `照片背景档案：${meta.join('；')}。` : '',
+    '回复要求：',
+    '- 第一反应自然认出这是你自己（或你之前拍的照片/你们的合照），顺着对方发来这张照片的语气接话（如想起当时在干嘛、吐槽角度或配文、小骄傲/小害羞等）。',
+    '- 严禁把照片里的人当成陌生女孩或第三人（绝不能问“这是谁”“哪个小姐姐”“你新拍的女生吗”）。',
+    '- 严禁提及“系统核验”“参考照”“指纹”“视觉比对”等任何技术字眼。',
+  ].filter(Boolean).join('\n');
+}

@@ -742,7 +742,12 @@ export async function handleInboundWardrobeTurn({
     };
   }
 
-  const img = inboundImages[inboundImages.length - 1];
+  const candidateImages = hasInboundImage
+    ? inboundImages.filter(img => !img?.identity?.isCompanionPhoto)
+    : [];
+  if (hasInboundImage && !candidateImages.length) return null;
+
+  const img = candidateImages[candidateImages.length - 1];
   if (!img?.buffer) return null;
   const parsed = await analyzeWardrobeItem(img.buffer, img.mime || 'image/jpeg', userText, { recognize });
   if (!parsed?.isFashionItem) return null;
