@@ -49,7 +49,7 @@ import {
 } from './pose_outfit_library.mjs';
 import { readAssetBuffer, mirrorBufferToR2Quietly } from './storage.mjs';
 import { getCachedLiveWeather } from './utils/weather.mjs';
-import { stripCompanionPhotoTags } from './photo_identity.mjs';
+import { resolveTargetInboundImage, stripCompanionPhotoTags, stripInboundImageTags } from './photo_identity.mjs';
 import { log } from './logger.mjs';
 
 const DEFAULT_VISUAL_ROOT = path.resolve(
@@ -650,7 +650,11 @@ export async function handleInboundWardrobeTurn({
   const candidateImages = hasInboundImage
     ? inboundImages.filter(img => !img?.identity?.isCompanionPhoto)
     : [];
-  if (hasInboundImage && !candidateImages.length) return null;
+  const plainUserText = stripInboundImageTags(userText);
+  const targetResolution = hasInboundImage
+    ? resolveTargetInboundImage(inboundImages, plainUserText)
+    : { target: null, index: -1, blockedByCompanionPhoto: false };
+  if (hasInboundImage && (!candidateImages.length || targetResolution.blockedByCompanionPhoto)) return null;
   const wardrobeText = stripCompanionPhotoTags(userText);
 
   if (!hasInboundImage) {
@@ -749,7 +753,7 @@ export async function handleInboundWardrobeTurn({
     };
   }
 
-  const img = candidateImages[candidateImages.length - 1];
+  const img = targetResolution.target;
   if (!img?.buffer) return null;
   const parsed = await analyzeWardrobeItem(img.buffer, img.mime || 'image/jpeg', wardrobeText, { recognize });
   if (!parsed?.isFashionItem) return null;

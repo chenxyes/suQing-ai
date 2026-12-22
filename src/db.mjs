@@ -325,6 +325,7 @@ function migratePhotoFingerprints(db) {
       activity TEXT,
       caption TEXT,
       outfit_summary TEXT,
+      classification_version INTEGER NOT NULL DEFAULT 1,
       created_at INTEGER NOT NULL
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_photo_fp_unique
@@ -333,6 +334,29 @@ function migratePhotoFingerprints(db) {
       ON companion_photo_fingerprints(companion_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_photo_fp_photo_id
       ON companion_photo_fingerprints(companion_id, photo_id);
+  `);
+  const cols = db.pragma('table_info(companion_photo_fingerprints)');
+  if (!cols.some(r => r.name === 'classification_version')) {
+    db.exec('ALTER TABLE companion_photo_fingerprints ADD COLUMN classification_version INTEGER NOT NULL DEFAULT 1;');
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS companion_photo_fingerprint_sources (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      companion_id INTEGER NOT NULL REFERENCES companions(id) ON DELETE CASCADE,
+      file_path TEXT NOT NULL,
+      variant TEXT NOT NULL DEFAULT 'original',
+      fingerprint_id INTEGER REFERENCES companion_photo_fingerprints(id) ON DELETE CASCADE,
+      sha256 TEXT NOT NULL,
+      source_kind TEXT NOT NULL,
+      file_mtime_ms INTEGER,
+      file_size INTEGER,
+      classification_version INTEGER NOT NULL DEFAULT 2,
+      indexed_at INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_photo_fp_src_unique
+      ON companion_photo_fingerprint_sources(companion_id, file_path, variant);
+    CREATE INDEX IF NOT EXISTS idx_photo_fp_src_fp
+      ON companion_photo_fingerprint_sources(fingerprint_id);
   `);
 }
 
@@ -353,6 +377,7 @@ export function upsertPhotoFingerprint({
   activity = null,
   caption = null,
   outfitSummary = null,
+  classificationVersion = 2,
   createdAt = Date.now(),
 }) {
   if (!companionId || !sourceKind || !sha256 || !dhash || !vhash || !colorSig) return null;
@@ -360,8 +385,8 @@ export function upsertPhotoFingerprint({
     INSERT INTO companion_photo_fingerprints (
       companion_id, photo_id, source_kind, variant, file_path,
       sha256, dhash, vhash, color_sig, width, height, low_entropy,
-      subject_mode, activity, caption, outfit_summary, created_at
-    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      subject_mode, activity, caption, outfit_summary, classification_version, created_at
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(companion_id, sha256, variant) DO UPDATE SET
       photo_id = COALESCE(excluded.photo_id, companion_photo_fingerprints.photo_id),
       file_path = COALESCE(excluded.file_path, companion_photo_fingerprints.file_path),
@@ -372,12 +397,16 @@ export function upsertPhotoFingerprint({
         ELSE companion_photo_fingerprints.source_kind
       END,
       subject_mode = CASE
+        WHEN companion_photo_fingerprints.source_kind = 'generated_legacy'
+          AND companion_photo_fingerprints.classification_version < excluded.classification_version
+        THEN COALESCE(excluded.subject_mode, companion_photo_fingerprints.subject_mode)
         WHEN excluded.subject_mode = 'legacy_photo' THEN companion_photo_fingerprints.subject_mode
         WHEN companion_photo_fingerprints.source_kind <> 'generated_legacy'
           AND excluded.source_kind = 'generated_legacy'
         THEN companion_photo_fingerprints.subject_mode
         ELSE COALESCE(excluded.subject_mode, companion_photo_fingerprints.subject_mode)
       END,
+      classification_version = MAX(companion_photo_fingerprints.classification_version, excluded.classification_version),
       activity = COALESCE(excluded.activity, companion_photo_fingerprints.activity),
       caption = COALESCE(excluded.caption, companion_photo_fingerprints.caption),
       outfit_summary = COALESCE(excluded.outfit_summary, companion_photo_fingerprints.outfit_summary)
@@ -399,6 +428,7 @@ export function upsertPhotoFingerprint({
     activity || null,
     caption || null,
     outfitSummary || null,
+    Number(classificationVersion) || 2,
     Number(createdAt) || Date.now(),
   );
 }
@@ -415,10 +445,87 @@ export function findPhotoFingerprintsBySha256(companionId, sha256) {
 export function listPhotoFingerprintSyncMeta(companionId) {
   if (!companionId) return [];
   return getDb().prepare(`
-    SELECT file_path, photo_id, variant, width, height
+    SELECT id, file_path, photo_id, variant, sha256, source_kind, subject_mode, width, height, classification_version
     FROM companion_photo_fingerprints
     WHERE companion_id = ?
   `).all(companionId);
+}
+
+export function upsertPhotoFingerprintSource({
+  companionId,
+  filePath,
+  variant = 'original',
+  fingerprintId = null,
+  sha256,
+  sourceKind,
+  fileMtimeMs = null,
+  fileSize = null,
+  classificationVersion = 2,
+  indexedAt = Date.now(),
+}) {
+  if (!companionId || !filePath || !sha256 || !sourceKind) return null;
+  return getDb().prepare(`
+    INSERT INTO companion_photo_fingerprint_sources (
+      companion_id, file_path, variant, fingerprint_id, sha256,
+      source_kind, file_mtime_ms, file_size, classification_version, indexed_at
+    ) VALUES (?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(companion_id, file_path, variant) DO UPDATE SET
+      fingerprint_id = COALESCE(excluded.fingerprint_id, companion_photo_fingerprint_sources.fingerprint_id),
+      sha256 = excluded.sha256,
+      source_kind = excluded.source_kind,
+      file_mtime_ms = COALESCE(excluded.file_mtime_ms, companion_photo_fingerprint_sources.file_mtime_ms),
+      file_size = COALESCE(excluded.file_size, companion_photo_fingerprint_sources.file_size),
+      classification_version = MAX(companion_photo_fingerprint_sources.classification_version, excluded.classification_version),
+      indexed_at = excluded.indexed_at
+    RETURNING *
+  `).get(
+    companionId,
+    filePath,
+    variant || 'original',
+    fingerprintId ?? null,
+    sha256,
+    sourceKind,
+    fileMtimeMs ?? null,
+    fileSize ?? null,
+    Number(classificationVersion) || 2,
+    Number(indexedAt) || Date.now(),
+  );
+}
+
+export function listPhotoFingerprintSources(companionId) {
+  if (!companionId) return [];
+  return getDb().prepare(`
+    SELECT
+      s.file_path, s.variant, s.fingerprint_id, s.sha256, s.source_kind,
+      s.file_mtime_ms, s.file_size, s.classification_version,
+      f.width, f.height, f.photo_id
+    FROM companion_photo_fingerprint_sources s
+    LEFT JOIN companion_photo_fingerprints f ON f.id = s.fingerprint_id
+    WHERE s.companion_id = ?
+  `).all(companionId);
+}
+
+export function listLegacyUnclassifiedFingerprints(companionId, targetVersion = 2) {
+  if (!companionId) return [];
+  return getDb().prepare(`
+    SELECT id, file_path, variant, sha256, source_kind, subject_mode, created_at, classification_version
+    FROM companion_photo_fingerprints
+    WHERE companion_id = ? AND source_kind = 'generated_legacy' AND classification_version < ?
+  `).all(companionId, Number(targetVersion) || 2);
+}
+
+export function updatePhotoFingerprintClassification(id, {
+  sourceKind,
+  subjectMode,
+  classificationVersion = 2,
+}) {
+  if (!id || !sourceKind || !subjectMode) return null;
+  return getDb().prepare(`
+    UPDATE companion_photo_fingerprints
+    SET source_kind = ?, subject_mode = ?, classification_version = ?
+    WHERE id = ?
+    RETURNING *
+  `).get(sourceKind, subjectMode, Number(classificationVersion) || 2, id) || null;
 }
 
 export function listPhotoFingerprints(companionId, { limit = 600 } = {}) {
@@ -433,7 +540,18 @@ export function listPhotoFingerprints(companionId, { limit = 600 } = {}) {
 
 export function deletePhotoFingerprintsByKind(companionId, sourceKind) {
   if (!companionId || !sourceKind) return 0;
-  return getDb().prepare(`
+  const db = getDb();
+  db.prepare(`
+    DELETE FROM companion_photo_fingerprint_sources
+    WHERE companion_id = ?
+      AND (
+        source_kind = ?
+        OR fingerprint_id IN (
+          SELECT id FROM companion_photo_fingerprints WHERE companion_id = ? AND source_kind = ?
+        )
+      )
+  `).run(companionId, sourceKind, companionId, sourceKind);
+  return db.prepare(`
     DELETE FROM companion_photo_fingerprints
     WHERE companion_id = ? AND source_kind = ?
   `).run(companionId, sourceKind).changes;
@@ -602,6 +720,7 @@ export function hasAcceptedDelivery(photoId) {
 export function deleteCompanionAlbum(companionId, cleaned = {}) {
   const db = getDb();
   const assets = db.prepare('SELECT file_path, r2_key FROM companion_photo_album WHERE companion_id=?').all(companionId);
+  cleaned.companion_photo_fingerprint_sources = db.prepare('DELETE FROM companion_photo_fingerprint_sources WHERE companion_id=?').run(companionId).changes;
   cleaned.companion_photo_fingerprints = db.prepare('DELETE FROM companion_photo_fingerprints WHERE companion_id=?').run(companionId).changes;
   cleaned.companion_photo_deliveries = db.prepare('DELETE FROM companion_photo_deliveries WHERE companion_id=?').run(companionId).changes;
   cleaned.companion_photo_album = db.prepare('DELETE FROM companion_photo_album WHERE companion_id=?').run(companionId).changes;

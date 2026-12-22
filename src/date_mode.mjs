@@ -49,7 +49,7 @@ import {
   sanitizeExpressionPrompt,
 } from './pose_outfit_library.mjs';
 import { readAssetBuffer, mirrorBufferToR2Quietly, deleteAsset } from './storage.mjs';
-import { stripInboundImageTags, stripCompanionPhotoTags } from './photo_identity.mjs';
+import { resolveTargetInboundImage, stripInboundImageTags, stripCompanionPhotoTags } from './photo_identity.mjs';
 import { log } from './logger.mjs';
 
 export const PRESENCE_MODES = ['local', 'ldr', 'digital'];
@@ -976,26 +976,42 @@ export async function handleInboundDateTurn({
   const hasImage = Array.isArray(inboundImages) && inboundImages.length > 0;
   const externalImages = hasImage ? inboundImages.filter(img => !img?.identity?.isCompanionPhoto) : [];
   const allCompanionPhotos = hasImage && externalImages.length === 0;
-  if (!wardrobeHandled && externalImages.length > 0 && /(?:这是我的照片|我的形象照|锁定我的照片|保存我的照片|合影用我这张|记住我的样子|本人照片)/.test(plainUserText)) {
-    const lastImg = externalImages[externalImages.length - 1];
-    const saved = saveUserPortraitReference(companion.id, lastImg.buffer, lastImg.mime || 'image/jpeg');
-    if (saved) {
-      mirrorUserPortraitToR2(companion.id, lastImg.buffer, lastImg.mime || 'image/jpeg').catch(() => {});
-      savedUserPortrait = true;
+  const targetResolution = hasImage
+    ? resolveTargetInboundImage(inboundImages, plainUserText)
+    : { target: null, index: -1, blockedByCompanionPhoto: false };
+  const wantsSavePortrait = /(?:这是我的照片|我的形象照|锁定我的照片|保存我的照片|合影用我这张|记住我的样子|本人照片)/.test(plainUserText);
+  if (!wardrobeHandled && hasImage && wantsSavePortrait) {
+    if (targetResolution.blockedByCompanionPhoto || !targetResolution.target?.buffer) {
       contextNote = [
         contextNote,
-        '【系统状态变更：已记下他的本人形象照】以后约会合影或赛博同框时，可以把你们两个人画在同一画面里；开心夸一句他的照片并记在心里。',
+        '【系统提示：对方刚刚想保存的这张照片经核验是你自己之前的照片，系统已保护原有本人形象照未覆盖；请自然提醒他刚才那张是你的照片，让他单独发一张他自己的清晰正脸照再保存。】',
       ].filter(Boolean).join('\n');
+    } else {
+      const targetImg = targetResolution.target;
+      const saved = saveUserPortraitReference(companion.id, targetImg.buffer, targetImg.mime || 'image/jpeg');
+      if (saved) {
+        mirrorUserPortraitToR2(companion.id, targetImg.buffer, targetImg.mime || 'image/jpeg').catch(() => {});
+        savedUserPortrait = true;
+        contextNote = [
+          contextNote,
+          '【系统状态变更：已记下他的本人形象照】以后约会合影或赛博同框时，可以把你们两个人画在同一画面里；开心夸一句他的照片并记在心里。',
+        ].filter(Boolean).join('\n');
+      }
     }
-  } else if (!wardrobeHandled && !allCompanionPhotos && (externalImages.length > 0 || /\[他发了一张图片/.test(externalVisionText))) {
+  } else if (
+    !wardrobeHandled
+    && !allCompanionPhotos
+    && !(hasImage && targetResolution.blockedByCompanionPhoto)
+    && (targetResolution.target || (!hasImage && /\[他发了一张图片/.test(externalVisionText)))
+  ) {
     const cloud = detectCloudDatePhotoContext(externalVisionText, plainUserText);
     if (cloud) {
       contextNote = [contextNote, cloud.promptHint].filter(Boolean).join('\n');
-      if (cloud.kind === 'cyber_group_photo' && externalImages.length > 0) {
-        const lastImg = externalImages[externalImages.length - 1];
+      if (cloud.kind === 'cyber_group_photo' && targetResolution.target?.buffer) {
+        const targetImg = targetResolution.target;
         triggerCyberPhoto = {
-          sceneImageBuffer: lastImg.buffer,
-          sceneMime: lastImg.mime || 'image/jpeg',
+          sceneImageBuffer: targetImg.buffer,
+          sceneMime: targetImg.mime || 'image/jpeg',
           userText: plainUserText || userText,
         };
       }

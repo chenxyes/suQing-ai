@@ -17,14 +17,20 @@ import {
   getAppSetting,
   getWardrobeItem,
   listAlbumCandidates,
+  listLegacyUnclassifiedFingerprints,
   listPhotoFingerprints,
+  listPhotoFingerprintSources,
   listPhotoFingerprintSyncMeta,
   listPhotoLogs,
+  updatePhotoFingerprintClassification,
   upsertPhotoFingerprint,
+  upsertPhotoFingerprintSource,
 } from './db.mjs';
 import { log } from './logger.mjs';
 import { readAssetBuffer } from './storage.mjs';
 import { getVisualIdentity, selectReferenceImage, VISUAL_IDENTITY_ROOT } from './visual_identity.mjs';
+
+const CURRENT_CLASSIFICATION_VERSION = 2;
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
 const PERSON_SIGNAL_RE = /女孩|女生|女子|姑娘|少女|女人|女性|美女|小姐姐|人像|自拍|镜前|对镜|脸|五官|头发|刘海|长发|短发|马尾|丸子头|双眼|微笑|穿搭|连衣裙|半身裙|上衣|外套|毛衣|卫衣|衬衫|裙子|侧脸|正脸|半身|全身|woman|girl|female|selfie|portrait|face|person/i;
@@ -191,12 +197,14 @@ export async function indexCompanionPhotoBuffer(companionId, buffer, meta = {}) 
       const prev = listPhotoFingerprints(companionId, { limit: 100 }).find(r => r.photo_id === meta.photoId && r.outfit_summary);
       if (prev) outfitSummary = prev.outfit_summary;
     }
-    return upsertPhotoFingerprint({
+    const clsVer = Number(meta.classificationVersion) || CURRENT_CLASSIFICATION_VERSION;
+    const resolvedPath = meta.filePath ? path.resolve(meta.filePath) : null;
+    const row = upsertPhotoFingerprint({
       companionId,
       photoId: meta.photoId || null,
       sourceKind: meta.sourceKind || 'generated_legacy',
       variant: meta.variant || 'original',
-      filePath: meta.filePath ? path.resolve(meta.filePath) : null,
+      filePath: resolvedPath,
       sha256: fp.sha256,
       dhash: fp.dhash,
       vhash: fp.vhash,
@@ -208,12 +216,46 @@ export async function indexCompanionPhotoBuffer(companionId, buffer, meta = {}) 
       activity: meta.activity || null,
       caption: meta.caption || null,
       outfitSummary,
+      classificationVersion: clsVer,
       createdAt: meta.createdAt || Date.now(),
     });
+    if (row && resolvedPath) {
+      const st = (meta.fileMtimeMs != null && meta.fileSize != null) ? null : safeFileStat(resolvedPath);
+      upsertPhotoFingerprintSource({
+        companionId,
+        filePath: resolvedPath,
+        variant: row.variant || meta.variant || 'original',
+        fingerprintId: row.id,
+        sha256: row.sha256,
+        sourceKind: meta.sourceKind || row.source_kind,
+        fileMtimeMs: meta.fileMtimeMs ?? st?.mtimeMs ?? null,
+        fileSize: meta.fileSize ?? st?.size ?? null,
+        classificationVersion: clsVer,
+      });
+    }
+    return row;
   } catch (e) {
     log('warn', `[PhotoIdentity] index buffer failed companion=${companionId}: ${e.message}`);
     return null;
   }
+}
+
+async function indexAspectCropForBuffer(companionId, raw, resolved, origWidth, origHeight, meta = {}) {
+  if (!origWidth || !origHeight) return null;
+  const [tw, th] = ASPECT_TARGET_HALF[meta.aspect] || ASPECT_TARGET_HALF['3:4'];
+  const origAr = origWidth / origHeight;
+  const targetAr = tw / th;
+  if (Math.abs(origAr - targetAr) / targetAr <= 0.03) return null;
+  const cropped = await sharp(raw)
+    .rotate()
+    .resize(tw, th, { fit: 'cover', position: 'north' })
+    .jpeg({ quality: 92 })
+    .toBuffer();
+  return indexCompanionPhotoBuffer(companionId, cropped, {
+    ...meta,
+    filePath: resolved,
+    variant: 'north_crop',
+  });
 }
 
 export async function indexCompanionPhotoFile(companionId, filePath, meta = {}) {
@@ -221,39 +263,107 @@ export async function indexCompanionPhotoFile(companionId, filePath, meta = {}) 
   if (!companionId || !filePath || !existsSync(filePath)) return null;
   try {
     const resolved = path.resolve(filePath);
+    const st = safeFileStat(resolved);
     const raw = await readFile(resolved);
+    const enrichedMeta = {
+      ...meta,
+      filePath: resolved,
+      fileMtimeMs: meta.fileMtimeMs ?? st?.mtimeMs ?? null,
+      fileSize: meta.fileSize ?? st?.size ?? null,
+    };
     let primary = null;
     if (!meta.skipOriginal) {
       primary = await indexCompanionPhotoBuffer(companionId, raw, {
-        ...meta,
-        filePath: resolved,
+        ...enrichedMeta,
         variant: meta.variant || 'original',
       });
     }
     if (meta.alsoIndexAspectCrop && !meta.skipCrop) {
-      const [tw, th] = ASPECT_TARGET_HALF[meta.aspect] || ASPECT_TARGET_HALF['3:4'];
       const origFp = primary || await computeImageFingerprint(raw);
-      if (origFp?.width > 0 && origFp?.height > 0) {
-        const origAr = origFp.width / origFp.height;
-        const targetAr = tw / th;
-        if (Math.abs(origAr - targetAr) / targetAr > 0.03) {
-          const cropped = await sharp(raw)
-            .rotate()
-            .resize(tw, th, { fit: 'cover', position: 'north' })
-            .jpeg({ quality: 92 })
-            .toBuffer();
-          await indexCompanionPhotoBuffer(companionId, cropped, {
-            ...meta,
-            filePath: resolved,
-            variant: 'north_crop',
-          });
-        }
-      }
+      await indexAspectCropForBuffer(companionId, raw, resolved, origFp?.width, origFp?.height, enrichedMeta);
     }
     return primary;
   } catch (e) {
     log('warn', `[PhotoIdentity] index file failed companion=${companionId}: ${e.message}`);
     return null;
+  }
+}
+
+async function indexFileWithReuseCheck(companionId, filePath, meta = {}) {
+  if (!isPhotoIdentityRecognitionEnabled() || !companionId || !filePath || !existsSync(filePath)) {
+    return { row: null, reusedExisting: false };
+  }
+  try {
+    const resolved = path.resolve(filePath);
+    const variant = meta.variant || 'original';
+    const st = safeFileStat(resolved);
+    const raw = await readFile(resolved);
+    const clsVer = Number(meta.classificationVersion) || CURRENT_CLASSIFICATION_VERSION;
+    const sha256 = createHash('sha256').update(raw).digest('hex');
+    const existingFp = findPhotoFingerprintsBySha256(companionId, sha256).find(r => r.variant === variant);
+
+    if (existingFp) {
+      let fpRow = existingFp;
+      const desiredKind = meta.sourceKind || existingFp.source_kind;
+      const needsEnrich = (meta.photoId && !existingFp.photo_id)
+        || (existingFp.source_kind === 'generated_legacy' && (
+          (existingFp.classification_version || 1) < clsVer
+          || (desiredKind && desiredKind !== 'generated_legacy')
+        ));
+      if (needsEnrich) {
+        fpRow = upsertPhotoFingerprint({
+          companionId,
+          photoId: meta.photoId || existingFp.photo_id || null,
+          sourceKind: desiredKind || 'generated_legacy',
+          variant,
+          filePath: existingFp.file_path || resolved,
+          sha256: existingFp.sha256,
+          dhash: existingFp.dhash,
+          vhash: existingFp.vhash,
+          colorSig: existingFp.color_sig,
+          width: existingFp.width,
+          height: existingFp.height,
+          lowEntropy: Boolean(existingFp.low_entropy),
+          subjectMode: meta.subjectMode || existingFp.subject_mode || 'self',
+          activity: meta.activity || existingFp.activity || null,
+          caption: meta.caption || existingFp.caption || null,
+          outfitSummary: meta.outfitSummary || resolveOutfitSummary(companionId, meta.itemIdsJson) || existingFp.outfit_summary || null,
+          classificationVersion: clsVer,
+          createdAt: meta.createdAt || existingFp.created_at || Date.now(),
+        }) || existingFp;
+      }
+      upsertPhotoFingerprintSource({
+        companionId,
+        filePath: resolved,
+        variant,
+        fingerprintId: fpRow.id,
+        sha256: fpRow.sha256,
+        sourceKind: desiredKind || fpRow.source_kind,
+        fileMtimeMs: meta.fileMtimeMs ?? st?.mtimeMs ?? null,
+        fileSize: meta.fileSize ?? st?.size ?? null,
+        classificationVersion: clsVer,
+      });
+      if (meta.alsoIndexAspectCrop && !meta.skipCrop) {
+        await indexAspectCropForBuffer(companionId, raw, resolved, fpRow.width, fpRow.height, {
+          ...meta,
+          fileMtimeMs: meta.fileMtimeMs ?? st?.mtimeMs ?? null,
+          fileSize: meta.fileSize ?? st?.size ?? null,
+          classificationVersion: clsVer,
+        });
+      }
+      return { row: fpRow, reusedExisting: true };
+    }
+
+    const primary = await indexCompanionPhotoFile(companionId, resolved, {
+      ...meta,
+      fileMtimeMs: st?.mtimeMs ?? null,
+      fileSize: st?.size ?? null,
+      classificationVersion: clsVer,
+    });
+    return { row: primary, reusedExisting: false };
+  } catch (e) {
+    log('warn', `[PhotoIdentity] index with reuse failed companion=${companionId}: ${e.message}`);
+    return { row: null, reusedExisting: false };
   }
 }
 
@@ -296,13 +406,20 @@ function listDirFilesSafe(dir) {
   }
 }
 
-function fileMtimeMs(filePath) {
+function safeFileStat(filePath) {
   try {
     const st = statSync(filePath);
-    return Number.isFinite(st.mtimeMs) ? Math.round(st.mtimeMs) : Date.now();
+    return {
+      mtimeMs: Number.isFinite(st.mtimeMs) ? Math.round(st.mtimeMs) : null,
+      size: Number.isFinite(st.size) ? st.size : null,
+    };
   } catch {
-    return Date.now();
+    return null;
   }
+}
+
+function fileMtimeMs(filePath) {
+  return safeFileStat(filePath)?.mtimeMs ?? Date.now();
 }
 
 function aspectMatchesTarget(dims, aspect) {
@@ -391,20 +508,60 @@ export async function syncCompanionPhotoFingerprints(companion, { maxNew = 80 } 
   const companionId = companion?.id;
   if (!companionId) return 0;
   try {
+    const logLookup = buildPhotoLogLookup(listPhotoLogs(companionId, { limit: 1000 }));
+
+    // 0. 自动纠正旧版本（v1）写入的错误 generated_legacy 分类（零图像解码开销）
+    const legacyUnclassified = listLegacyUnclassifiedFingerprints(companionId, CURRENT_CLASSIFICATION_VERSION);
+    for (const row of legacyUnclassified) {
+      const abs = row.file_path ? path.resolve(row.file_path) : null;
+      const st = abs ? safeFileStat(abs) : null;
+      const mtime = st?.mtimeMs ?? row.created_at;
+      const cls = classifyLegacyLogRow(findPhotoLogForLegacyFile(abs || '', mtime, logLookup));
+      updatePhotoFingerprintClassification(row.id, {
+        sourceKind: cls.sourceKind,
+        subjectMode: cls.subjectMode,
+        classificationVersion: CURRENT_CLASSIFICATION_VERSION,
+      });
+      if (abs && st) {
+        upsertPhotoFingerprintSource({
+          companionId,
+          filePath: abs,
+          variant: row.variant || 'original',
+          fingerprintId: row.id,
+          sha256: row.sha256,
+          sourceKind: cls.sourceKind,
+          fileMtimeMs: st.mtimeMs,
+          fileSize: st.size,
+          classificationVersion: CURRENT_CLASSIFICATION_VERSION,
+        });
+      }
+    }
+
+    const sourceRows = listPhotoFingerprintSources(companionId);
     const existing = listPhotoFingerprintSyncMeta(companionId);
-    const seenPathVar = new Set();
+    const sourceByKey = new Map();
     const seenPhotoVar = new Set();
     const origDimsByPath = new Map();
     const origDimsByPhotoId = new Map();
     const wechatDonePaths = new Set();
     const wechatDonePhotoIds = new Set();
+
+    for (const row of sourceRows) {
+      if (!row.file_path) continue;
+      const abs = path.resolve(row.file_path);
+      sourceByKey.set(`${abs}::${row.variant}`, row);
+      if (row.variant === 'original' && row.width > 0 && row.height > 0) {
+        origDimsByPath.set(abs, { width: row.width, height: row.height });
+      }
+      if (row.variant === 'wechat_derivative') wechatDonePaths.add(abs);
+    }
+
     for (const row of existing) {
       const absPath = row.file_path ? path.resolve(row.file_path) : null;
-      if (absPath) seenPathVar.add(`${absPath}::${row.variant}`);
       if (row.photo_id) seenPhotoVar.add(`${row.photo_id}::${row.variant}`);
       if (row.variant === 'original' && row.width > 0 && row.height > 0) {
         const dims = { width: row.width, height: row.height };
-        if (absPath) origDimsByPath.set(absPath, dims);
+        if (absPath && !origDimsByPath.has(absPath)) origDimsByPath.set(absPath, dims);
         if (row.photo_id) origDimsByPhotoId.set(row.photo_id, dims);
       }
       if (row.variant === 'wechat_derivative') {
@@ -414,40 +571,67 @@ export async function syncCompanionPhotoFingerprints(companion, { maxNew = 80 } 
     }
 
     let added = 0;
+    let aliasLinked = 0;
+    const maxAliases = Math.max(1000, maxNew * 10);
+    const budgetReached = () => added >= maxNew || aliasLinked >= maxAliases;
+
     const indexIfMissing = async (filePath, meta) => {
-      if (added >= maxNew || !filePath || !existsSync(filePath)) return;
+      if (budgetReached() || !filePath || !existsSync(filePath)) return;
       const abs = path.resolve(filePath);
       const variant = meta.variant || 'original';
-      const origDone = seenPathVar.has(`${abs}::${variant}`)
-        || (meta.photoId ? seenPhotoVar.has(`${meta.photoId}::${variant}`) : false);
+      const st = safeFileStat(abs);
+      const srcEntry = sourceByKey.get(`${abs}::${variant}`);
+      const srcFresh = Boolean(
+        srcEntry
+        && (srcEntry.classification_version || 1) >= CURRENT_CLASSIFICATION_VERSION
+        && (srcEntry.file_mtime_ms == null || st == null || (srcEntry.file_mtime_ms === st.mtimeMs && srcEntry.file_size === st.size)),
+      );
+      const origDone = srcFresh || (meta.photoId ? seenPhotoVar.has(`${meta.photoId}::${variant}`) : false);
       const storedDims = (meta.photoId && origDimsByPhotoId.get(meta.photoId)) || origDimsByPath.get(abs) || null;
+      const cropSrc = sourceByKey.get(`${abs}::north_crop`);
       const cropDone = !meta.alsoIndexAspectCrop
-        || seenPathVar.has(`${abs}::north_crop`)
+        || Boolean(cropSrc && (cropSrc.classification_version || 1) >= CURRENT_CLASSIFICATION_VERSION)
         || (meta.photoId ? seenPhotoVar.has(`${meta.photoId}::north_crop`) : false)
         || wechatDonePaths.has(abs)
         || (meta.photoId ? wechatDonePhotoIds.has(meta.photoId) : false)
         || (origDone && aspectMatchesTarget(storedDims, meta.aspect || '3:4'));
       if (origDone && cropDone) return;
 
-      await indexCompanionPhotoFile(companionId, abs, {
+      const res = await indexFileWithReuseCheck(companionId, abs, {
         ...meta,
         skipOriginal: origDone,
         skipCrop: cropDone,
+        classificationVersion: CURRENT_CLASSIFICATION_VERSION,
       });
-      seenPathVar.add(`${abs}::${variant}`);
-      if (meta.photoId) seenPhotoVar.add(`${meta.photoId}::${variant}`);
-      if (meta.alsoIndexAspectCrop) {
-        seenPathVar.add(`${abs}::north_crop`);
-        if (meta.photoId) seenPhotoVar.add(`${meta.photoId}::north_crop`);
+      if (res?.row) {
+        sourceByKey.set(`${abs}::${variant}`, {
+          file_path: abs,
+          variant,
+          classification_version: CURRENT_CLASSIFICATION_VERSION,
+          file_mtime_ms: st?.mtimeMs ?? null,
+          file_size: st?.size ?? null,
+        });
+        if (meta.photoId) seenPhotoVar.add(`${meta.photoId}::${variant}`);
+        if (meta.alsoIndexAspectCrop) {
+          sourceByKey.set(`${abs}::north_crop`, {
+            file_path: abs,
+            variant: 'north_crop',
+            classification_version: CURRENT_CLASSIFICATION_VERSION,
+            file_mtime_ms: st?.mtimeMs ?? null,
+            file_size: st?.size ?? null,
+          });
+          if (meta.photoId) seenPhotoVar.add(`${meta.photoId}::north_crop`);
+        }
+        if (res.reusedExisting) aliasLinked++;
+        else added++;
       }
-      added++;
     };
 
     // 1. Locked visual identity reference images
     const identity = getVisualIdentity(companionId);
     const compDir = path.join(VISUAL_IDENTITY_ROOT, String(companionId));
     for (const rel of identity?.referenceImages || []) {
-      if (added >= maxNew) break;
+      if (budgetReached()) break;
       const full = path.isAbsolute(rel) ? rel : path.join(compDir, rel);
       await indexIfMissing(full, {
         sourceKind: 'reference',
@@ -461,7 +645,7 @@ export async function syncCompanionPhotoFingerprints(companion, { maxNew = 80 } 
     const albumRows = listAlbumCandidates({ companionId, includeSuperseded: true, limit: 150 })
       .filter(r => ['ready', 'degraded_ready'].includes(r.generation_status) && r.file_path);
     for (const row of albumRows) {
-      if (added >= maxNew) break;
+      if (budgetReached()) break;
       await indexIfMissing(row.file_path, {
         photoId: row.id,
         sourceKind: row.kind,
@@ -477,7 +661,6 @@ export async function syncCompanionPhotoFingerprints(companion, { maxNew = 80 } 
     }
 
     // 3. Legacy directories (strictly skip wardrobe/item_* and dates/env_*)
-    const logLookup = buildPhotoLogLookup(listPhotoLogs(companionId, { limit: 1000 }));
     const scenePrefix = `scene_${companionId}_`;
     const sceneDirs = [...new Set([
       path.resolve(process.cwd(), 'public/avatars/scenes'),
@@ -485,7 +668,7 @@ export async function syncCompanionPhotoFingerprints(companion, { maxNew = 80 } 
     ])];
     for (const sdir of sceneDirs) {
       for (const fname of listDirFilesSafe(sdir)) {
-        if (added >= maxNew) break;
+        if (budgetReached()) break;
         if (!fname.startsWith(scenePrefix) || !IMAGE_EXT_RE.test(fname)) continue;
         const full = path.join(sdir, fname);
         const mtime = fileMtimeMs(full);
@@ -499,7 +682,7 @@ export async function syncCompanionPhotoFingerprints(companion, { maxNew = 80 } 
     }
 
     for (const fname of listDirFilesSafe(path.join(compDir, 'generated'))) {
-      if (added >= maxNew) break;
+      if (budgetReached()) break;
       if (!IMAGE_EXT_RE.test(fname)) continue;
       const full = path.join(compDir, 'generated', fname);
       const mtime = fileMtimeMs(full);
@@ -511,7 +694,7 @@ export async function syncCompanionPhotoFingerprints(companion, { maxNew = 80 } 
       });
     }
     for (const fname of listDirFilesSafe(path.join(compDir, 'wardrobe'))) {
-      if (added >= maxNew) break;
+      if (budgetReached()) break;
       if (!/^(?:tryon_|outfit_).*\.(png|jpe?g|webp)$/i.test(fname)) continue;
       const full = path.join(compDir, 'wardrobe', fname);
       await indexIfMissing(full, {
@@ -526,7 +709,7 @@ export async function syncCompanionPhotoFingerprints(companion, { maxNew = 80 } 
     ])];
     for (const ddir of dateDirs) {
       for (const fname of listDirFilesSafe(ddir)) {
-        if (added >= maxNew) break;
+        if (budgetReached()) break;
         if (!/^(?:couple_|cyber_|date_).*\.(png|jpe?g|webp)$/i.test(fname)) continue;
         const full = path.join(ddir, fname);
         await indexIfMissing(full, {
@@ -538,7 +721,7 @@ export async function syncCompanionPhotoFingerprints(companion, { maxNew = 80 } 
     }
 
     // 4. Local companion avatar_url under public/avatars/
-    if (added < maxNew) {
+    if (!budgetReached()) {
       const fullAvatar = resolveLocalAvatarPath(companion?.avatar_url);
       if (fullAvatar) {
         await indexIfMissing(fullAvatar, {
@@ -969,66 +1152,151 @@ export function stripInboundImageTags(text) {
     .trim();
 }
 
+const CN_ORDINALS = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+
+function parseOrdinalIndex(raw) {
+  if (!raw) return NaN;
+  if (/^\d+$/.test(raw)) return Number(raw);
+  return CN_ORDINALS[raw] ?? NaN;
+}
+
+/**
+ * 保留入站图片原始到达顺序解析指代目标，避免过滤伴侣照后误改选更早的外部图片。
+ */
+export function resolveTargetInboundImage(inboundImages, plainUserText = '') {
+  if (!Array.isArray(inboundImages) || !inboundImages.length) {
+    return { target: null, index: -1, blockedByCompanionPhoto: false, companionIdentity: null };
+  }
+  const text = String(plainUserText || '');
+  let targetIdx = inboundImages.length - 1;
+  const ordMatch = text.match(/(?:第\s*([1-9]\d*|[一二两三四五六七八九十])\s*张|图\s*([1-9]\d*|[一二两三四五六七八九十]))/);
+  if (ordMatch) {
+    const k = parseOrdinalIndex(ordMatch[1] || ordMatch[2]);
+    if (Number.isInteger(k) && k >= 1 && k <= inboundImages.length) targetIdx = k - 1;
+  } else if (/(?:前面那张|前一张|上一张)/.test(text) && inboundImages.length >= 2) {
+    targetIdx = inboundImages.length - 2;
+  }
+
+  const chosen = inboundImages[targetIdx];
+  if (chosen?.identity?.isCompanionPhoto) {
+    return {
+      target: null,
+      index: targetIdx + 1,
+      blockedByCompanionPhoto: true,
+      companionIdentity: chosen.identity,
+    };
+  }
+  return {
+    target: chosen || null,
+    index: targetIdx + 1,
+    blockedByCompanionPhoto: false,
+    companionIdentity: null,
+  };
+}
+
+function describeSubjectMode(mode) {
+  if (mode === 'scenery') return '你之前拍过发给他的风景/日常照片';
+  if (mode === 'couple') return '你和他的双人合照';
+  if (mode === 'reference') return '你本人的照片/头像';
+  return '你本人（你自己的自拍或穿搭照）';
+}
+
 export function extractInboundPhotoIdentity(inboundImages) {
   if (!Array.isArray(inboundImages) || !inboundImages.length) return null;
   const companionIndices = [];
   const externalIndices = [];
-  let lastId = null;
+  const items = [];
+  const companionItems = [];
   for (let i = 0; i < inboundImages.length; i++) {
     const id = inboundImages[i]?.identity;
     if (id?.isCompanionPhoto) {
+      const entry = {
+        index: i + 1,
+        isCompanionPhoto: true,
+        method: id.method || 'fingerprint_perceptual',
+        sourceKind: id.sourceKind || 'selfie',
+        subjectMode: id.subjectMode || 'self',
+        ...(id.photoId ? { photoId: id.photoId } : {}),
+        ...(id.activity ? { activity: id.activity } : {}),
+        ...(id.outfitSummary ? { outfitSummary: id.outfitSummary } : {}),
+        ...(id.caption ? { caption: id.caption } : {}),
+      };
       companionIndices.push(i + 1);
-      lastId = id;
+      items.push(entry);
+      companionItems.push(entry);
     } else {
       externalIndices.push(i + 1);
+      items.push({ index: i + 1, isCompanionPhoto: false });
     }
   }
-  if (!lastId) return null;
+  if (!companionItems.length) return null;
+  const uniqueModes = [...new Set(companionItems.map(it => it.subjectMode))];
+  const heterogeneous = uniqueModes.length > 1;
+  const single = companionItems.length === 1 ? companionItems[0] : null;
   return {
     isCompanionPhoto: true,
-    method: lastId.method || 'fingerprint_perceptual',
-    sourceKind: lastId.sourceKind || 'selfie',
-    subjectMode: lastId.subjectMode || 'self',
+    method: single ? single.method : companionItems[0].method,
+    sourceKind: heterogeneous ? 'mixed' : companionItems[0].sourceKind,
+    subjectMode: heterogeneous ? 'mixed' : companionItems[0].subjectMode,
     totalImages: inboundImages.length,
     companionCount: companionIndices.length,
     externalCount: externalIndices.length,
     companionIndices,
     externalIndices,
     mixed: externalIndices.length > 0,
-    ...(lastId.photoId ? { photoId: lastId.photoId } : {}),
-    ...(lastId.activity ? { activity: lastId.activity } : {}),
-    ...(lastId.outfitSummary ? { outfitSummary: lastId.outfitSummary } : {}),
-    ...(lastId.caption ? { caption: lastId.caption } : {}),
+    heterogeneous,
+    items,
+    companionItems,
+    ...(single?.photoId ? { photoId: single.photoId } : {}),
+    ...(single?.activity ? { activity: single.activity } : {}),
+    ...(single?.outfitSummary ? { outfitSummary: single.outfitSummary } : {}),
+    ...(single?.caption ? { caption: single.caption } : {}),
   };
 }
 
 export function buildInboundPhotoIdentityHint(identity) {
   if (!identity?.isCompanionPhoto) return '';
-  const multiOnly = !identity.mixed && (identity.companionCount || 1) > 1;
-  const targetRef = identity.mixed
-    ? `其中第 ${identity.companionIndices.join('、')} 张图片`
-    : (multiOnly ? '对方发来的这几张图片' : '对方发来的这张图片');
-  const lead = identity.subjectMode === 'scenery'
-    ? `【系统已核实：${targetRef}是你之前拍过发给他的风景/日常照片】`
-    : identity.subjectMode === 'couple'
-      ? `【系统已核实：${targetRef}是你和他的双人合照】`
-      : identity.subjectMode === 'reference'
-        ? `【系统已核实：${targetRef}就是你本人的照片/头像】`
-        : `【系统已核实：${targetRef}就是你本人（你自己的自拍或穿搭照）】`;
-  const scopeNote = identity.mixed
-    ? `多图区分要求：本轮对方一共发来 ${identity.totalImages} 张图，只有第 ${identity.companionIndices.join('、')} 张属于你；第 ${identity.externalIndices.join('、')} 张是普通外部图片，绝对不要把第 ${identity.externalIndices.join('、')} 张里的人或风景认作你自己。`
-    : '';
-  const meta = [];
-  if (identity.activity) meta.push(`拍摄场景：${identity.activity}`);
-  if (identity.outfitSummary) meta.push(`当时穿搭：${identity.outfitSummary}`);
-  if (identity.caption) meta.push(`原配文参考：${identity.caption}`);
-  return [
-    lead,
-    scopeNote,
-    meta.length ? `照片背景档案：${meta.join('；')}。` : '',
+  const items = Array.isArray(identity.items) ? identity.items : null;
+  const lines = [];
+
+  if (!items || items.length <= 1) {
+    const modeDesc = describeSubjectMode(identity.subjectMode);
+    const lead = identity.subjectMode === 'scenery'
+      ? `【系统已核实：对方发来的这张图片是${modeDesc}】`
+      : identity.subjectMode === 'couple'
+        ? `【系统已核实：对方发来的这张图片是${modeDesc}】`
+        : identity.subjectMode === 'reference'
+          ? `【系统已核实：对方发来的这张图片就是${modeDesc}】`
+          : `【系统已核实：对方发来的这张图片就是${modeDesc}】`;
+    lines.push(lead);
+    const meta = [];
+    if (identity.activity) meta.push(`拍摄场景：${identity.activity}`);
+    if (identity.outfitSummary) meta.push(`当时穿搭：${identity.outfitSummary}`);
+    if (identity.caption) meta.push(`原配文参考：${identity.caption}`);
+    if (meta.length) lines.push(`照片背景档案：${meta.join('；')}。`);
+  } else {
+    lines.push(
+      `【系统已核实：本轮对方一共发来 ${identity.totalImages} 张图片，其中第 ${identity.companionIndices.join('、')} 张属于你，请严格按图片序号分别识别】`,
+    );
+    lines.push('逐张身份明细：');
+    for (const it of items) {
+      if (it.isCompanionPhoto) {
+        const metaParts = [];
+        if (it.activity) metaParts.push(`拍摄场景：${it.activity}`);
+        if (it.outfitSummary) metaParts.push(`当时穿搭：${it.outfitSummary}`);
+        if (it.caption) metaParts.push(`原配文参考：${it.caption}`);
+        lines.push(`- 第 ${it.index} 张：${describeSubjectMode(it.subjectMode)}${metaParts.length ? `（${metaParts.join('；')}）` : ''}`);
+      } else {
+        lines.push(`- 第 ${it.index} 张：普通外部图片（不属于你，绝对不要把第 ${it.index} 张里的人或风景认作你自己）`);
+      }
+    }
+  }
+
+  lines.push(
     '回复要求：',
-    '- 第一反应自然认出这是你自己（或你之前拍的照片/你们的合照），顺着对方发来这张照片的语气接话（如想起当时在干嘛、吐槽角度或配文、小骄傲/小害羞等）。',
+    '- 第一反应自然认出属于你的照片（或你之前拍的照片/你们的合照），顺着对方发来这张照片的语气接话（如想起当时在干嘛、吐槽角度或配文、小骄傲/小害羞等）。',
     '- 严禁把确认属于你的照片里的人当成陌生女孩或第三人（绝不能问“这是谁”“哪个小姐姐”“你新拍的女生吗”）。',
     '- 严禁提及“系统核验”“参考照”“指纹”“视觉比对”等任何技术字眼。',
-  ].filter(Boolean).join('\n');
+  );
+  return lines.join('\n');
 }
