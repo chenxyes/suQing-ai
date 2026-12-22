@@ -110,18 +110,21 @@ try {
     computeImageFingerprint,
     compareFingerprints,
     indexCompanionPhotoBuffer,
+    indexCompanionPhotoFile,
     loadCompanionReferenceBuffer,
     matchCompanionPhotoFingerprint,
     recognizeInboundImageForCompanion,
+    stripCompanionPhotoTags,
     stripInboundImageTags,
     syncCompanionPhotoFingerprints,
     extractInboundPhotoIdentity,
     buildInboundPhotoIdentityHint,
   } = await import('../src/photo_identity.mjs');
   const { saveReferenceImage, resetVisualIdentity } = await import('../src/visual_identity.mjs');
-  const { detectPhotoIntent } = await import('../src/photo_intent.mjs');
+  const { detectPhotoIntent, detectPhotoPromise } = await import('../src/photo_intent.mjs');
+  const { scrubPhotoImpersonation } = await import('../src/moderation.mjs');
   const { handleInboundWardrobeTurn } = await import('../src/wardrobe.mjs');
-  const { handleInboundDateTurn, getUserPortraitReference } = await import('../src/date_mode.mjs');
+  const { handleInboundDateTurn, getUserPortraitReference, saveUserPortraitReference } = await import('../src/date_mode.mjs');
   const { buildGroundedReplyPrompt } = await import('../src/reply_prompt.mjs');
   const { generateGroundedReply } = await import('../src/reply_pipeline.mjs');
   const { visionRecognize } = await import('../src/providers/vision.mjs');
@@ -601,9 +604,14 @@ try {
   const { run, turn, seen, context } = createTurnHarness('sent');
   let botIntentCalls = 0;
   let botScrubCalls = 0;
+  let botScrubOpts = null;
   Object.assign(context, {
     detectPhotoIntentSmart: async () => { botIntentCalls++; return { type: 'strong_photo_request' }; },
-    scrubPhotoImpersonation: (r) => { botScrubCalls++; return r; },
+    scrubPhotoImpersonation: (r, cid, opts) => {
+      botScrubCalls++;
+      botScrubOpts = opts;
+      return scrubPhotoImpersonation(r, cid, opts);
+    },
     generateReply: async (sysPrompt) => {
       seen.prompts.push(sysPrompt);
       return '哈哈这不是我刚才拍的嘛';
@@ -615,9 +623,158 @@ try {
     inboundImages: [{ buffer: wechatCompressedJpeg, mime: 'image/jpeg', identity: offlineRec.identity }],
   });
   assert.equal(botIntentCalls, 0, '纯发本人图片时 bot.mjs 绝不能触发强索图');
-  assert.equal(botScrubCalls, 0, '识别为伴侣照片时 bot.mjs 必须绕过 scrubPhotoImpersonation');
+  assert.equal(botScrubCalls, 1, '识别为伴侣照片时 bot.mjs 必须继续调用 scrubPhotoImpersonation（开启 recall 模式）');
+  assert.equal(botScrubOpts?.allowOwnPhotoRecall, true);
   assert.match(seen.prompts[0], /系统已核实：对方发来的这张图片就是你本人/);
   assert.deepEqual(seen.sends.map(s => s.text), ['哈哈这不是我刚才拍的嘛']);
+
+  // ── 7c. Codex 审查 8 项回归用例（F1–F8）───────────────────────────────────────
+  // F1: 图片描述/标签含“约会剧场”时，纯回传照片绝不能触发开启约会
+  const f1Tag = '[他发了一张你的照片（系统核验确认为你本人之前拍的照片，拍摄背景：约会剧场），画面内容：你在微笑]';
+  const f1Date = await handleInboundDateTurn({
+    companion,
+    userText: f1Tag,
+    inboundImages,
+  });
+  assert.equal(f1Date.activeSession, null, 'F1: 图片背景含“约会剧场”不得开启新约会');
+
+  // F2: 多图连发（第 1 张风景 + 第 2 张本人照标签含“本人照片”），无用户要求保存时绝不覆盖用户形象照
+  const f2PortraitBuf = await makeTexturedImage(400, 400, 2, 'jpeg', 85);
+  saveUserPortraitReference(1, f2PortraitBuf, 'image/jpeg');
+  const beforePortrait = getUserPortraitReference(1);
+  assert.ok(beforePortrait?.fullPath);
+  const f2CombinedText = [
+    '[他发了一张图片，内容：蓝天和海岸线]',
+    '[他发了一张你的照片（系统核验确认为你本人），画面内容：这张本人照片是我之前拍的，穿白色毛衣]',
+  ].join('\n');
+  const f2Date = await handleInboundDateTurn({
+    companion,
+    userText: f2CombinedText,
+    inboundImages: [
+      { buffer: userEnvBuf, mime: 'image/jpeg', identity: { isCompanionPhoto: false } },
+      { buffer: wechatCompressedJpeg, mime: 'image/jpeg', identity: offlineRec.identity },
+    ],
+  });
+  assert.equal(f2Date.savedUserPortrait, false, 'F2: 伴侣照片描述含“本人照片”不得触发覆盖用户形象照');
+  assert.equal(f2Date.contextNote, '');
+
+  const f2Wardrobe = await handleInboundWardrobeTurn({
+    companion,
+    userText: f2CombinedText,
+    inboundImages: [
+      { buffer: userEnvBuf, mime: 'image/jpeg', identity: { isCompanionPhoto: false } },
+      { buffer: wechatCompressedJpeg, mime: 'image/jpeg', identity: offlineRec.identity },
+    ],
+    allowLlmIntent: false,
+  });
+  assert.equal(f2Wardrobe, null, 'F2: 多图连发中伴侣照片标签的服饰词不得把普通风景图误收成衣服');
+
+  // F3: 历史 scenes/ 与 generated/ 无人物风景照识别为 scenery，而非 self
+  db.exec(`INSERT INTO companions(id, user_id, bot_id, name, age) VALUES (5, 1, 'bot_5', '青青', 21);`);
+  const comp5 = dao.getCompanionById(5);
+  const scenes5Dir = path.join(process.env.XIYU_DATA_DIR, 'companion_visuals', 'scenes');
+  const gen5Dir = path.join(process.env.PHOTO_VISUAL_IDENTITY_DIR, '5', 'generated');
+  mkdirSync(scenes5Dir, { recursive: true });
+  mkdirSync(gen5Dir, { recursive: true });
+
+  const loggedSkyBuf = await makeTexturedImage(720, 960, 3, 'jpeg', 88);
+  const loggedSkyName = 'scene_5_1700000001.jpg';
+  writeFileSync(path.join(scenes5Dir, loggedSkyName), loggedSkyBuf);
+  dao.insertPhotoLog(5, { file: loggedSkyName, shotMode: 'SCENERY', aspect: '3:4', width: 720, height: 960, category: 'sky' });
+  const f3LoggedRec = await recognizeInboundImageForCompanion({
+    companion: comp5,
+    imageBuffer: loggedSkyBuf,
+    mimeType: 'image/jpeg',
+    recognize: async () => '蓝天，无人',
+  });
+  assert.equal(f3LoggedRec.identity.subjectMode, 'scenery', 'F3: companion_photo_log 记为 SCENERY 的历史图必须判 scenery');
+  assert.match(f3LoggedRec.userTag, /他发回了一张你之前拍过的照片/);
+
+  const unloggedSkyBuf = await makeTexturedImage(800, 1000, 3, 'jpeg', 88);
+  writeFileSync(path.join(gen5Dir, '20261201-120000-sky1.jpg'), unloggedSkyBuf);
+  const f3UnloggedRec = await recognizeInboundImageForCompanion({
+    companion: comp5,
+    imageBuffer: unloggedSkyBuf,
+    mimeType: 'image/jpeg',
+    recognize: async (_b, _m, opts) => {
+      assert.match(opts?.prompt || '', /如果画面里无人/);
+      return '蓝天白云，无人';
+    },
+  });
+  assert.equal(f3UnloggedRec.identity.subjectMode, 'scenery', 'F3: 无 log 历史风景图当 Vision 报“无人”时必须落为 scenery，绝不写成你本人');
+  assert.doesNotMatch(f3UnloggedRec.userTag, /你本人之前拍的照片/);
+
+  // F4: allowOwnPhotoRecall=true 允许回忆“刚才拍的”，但仍拦截 [STICKER:...] 与主动发送声称
+  assert.equal(
+    scrubPhotoImpersonation('哈哈这不是我刚才拍的嘛', 1, { allowOwnPhotoRecall: true }),
+    '哈哈这不是我刚才拍的嘛',
+    'F4: 认图时自然回忆“我刚才拍的”应完整保留',
+  );
+  const f4Sticker = scrubPhotoImpersonation('我刚刚拍的，给你看看 [STICKER:ping]', 1, { allowOwnPhotoRecall: true });
+  assert.ok(!f4Sticker.includes('[STICKER:') && !f4Sticker.includes('刚刚拍的'), `F4: 带表情包冒充仍必须被拦截 (${f4Sticker})`);
+  const f4ActiveSend = scrubPhotoImpersonation('我刚拍了一张发你||你看怎么样', 1, { allowOwnPhotoRecall: true });
+  assert.ok(!f4ActiveSend.includes('拍了一张发你') && f4ActiveSend.includes('你看怎么样'), `F4: 主动声称拍了一张发你仍必须被拦截 (${f4ActiveSend})`);
+
+  // F5: 纯图消息 Vision 含“给我看看”时剥离后为空，detectPhotoPromise 不得误触发承诺
+  const f5Tag = '[他发了一张你的照片（系统核验确认为你本人之前拍的照片），画面内容：快给我看看这张图里笑得多开心]';
+  const f5Stripped = stripInboundImageTags(f5Tag);
+  assert.equal(f5Stripped, '');
+  assert.equal(detectPhotoPromise('你看吧', f5Stripped).promised, false, 'F5: 纯图清洗后不得由 Vision 台词触发弱答应发图承诺');
+  assert.equal(stripCompanionPhotoTags(f2CombinedText), '[他发了一张图片，内容：蓝天和海岸线]', 'stripCompanionPhotoTags 只剥伴侣标签保留外部图');
+
+  // F6: 超过 600 条指纹后，最旧原图仍能通过全库 SHA-256 精确命中
+  const oldBuf = await makeTexturedImage(600, 800, 1, 'jpeg', 90);
+  await indexCompanionPhotoBuffer(5, oldBuf, {
+    photoId: 'old-600-target', sourceKind: 'selfie', subjectMode: 'self', activity: '老照片测试', createdAt: 1000,
+  });
+  for (let k = 0; k < 610; k++) {
+    dao.upsertPhotoFingerprint({
+      companionId: 5,
+      sourceKind: 'selfie',
+      variant: 'original',
+      sha256: `f6_${String(k).padStart(60, '0')}`,
+      dhash: '0123456789abcdef',
+      vhash: 'fedcba9876543210',
+      colorSig: '55'.repeat(48),
+      width: 600,
+      height: 800,
+      createdAt: 10_000 + k,
+    });
+  }
+  const f6Match = await matchCompanionPhotoFingerprint(comp5, oldBuf, { skipSync: true });
+  assert.equal(f6Match?.matched, true, 'F6: 超过 600 条后旧原图仍必须精确命中');
+  assert.equal(f6Match?.exact, true);
+  assert.equal(f6Match?.photoId, 'old-600-target');
+
+  // F7: 关闭 PHOTO_IDENTITY_RECOGNITION_ENABLED 后写入/回填/匹配全停用
+  const beforeDisabledCount = dao.listPhotoFingerprints(5, { limit: 1000 }).length;
+  process.env.PHOTO_IDENTITY_RECOGNITION_ENABLED = 'false';
+  try {
+    const f7NewBuf = await makeTexturedImage(500, 700, 4, 'jpeg', 88);
+    const f7Tmp = path.join(root, 'f7_disabled.jpg');
+    writeFileSync(f7Tmp, f7NewBuf);
+    assert.equal(await indexCompanionPhotoBuffer(5, f7NewBuf, { sourceKind: 'selfie' }), null);
+    assert.equal(await indexCompanionPhotoFile(5, f7Tmp, { sourceKind: 'selfie' }), null);
+    assert.equal(await syncCompanionPhotoFingerprints(comp5), 0);
+    assert.equal(await matchCompanionPhotoFingerprint(comp5, oldBuf), null);
+    assert.equal(dao.listPhotoFingerprints(5, { limit: 1000 }).length, beforeDisabledCount, 'F7: 关闭开关后不得再新增指纹记录');
+  } finally {
+    process.env.PHOTO_IDENTITY_RECOGNITION_ENABLED = 'true';
+  }
+
+  // F8: 混合多图（第 1 张外部图 + 第 2 张伴侣照）区分序号并明确作用域
+  const mixedIdentity = extractInboundPhotoIdentity([
+    { buffer: userEnvBuf, mime: 'image/jpeg', identity: { isCompanionPhoto: false } },
+    { buffer: wechatCompressedJpeg, mime: 'image/jpeg', identity: offlineRec.identity },
+  ]);
+  assert.equal(mixedIdentity.mixed, true);
+  assert.equal(mixedIdentity.totalImages, 2);
+  assert.deepEqual(mixedIdentity.companionIndices, [2]);
+  assert.deepEqual(mixedIdentity.externalIndices, [1]);
+  const mixedHint = buildInboundPhotoIdentityHint(mixedIdentity);
+  assert.match(mixedHint, /第 2 张/);
+  assert.match(mixedHint, /第 1 张.*普通外部图片/);
+  assert.doesNotMatch(mixedHint, /用户/);
 
   // ── 8. 删除人设级联清理指纹表 ──────────────────────────────────────────────────
   const delRes = dao.deleteCompanionForAccount(1, 1);

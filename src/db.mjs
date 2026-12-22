@@ -365,7 +365,19 @@ export function upsertPhotoFingerprint({
     ON CONFLICT(companion_id, sha256, variant) DO UPDATE SET
       photo_id = COALESCE(excluded.photo_id, companion_photo_fingerprints.photo_id),
       file_path = COALESCE(excluded.file_path, companion_photo_fingerprints.file_path),
-      subject_mode = COALESCE(excluded.subject_mode, companion_photo_fingerprints.subject_mode),
+      source_kind = CASE
+        WHEN excluded.source_kind <> 'generated_legacy'
+          AND (companion_photo_fingerprints.source_kind = 'generated_legacy' OR excluded.photo_id IS NOT NULL)
+        THEN excluded.source_kind
+        ELSE companion_photo_fingerprints.source_kind
+      END,
+      subject_mode = CASE
+        WHEN excluded.subject_mode = 'legacy_photo' THEN companion_photo_fingerprints.subject_mode
+        WHEN companion_photo_fingerprints.source_kind <> 'generated_legacy'
+          AND excluded.source_kind = 'generated_legacy'
+        THEN companion_photo_fingerprints.subject_mode
+        ELSE COALESCE(excluded.subject_mode, companion_photo_fingerprints.subject_mode)
+      END,
       activity = COALESCE(excluded.activity, companion_photo_fingerprints.activity),
       caption = COALESCE(excluded.caption, companion_photo_fingerprints.caption),
       outfit_summary = COALESCE(excluded.outfit_summary, companion_photo_fingerprints.outfit_summary)
@@ -389,6 +401,24 @@ export function upsertPhotoFingerprint({
     outfitSummary || null,
     Number(createdAt) || Date.now(),
   );
+}
+
+export function findPhotoFingerprintsBySha256(companionId, sha256) {
+  if (!companionId || !sha256) return [];
+  return getDb().prepare(`
+    SELECT * FROM companion_photo_fingerprints
+    WHERE companion_id = ? AND sha256 = ?
+    ORDER BY created_at DESC, id DESC
+  `).all(companionId, sha256);
+}
+
+export function listPhotoFingerprintSyncMeta(companionId) {
+  if (!companionId) return [];
+  return getDb().prepare(`
+    SELECT file_path, photo_id, variant, width, height
+    FROM companion_photo_fingerprints
+    WHERE companion_id = ?
+  `).all(companionId);
 }
 
 export function listPhotoFingerprints(companionId, { limit = 600 } = {}) {
@@ -608,6 +638,22 @@ export function insertPhotoLog(companionId, { file, shotMode, aspect, width, hei
     `).run(companionId, file || null, shotMode || null, aspect || null,
       width ?? null, height ?? null, category || null, new Date().toISOString());
   } catch { /* 流水失败不致命 */ }
+}
+
+export function listPhotoLogs(companionId, { limit = 1000 } = {}) {
+  if (!companionId) return [];
+  try {
+    migratePhotoLog();
+    return getDb().prepare(`
+      SELECT file, shot_mode, category, width, height, created_at
+      FROM companion_photo_log
+      WHERE companion_id = ?
+      ORDER BY created_at DESC, id DESC
+      LIMIT ?
+    `).all(companionId, limit);
+  } catch {
+    return [];
+  }
 }
 
 /**

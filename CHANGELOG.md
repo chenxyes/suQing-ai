@@ -8,17 +8,17 @@
 
 ### Added
 - **入站照片本人识别（双层自识架构，`src/photo_identity.mjs`、`src/db.mjs`、`src/providers/vision.mjs`、`src/providers/custom.mjs`、`.env.example`、`scripts/photo_identity_recognition_check.mjs`）**：
-  - **Layer 1 确定性感知指纹库（`companion_photo_fingerprints`）**：记录 SHA-256、128-bit 梯度哈希（`dhash` + `vhash`）、4×4 sRGB 色彩签名与低熵抗碰撞标识，支持微信压缩/缩放/北裁切回传秒级认出，并在入站比对时懒回填历史相册、旧输出目录与本地头像（严格排除外部上传的 `wardrobe/item_*` 与 `dates/env_*`）。
-  - **Layer 2 多图视觉身份核验兜底**：在 Layer 1 未命中且画面含人物时，自动拉取锁定人物参考照（或 R2 / 相册近照 / 本地头像）发起多图核验（单图模型自动降级左右拼接对比图），仅高置信一致才确认为本人，防止电商模特/路人误判；可通过 `PHOTO_IDENTITY_RECOGNITION_ENABLED` 开关控制，并接入 CI。
+  - **Layer 1 确定性感知指纹库（`companion_photo_fingerprints`）**：记录 SHA-256、128-bit 梯度哈希（`dhash` + `vhash`）、4×4 sRGB 色彩签名与低熵抗碰撞标识，支持微信压缩/缩放/北裁切回传与全库精确 SHA-256 命中（突破历史条数截断），并在入站比对时懒回填历史相册、结合 `companion_photo_log` 区分风景/自拍的旧目录与本地头像（严格排除外部上传的 `wardrobe/item_*` 与 `dates/env_*`）。
+  - **Layer 2 多图视觉身份核验兜底**：在 Layer 1 未命中且画面含人物时，自动拉取锁定人物参考照（或 R2 / 相册近照 / 本地头像）发起多图核验（单图模型自动降级左右拼接对比图），仅高置信一致才确认为本人，防止电商模特/路人误判；可通过 `PHOTO_IDENTITY_RECOGNITION_ENABLED` 开关统一控制读写全链路，并接入 CI。
 - **相册工具调用（Phase 1C）** 微信主对话根据当前任务、历史投递和动态姿势目录选择重发、重拍、查进度、取消或新拍。重拍目标不清时先反问，审查重试和连续来信不会重复执行已启动的操作。
 - **聊天模型兼容** OpenAI 兼容接口（含流式）、Anthropic 与 Gemini 支持原生工具调用。`CHAT_TOOL_CALLING_ENABLED=auto` 默认缓存不支持工具的模型并改用辅助分类器，设为 false 可直接使用分类器。新增离线验收及可选语料评估。
 - **相册对话与多入口接入（Phase 1B）** 微信支持查询进度、按照片或姿势重发、换姿势重拍与取消自动投递。自拍、风景、约会合影和 Web 试穿共用相册，承诺补发优先使用已有原图，送达后自动结案。
 - **相册与照片投递（Phase 1A）** 试穿、今日穿搭与开箱先保存原图，再投递微信。慢任务会提示进度，重启后中断任务标为未知。相册按人设与接收方隔离，删除账号或人设时同步清理本地与 R2 资产。
 
 ### Fixed
-- **修复苏晴发出照片再发回给她时认不出自己及下游误劫持问题（`src/bot.mjs`、`src/playground.mjs`、`src/photo_album.mjs`、`src/photo_sender.mjs`、`src/visual_identity.mjs`、`src/wardrobe.mjs`、`src/date_mode.mjs`、`src/reply_pipeline.mjs`、`src/reply_prompt.mjs`、`src/reply_review.mjs`、`src/api.mjs`）**：
-  - 微信与网页端入站图改走 `recognizeInboundImageForCompanion`，本人照片自动切回本人视角并注入 `inboundPhotoIdentity` 上下文；更换头像或重置视觉形象时同步清理旧指纹。
-  - 修复视觉描述含“自拍”或方括号导致误触发强索图重拍的问题；修复衣橱误将苏晴本人照片当成商品入库、约会模式误覆盖己方形象照或误判为云饭搭子、Grounded 回复审查拒掉本人自识以及 `scrubPhotoImpersonation` 误删“这是我刚拍的”等问题；区分单人约会打卡照（`self`）与双人合影（`couple`）。
+- **修复苏晴发出照片再发回给她时认不出自己及下游误劫持问题（`src/bot.mjs`、`src/playground.mjs`、`src/photo_album.mjs`、`src/photo_sender.mjs`、`src/visual_identity.mjs`、`src/wardrobe.mjs`、`src/date_mode.mjs`、`src/moderation.mjs`、`src/reply_pipeline.mjs`、`src/reply_prompt.mjs`、`src/reply_review.mjs`、`src/api.mjs`）**：
+  - 微信与网页端入站图改走 `recognizeInboundImageForCompanion`，本人照片自动切回本人视角并注入 `inboundPhotoIdentity` 上下文（多图连发场景按图序号区分本人照与普通外部图）；更换头像或重置视觉形象时同步清理旧指纹。
+  - 彻底隔离入站图片标签与用户自然语言指令：剥离视觉描述后再判定强索图/弱答应发图承诺/约会启停/己方形象照保存，避免多图混发或图片描述误开启约会或覆盖己方参考照；修复衣橱误将苏晴本人照片或混发中伴侣照描述当成商品入库、Grounded 回复审查拒掉本人自识，并将 `scrubPhotoImpersonation` 精确收口为仅放行无表情包且非主动发送的旧照回忆；区分单人约会打卡照（`self`）与双人合影（`couple`）。
 - 微信相册重发或补发成功后保留真实照片配文，避免误报表情冒充照片。新拍需要确认、生成失败、原图丢失、已经送达或状态未知时，允许自然询问是否再拍。
 - 修复相册误拦新图和普通聊天、跨场景重发旧照、连续重拍提前解锁的问题。双轮拍摄保留更长的自定义超时，补充自拍承诺实际计时回归。
 - 试穿不再因 90 秒等待结束而丢图。微信限流与失败独立记账，双轮试穿保留首轮降级结果。自定义生图接口仅在明确不支持扩展参数时重试，试穿禁用纯文生图降级。

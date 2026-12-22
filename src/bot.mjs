@@ -1313,8 +1313,8 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
       // 命中埋点在函数内部单一卡口，fail-open）
       reply = scrubConflictRedline(reply, arcCtx.arcState, companion.id);
       // 相册重发和查进度补发也会进入文字回复链，只有本轮实际送达才豁免。
-      if (!turnAlbumOutcomes.some(o => o.status === 'delivered') && !inboundPhotoIdentity) {
-        reply = scrubPhotoImpersonation(reply, companion.id);
+      if (!turnAlbumOutcomes.some(o => o.status === 'delivered')) {
+        reply = scrubPhotoImpersonation(reply, companion.id, { allowOwnPhotoRecall: Boolean(inboundPhotoIdentity) });
       }
       // #317 四档身体事件出站闸（v1.22 PR-L1 升级为「档案即事实源」）：severe/自伤无条件拦 /
       // diagnosed（我感冒了/姨妈来了）无 life_state 档案则拦 / symptom-only / transient 放行。
@@ -1483,7 +1483,7 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     // 老经验：纯 prompt/单边识别不可靠，要配确定性兜底。planner 仍是第二道闸（它拒绝
     // 时静默，因为她没被直接索图，补"拍不了"反而突兀）。
     try {
-      const promise = detectPhotoPromise(reply, textForPhotoIntent || userText);
+      const promise = detectPhotoPromise(reply, textForPhotoIntent);
       if (_crisisLevel !== 'high' && !enableAlbumTools && !hasDedicatedPhotoFlow && !grounded && promise.promised && !inflightPhoto.has(companion.id) && !hasUnsafePhotoContent(userText)) {
         const photoCompanion = { ...companion, wechat_user_id: msg.fromUser };
         const promiseGate = getPhotoGateState({ companion: photoCompanion, trigger: 'user_request', source: 'request' });

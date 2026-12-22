@@ -13,10 +13,13 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { recognizeImage } from './ai.mjs';
 import {
+  findPhotoFingerprintsBySha256,
   getAppSetting,
   getWardrobeItem,
   listAlbumCandidates,
   listPhotoFingerprints,
+  listPhotoFingerprintSyncMeta,
+  listPhotoLogs,
   upsertPhotoFingerprint,
 } from './db.mjs';
 import { log } from './logger.mjs';
@@ -25,6 +28,9 @@ import { getVisualIdentity, selectReferenceImage, VISUAL_IDENTITY_ROOT } from '.
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
 const PERSON_SIGNAL_RE = /女孩|女生|女子|姑娘|少女|女人|女性|美女|小姐姐|人像|自拍|镜前|对镜|脸|五官|头发|刘海|长发|短发|马尾|丸子头|双眼|微笑|穿搭|连衣裙|半身裙|上衣|外套|毛衣|卫衣|衬衫|裙子|侧脸|正脸|半身|全身|woman|girl|female|selfie|portrait|face|person/i;
+const NO_PERSON_SIGNAL_RE = /(?:画面(?:里|中)?(?:没有人物|无人|没人)|无人|没有人物|无人物|纯风景|纯景物|空镜)/;
+const NO_FACE_SHOT_MODES = new Set(['SCENERY', 'ACTIVITY_POV']);
+const NO_FACE_CATEGORIES = new Set(['sky', 'food', 'trophy', 'thought_of_you', 'activity_pov']);
 
 const POPCOUNT_NIBBLE = [0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4];
 
@@ -38,6 +44,10 @@ function envFlag(name, fallback = true) {
   const raw = process.env[name];
   if (raw == null || raw === '') return fallback;
   return !['0', 'false', 'no', 'off'].includes(String(raw).toLowerCase());
+}
+
+export function isPhotoIdentityRecognitionEnabled() {
+  return envFlag('PHOTO_IDENTITY_RECOGNITION_ENABLED', true);
 }
 
 function mimeFromFilePath(filePath) {
@@ -171,6 +181,7 @@ export function compareFingerprints(a, b) {
 }
 
 export async function indexCompanionPhotoBuffer(companionId, buffer, meta = {}) {
+  if (!isPhotoIdentityRecognitionEnabled()) return null;
   if (!companionId || !Buffer.isBuffer(buffer) || buffer.length < 16) return null;
   try {
     const fp = await computeImageFingerprint(buffer);
@@ -206,6 +217,7 @@ export async function indexCompanionPhotoBuffer(companionId, buffer, meta = {}) 
 }
 
 export async function indexCompanionPhotoFile(companionId, filePath, meta = {}) {
+  if (!isPhotoIdentityRecognitionEnabled()) return null;
   if (!companionId || !filePath || !existsSync(filePath)) return null;
   try {
     const resolved = path.resolve(filePath);
@@ -322,11 +334,64 @@ function resolveLocalAvatarPath(avatarUrl) {
   return null;
 }
 
+function parseGeneratedTimestamp(filePath) {
+  const base = path.basename(String(filePath || ''));
+  const m = base.match(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-/);
+  if (!m) return null;
+  const ts = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6])).getTime();
+  return Number.isFinite(ts) ? ts : null;
+}
+
+function buildPhotoLogLookup(photoLogs) {
+  const byFile = new Map();
+  const dated = [];
+  for (const row of Array.isArray(photoLogs) ? photoLogs : []) {
+    if (row?.file) {
+      const base = path.basename(String(row.file));
+      if (!byFile.has(base)) byFile.set(base, row);
+    }
+    const ts = row?.created_at ? Date.parse(row.created_at) : NaN;
+    if (Number.isFinite(ts)) dated.push({ row, ts });
+  }
+  return { byFile, dated };
+}
+
+function findPhotoLogForLegacyFile(filePath, mtimeMs, lookup) {
+  const base = path.basename(String(filePath || ''));
+  if (lookup.byFile.has(base)) return lookup.byFile.get(base);
+  const targetTs = parseGeneratedTimestamp(filePath) ?? mtimeMs;
+  if (!Number.isFinite(targetTs)) return null;
+  let best = null;
+  let bestDiff = 15_001;
+  for (const entry of lookup.dated) {
+    const diff = Math.abs(entry.ts - targetTs);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = entry.row;
+    }
+  }
+  return best;
+}
+
+function classifyLegacyLogRow(logRow) {
+  if (!logRow) return { sourceKind: 'generated_legacy', subjectMode: 'legacy_photo' };
+  const shotMode = String(logRow.shot_mode || '').toUpperCase();
+  const category = String(logRow.category || '').toLowerCase();
+  if (NO_FACE_SHOT_MODES.has(shotMode) || NO_FACE_CATEGORIES.has(category)) {
+    return { sourceKind: 'scenery', subjectMode: 'scenery' };
+  }
+  if (shotMode || category === 'selfie') {
+    return { sourceKind: 'selfie', subjectMode: 'self' };
+  }
+  return { sourceKind: 'generated_legacy', subjectMode: 'legacy_photo' };
+}
+
 export async function syncCompanionPhotoFingerprints(companion, { maxNew = 80 } = {}) {
+  if (!isPhotoIdentityRecognitionEnabled()) return 0;
   const companionId = companion?.id;
   if (!companionId) return 0;
   try {
-    const existing = listPhotoFingerprints(companionId, { limit: 1000 });
+    const existing = listPhotoFingerprintSyncMeta(companionId);
     const seenPathVar = new Set();
     const seenPhotoVar = new Set();
     const origDimsByPath = new Map();
@@ -412,14 +477,37 @@ export async function syncCompanionPhotoFingerprints(companion, { maxNew = 80 } 
     }
 
     // 3. Legacy directories (strictly skip wardrobe/item_* and dates/env_*)
+    const logLookup = buildPhotoLogLookup(listPhotoLogs(companionId, { limit: 1000 }));
+    const scenePrefix = `scene_${companionId}_`;
+    const sceneDirs = [...new Set([
+      path.resolve(process.cwd(), 'public/avatars/scenes'),
+      path.resolve(process.env.XIYU_DATA_DIR || path.join(process.cwd(), 'data'), 'companion_visuals', 'scenes'),
+    ])];
+    for (const sdir of sceneDirs) {
+      for (const fname of listDirFilesSafe(sdir)) {
+        if (added >= maxNew) break;
+        if (!fname.startsWith(scenePrefix) || !IMAGE_EXT_RE.test(fname)) continue;
+        const full = path.join(sdir, fname);
+        const mtime = fileMtimeMs(full);
+        const cls = classifyLegacyLogRow(findPhotoLogForLegacyFile(full, mtime, logLookup));
+        await indexIfMissing(full, {
+          sourceKind: cls.sourceKind,
+          subjectMode: cls.subjectMode,
+          createdAt: mtime,
+        });
+      }
+    }
+
     for (const fname of listDirFilesSafe(path.join(compDir, 'generated'))) {
       if (added >= maxNew) break;
       if (!IMAGE_EXT_RE.test(fname)) continue;
       const full = path.join(compDir, 'generated', fname);
+      const mtime = fileMtimeMs(full);
+      const cls = classifyLegacyLogRow(findPhotoLogForLegacyFile(full, mtime, logLookup));
       await indexIfMissing(full, {
-        sourceKind: 'generated_legacy',
-        subjectMode: 'self',
-        createdAt: fileMtimeMs(full),
+        sourceKind: cls.sourceKind,
+        subjectMode: cls.subjectMode,
+        createdAt: mtime,
       });
     }
     for (const fname of listDirFilesSafe(path.join(compDir, 'wardrobe'))) {
@@ -444,24 +532,6 @@ export async function syncCompanionPhotoFingerprints(companion, { maxNew = 80 } 
         await indexIfMissing(full, {
           sourceKind: 'date_photo',
           subjectMode: /^couple_/i.test(fname) ? 'couple' : 'self',
-          createdAt: fileMtimeMs(full),
-        });
-      }
-    }
-
-    const scenePrefix = `scene_${companionId}_`;
-    const sceneDirs = [...new Set([
-      path.resolve(process.cwd(), 'public/avatars/scenes'),
-      path.resolve(process.env.XIYU_DATA_DIR || path.join(process.cwd(), 'data'), 'companion_visuals', 'scenes'),
-    ])];
-    for (const sdir of sceneDirs) {
-      for (const fname of listDirFilesSafe(sdir)) {
-        if (added >= maxNew) break;
-        if (!fname.startsWith(scenePrefix) || !IMAGE_EXT_RE.test(fname)) continue;
-        const full = path.join(sdir, fname);
-        await indexIfMissing(full, {
-          sourceKind: 'generated_legacy',
-          subjectMode: 'self',
           createdAt: fileMtimeMs(full),
         });
       }
@@ -495,43 +565,65 @@ function metaWeight(row) {
     + (row.source_kind && row.source_kind !== 'generated_legacy' ? 1 : 0);
 }
 
+function pickHigherPriorityRow(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  const wA = metaWeight(a);
+  const wB = metaWeight(b);
+  if (wA !== wB) return wA > wB ? a : b;
+  return (a.created_at || 0) >= (b.created_at || 0) ? a : b;
+}
+
+function formatMatchResult(row, cmp) {
+  return {
+    matched: true,
+    exact: cmp.exact,
+    score: cmp.score,
+    hamming: cmp.hamming,
+    colorMad: cmp.colorMad,
+    photoId: row.photo_id || null,
+    sourceKind: row.source_kind,
+    variant: row.variant,
+    subjectMode: row.subject_mode || 'self',
+    activity: row.activity || null,
+    caption: row.caption || null,
+    outfitSummary: row.outfit_summary || null,
+  };
+}
+
 export async function matchCompanionPhotoFingerprint(companion, imageBuffer, { skipSync = false } = {}) {
+  if (!isPhotoIdentityRecognitionEnabled()) return null;
   if (!companion?.id || !Buffer.isBuffer(imageBuffer) || imageBuffer.length < 16) return null;
   try {
     if (!skipSync) await syncCompanionPhotoFingerprints(companion);
     const inboundFp = await computeImageFingerprint(imageBuffer);
     if (!inboundFp) return null;
 
-    const candidates = listPhotoFingerprints(companion.id, { limit: 600 });
+    // 1. 全库精确 SHA-256 查询，不受感知扫描条数上限影响
+    const exactRows = findPhotoFingerprintsBySha256(companion.id, inboundFp.sha256);
+    if (exactRows.length > 0) {
+      let bestRow = exactRows[0];
+      for (let i = 1; i < exactRows.length; i++) {
+        bestRow = pickHigherPriorityRow(bestRow, exactRows[i]);
+      }
+      return formatMatchResult(bestRow, { exact: true, score: 0, hamming: 0, colorMad: 0 });
+    }
+
+    // 2. 感知指纹扫描（支持微信压缩/缩放/北裁切回传）
+    const scanLimit = Math.max(600, Number(process.env.PHOTO_FINGERPRINT_SCAN_LIMIT) || 2500);
+    const candidates = listPhotoFingerprints(companion.id, { limit: scanLimit });
     let best = null;
     for (const row of candidates) {
       const cmp = compareFingerprints(inboundFp, row);
       if (!cmp.matched) continue;
       if (!best || cmp.score < best.score) {
         best = { ...cmp, row };
-      } else if (cmp.score === best.score) {
-        const wCand = metaWeight(row);
-        const wBest = metaWeight(best.row);
-        if (wCand > wBest || (wCand === wBest && (row.created_at || 0) > (best.row.created_at || 0))) {
-          best = { ...cmp, row };
-        }
+      } else if (cmp.score === best.score && pickHigherPriorityRow(row, best.row) === row) {
+        best = { ...cmp, row };
       }
     }
     if (!best) return null;
-    return {
-      matched: true,
-      exact: best.exact,
-      score: best.score,
-      hamming: best.hamming,
-      colorMad: best.colorMad,
-      photoId: best.row.photo_id || null,
-      sourceKind: best.row.source_kind,
-      variant: best.row.variant,
-      subjectMode: best.row.subject_mode || 'self',
-      activity: best.row.activity || null,
-      caption: best.row.caption || null,
-      outfitSummary: best.row.outfit_summary || null,
-    };
+    return formatMatchResult(best.row, best);
   } catch (e) {
     log('warn', `[PhotoIdentity] fingerprint match failed companion=${companion?.id}: ${e.message}`);
     return null;
@@ -677,6 +769,7 @@ export async function verifyCompanionIdentityWithVision({
   recognize = recognizeImage,
   refLoader = loadCompanionReferenceBuffer,
 } = {}) {
+  if (!isPhotoIdentityRecognitionEnabled()) return null;
   if (!companion?.id || !Buffer.isBuffer(imageBuffer) || imageBuffer.length < 16) return null;
   const ref = await refLoader(companion);
   if (!ref?.buffer?.length) return null;
@@ -721,6 +814,9 @@ export async function verifyCompanionIdentityWithVision({
 }
 
 function buildSelfAwareVisionPrompt(fpMatch) {
+  if (fpMatch?.subjectMode === 'legacy_photo') {
+    return '这张图出自她自己的历史图库，可能是她自己的自拍或穿搭照，也可能是她随手拍的无人物风景、食物或桌面照片。请如实、简洁地用中文转述画面（不超过 180 字）：如果画面里有人物，请以“她本人”而不是陌生女孩的视角描述她的穿搭、表情与场景；如果画面里无人（纯风景、天空、食物或物品），请明确写出“无人”并如实描述画面内容，绝不编造人物。';
+  }
   if (fpMatch?.subjectMode === 'scenery') {
     return '这张图是她自己之前拍过发给对方的照片。请用中文简洁转述画面里的风景、物件、光线与氛围（不超过 180 字），直接用 2-3 句自然描述，不要分点。';
   }
@@ -780,7 +876,7 @@ export async function recognizeInboundImageForCompanion({
     }
   };
 
-  if (!envFlag('PHOTO_IDENTITY_RECOGNITION_ENABLED', true) || !companion?.id) {
+  if (!isPhotoIdentityRecognitionEnabled() || !companion?.id) {
     const visionDesc = await safeRecognize(imageBuffer, mimeType);
     return {
       userTag: visionDesc ? `[他发了一张图片，内容：${visionDesc}]` : '[他发了一张图片]',
@@ -794,13 +890,20 @@ export async function recognizeInboundImageForCompanion({
     const visionDesc = await safeRecognize(imageBuffer, mimeType, {
       prompt: buildSelfAwareVisionPrompt(fpMatch),
     });
+    let effectiveMode = fpMatch.subjectMode || 'self';
+    if (effectiveMode === 'legacy_photo') {
+      const hasPerson = Boolean(visionDesc)
+        && hasPersonInVisionDescription(visionDesc)
+        && !NO_PERSON_SIGNAL_RE.test(visionDesc);
+      effectiveMode = hasPerson ? 'self' : 'scenery';
+    }
     const identity = {
       isCompanionPhoto: true,
       matched: true,
       method: fpMatch.exact ? 'fingerprint_exact' : 'fingerprint_perceptual',
       photoId: fpMatch.photoId || null,
       sourceKind: fpMatch.sourceKind,
-      subjectMode: fpMatch.subjectMode || 'self',
+      subjectMode: effectiveMode,
       activity: fpMatch.activity || null,
       caption: fpMatch.caption || null,
       outfitSummary: fpMatch.outfitSummary || null,
@@ -852,6 +955,13 @@ export async function recognizeInboundImageForCompanion({
   };
 }
 
+export function stripCompanionPhotoTags(text) {
+  return String(text || '')
+    .replace(/\[他发(?:回了一张|了一张你的照片|了一张你本人的|了一张你和他的合照)[^\]]*\]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function stripInboundImageTags(text) {
   return String(text || '')
     .replace(/\[他发(?:了一张图片|回了一张[^\]\n]*|了一张你的照片[^\]\n]*|了一张你本人的[^\]\n]*|了一张你和他的合照[^\]\n]*)[^\]]*\]/g, '')
@@ -861,42 +971,64 @@ export function stripInboundImageTags(text) {
 
 export function extractInboundPhotoIdentity(inboundImages) {
   if (!Array.isArray(inboundImages) || !inboundImages.length) return null;
-  for (let i = inboundImages.length - 1; i >= 0; i--) {
+  const companionIndices = [];
+  const externalIndices = [];
+  let lastId = null;
+  for (let i = 0; i < inboundImages.length; i++) {
     const id = inboundImages[i]?.identity;
-    if (!id?.isCompanionPhoto) continue;
-    return {
-      isCompanionPhoto: true,
-      method: id.method || 'fingerprint_perceptual',
-      sourceKind: id.sourceKind || 'selfie',
-      subjectMode: id.subjectMode || 'self',
-      ...(id.photoId ? { photoId: id.photoId } : {}),
-      ...(id.activity ? { activity: id.activity } : {}),
-      ...(id.outfitSummary ? { outfitSummary: id.outfitSummary } : {}),
-      ...(id.caption ? { caption: id.caption } : {}),
-    };
+    if (id?.isCompanionPhoto) {
+      companionIndices.push(i + 1);
+      lastId = id;
+    } else {
+      externalIndices.push(i + 1);
+    }
   }
-  return null;
+  if (!lastId) return null;
+  return {
+    isCompanionPhoto: true,
+    method: lastId.method || 'fingerprint_perceptual',
+    sourceKind: lastId.sourceKind || 'selfie',
+    subjectMode: lastId.subjectMode || 'self',
+    totalImages: inboundImages.length,
+    companionCount: companionIndices.length,
+    externalCount: externalIndices.length,
+    companionIndices,
+    externalIndices,
+    mixed: externalIndices.length > 0,
+    ...(lastId.photoId ? { photoId: lastId.photoId } : {}),
+    ...(lastId.activity ? { activity: lastId.activity } : {}),
+    ...(lastId.outfitSummary ? { outfitSummary: lastId.outfitSummary } : {}),
+    ...(lastId.caption ? { caption: lastId.caption } : {}),
+  };
 }
 
 export function buildInboundPhotoIdentityHint(identity) {
   if (!identity?.isCompanionPhoto) return '';
+  const multiOnly = !identity.mixed && (identity.companionCount || 1) > 1;
+  const targetRef = identity.mixed
+    ? `其中第 ${identity.companionIndices.join('、')} 张图片`
+    : (multiOnly ? '对方发来的这几张图片' : '对方发来的这张图片');
   const lead = identity.subjectMode === 'scenery'
-    ? '【系统已核实：对方发来的这张图片是你之前拍过发给他的风景/日常照片】'
+    ? `【系统已核实：${targetRef}是你之前拍过发给他的风景/日常照片】`
     : identity.subjectMode === 'couple'
-      ? '【系统已核实：对方发来的这张图片是你和他的双人合照】'
+      ? `【系统已核实：${targetRef}是你和他的双人合照】`
       : identity.subjectMode === 'reference'
-        ? '【系统已核实：对方发来的这张图片就是你本人的照片/头像】'
-        : '【系统已核实：对方发来的这张图片就是你本人（你自己的自拍或穿搭照）】';
+        ? `【系统已核实：${targetRef}就是你本人的照片/头像】`
+        : `【系统已核实：${targetRef}就是你本人（你自己的自拍或穿搭照）】`;
+  const scopeNote = identity.mixed
+    ? `多图区分要求：本轮对方一共发来 ${identity.totalImages} 张图，只有第 ${identity.companionIndices.join('、')} 张属于你；第 ${identity.externalIndices.join('、')} 张是普通外部图片，绝对不要把第 ${identity.externalIndices.join('、')} 张里的人或风景认作你自己。`
+    : '';
   const meta = [];
   if (identity.activity) meta.push(`拍摄场景：${identity.activity}`);
   if (identity.outfitSummary) meta.push(`当时穿搭：${identity.outfitSummary}`);
   if (identity.caption) meta.push(`原配文参考：${identity.caption}`);
   return [
     lead,
+    scopeNote,
     meta.length ? `照片背景档案：${meta.join('；')}。` : '',
     '回复要求：',
     '- 第一反应自然认出这是你自己（或你之前拍的照片/你们的合照），顺着对方发来这张照片的语气接话（如想起当时在干嘛、吐槽角度或配文、小骄傲/小害羞等）。',
-    '- 严禁把照片里的人当成陌生女孩或第三人（绝不能问“这是谁”“哪个小姐姐”“你新拍的女生吗”）。',
+    '- 严禁把确认属于你的照片里的人当成陌生女孩或第三人（绝不能问“这是谁”“哪个小姐姐”“你新拍的女生吗”）。',
     '- 严禁提及“系统核验”“参考照”“指纹”“视觉比对”等任何技术字眼。',
   ].filter(Boolean).join('\n');
 }

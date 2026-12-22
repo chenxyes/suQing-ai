@@ -343,7 +343,7 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
   }
   reply = safeOutboundReply(reply);
   if (behaviorOn) reply = scrubConflictRedline(reply, arcCtx.arcState, probe ? null : companion.id);
-  if (!inboundPhotoIdentity) reply = scrubPhotoImpersonation(reply, companion.id);   // #281：playground 无照片链路，同罩
+  reply = scrubPhotoImpersonation(reply, companion.id, { allowOwnPhotoRecall: Boolean(inboundPhotoIdentity) });   // #281：playground 无照片链路，同罩
 
   reply = await reviewPressureTail(reply, { enabled: !grounded && companion.no_pressure, userText: text, safetyLevel: userMsgSafetyLevel });
   reply = preserveAvailabilityWindow(reply, availability);

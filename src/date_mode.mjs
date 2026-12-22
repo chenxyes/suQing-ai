@@ -49,6 +49,7 @@ import {
   sanitizeExpressionPrompt,
 } from './pose_outfit_library.mjs';
 import { readAssetBuffer, mirrorBufferToR2Quietly, deleteAsset } from './storage.mjs';
+import { stripInboundImageTags, stripCompanionPhotoTags } from './photo_identity.mjs';
 import { log } from './logger.mjs';
 
 export const PRESENCE_MODES = ['local', 'ldr', 'digital'];
@@ -936,7 +937,9 @@ export async function handleInboundDateTurn({
 } = {}) {
   if (!companion?.id) return null;
   let activeSession = getFreshActiveDateSession(companion.id, { now });
-  const signal = detectDateModeSignal(userText, { hasActiveSession: !!activeSession });
+  const plainUserText = stripInboundImageTags(userText);
+  const externalVisionText = stripCompanionPhotoTags(userText);
+  const signal = detectDateModeSignal(plainUserText, { hasActiveSession: !!activeSession });
 
   let contextNote = '';
   let settledResult = null;
@@ -973,7 +976,7 @@ export async function handleInboundDateTurn({
   const hasImage = Array.isArray(inboundImages) && inboundImages.length > 0;
   const externalImages = hasImage ? inboundImages.filter(img => !img?.identity?.isCompanionPhoto) : [];
   const allCompanionPhotos = hasImage && externalImages.length === 0;
-  if (!wardrobeHandled && externalImages.length > 0 && /(?:这是我的照片|我的形象照|锁定我的照片|保存我的照片|合影用我这张|记住我的样子|本人照片)/.test(userText)) {
+  if (!wardrobeHandled && externalImages.length > 0 && /(?:这是我的照片|我的形象照|锁定我的照片|保存我的照片|合影用我这张|记住我的样子|本人照片)/.test(plainUserText)) {
     const lastImg = externalImages[externalImages.length - 1];
     const saved = saveUserPortraitReference(companion.id, lastImg.buffer, lastImg.mime || 'image/jpeg');
     if (saved) {
@@ -984,8 +987,8 @@ export async function handleInboundDateTurn({
         '【系统状态变更：已记下他的本人形象照】以后约会合影或赛博同框时，可以把你们两个人画在同一画面里；开心夸一句他的照片并记在心里。',
       ].filter(Boolean).join('\n');
     }
-  } else if (!wardrobeHandled && !allCompanionPhotos && (externalImages.length > 0 || /\[他发了一张图片/.test(userText))) {
-    const cloud = detectCloudDatePhotoContext(userText, userText);
+  } else if (!wardrobeHandled && !allCompanionPhotos && (externalImages.length > 0 || /\[他发了一张图片/.test(externalVisionText))) {
+    const cloud = detectCloudDatePhotoContext(externalVisionText, plainUserText);
     if (cloud) {
       contextNote = [contextNote, cloud.promptHint].filter(Boolean).join('\n');
       if (cloud.kind === 'cyber_group_photo' && externalImages.length > 0) {
@@ -993,12 +996,12 @@ export async function handleInboundDateTurn({
         triggerCyberPhoto = {
           sceneImageBuffer: lastImg.buffer,
           sceneMime: lastImg.mime || 'image/jpeg',
-          userText,
+          userText: plainUserText || userText,
         };
       }
     }
-  } else if (activeSession && !hasImage && /(?:(?:拍|来)(?:个|张|一张)?(?:约会)?(?:合影|合照|打卡照|照(?:片)?留念)|咱俩(?:合个影|合影|拍一张|拍张照)|一起(?:合个影|拍张照|拍合影|合照|留个影)|合个影吧?|合影吧)/.test(userText)) {
-    triggerDatePhoto = { mode: 'date_scene', userText };
+  } else if (activeSession && !hasImage && /(?:(?:拍|来)(?:个|张|一张)?(?:约会)?(?:合影|合照|打卡照|照(?:片)?留念)|咱俩(?:合个影|合影|拍一张|拍张照)|一起(?:合个影|拍张照|拍合影|合照|留个影)|合个影吧?|合影吧)/.test(plainUserText)) {
+    triggerDatePhoto = { mode: 'date_scene', userText: plainUserText || userText };
     contextNote = [
       contextNote,
       '【约会剧场 · 拍合影】他想在当前约会场景和你拍一张合影/打卡照；开心接话，照片由程序异步生成发送，不要口头虚构已经拍好。',

@@ -49,6 +49,7 @@ import {
 } from './pose_outfit_library.mjs';
 import { readAssetBuffer, mirrorBufferToR2Quietly } from './storage.mjs';
 import { getCachedLiveWeather } from './utils/weather.mjs';
+import { stripCompanionPhotoTags } from './photo_identity.mjs';
 import { log } from './logger.mjs';
 
 const DEFAULT_VISUAL_ROOT = path.resolve(
@@ -646,6 +647,12 @@ export async function handleInboundWardrobeTurn({
 } = {}) {
   if (!companion?.id) return null;
   const hasInboundImage = Array.isArray(inboundImages) && inboundImages.length > 0;
+  const candidateImages = hasInboundImage
+    ? inboundImages.filter(img => !img?.identity?.isCompanionPhoto)
+    : [];
+  if (hasInboundImage && !candidateImages.length) return null;
+  const wardrobeText = stripCompanionPhotoTags(userText);
+
   if (!hasInboundImage) {
     try {
       const {
@@ -654,14 +661,14 @@ export async function handleInboundWardrobeTurn({
         getWardrobeStylistNote,
         isFullBodyFriendlyPose,
       } = await import('./wardrobe_stylist.mjs');
-      const talkIntent = await classifyWardrobeTalkIntentSmart(userText, {
+      const talkIntent = await classifyWardrobeTalkIntentSmart(wardrobeText, {
         allowLlm: allowLlmIntent,
         extractJson: extractJson || undefined,
         recentMessages,
       });
       if (talkIntent?.kind === 'autonomous_style') {
         const picked = await decideSuQingOutfitAndPose(companion, {
-          occasion: talkIntent.occasion || userText,
+          occasion: talkIntent.occasion || wardrobeText,
           allowPresets: true,
         });
         if (picked?.items?.length) {
@@ -712,11 +719,11 @@ export async function handleInboundWardrobeTurn({
     }
   }
 
-  const intent = detectGiftOrTryonIntent(userText, { hasInboundImage });
+  const intent = detectGiftOrTryonIntent(wardrobeText, { hasInboundImage });
   if (!intent.kind) return null;
 
   if (intent.kind === 'wear_request') {
-    const matchedSet = matchWardrobeOutfitSetByText(companion.id, userText);
+    const matchedSet = matchWardrobeOutfitSetByText(companion.id, wardrobeText);
     if (matchedSet) {
       const wornResult = wearWardrobeOutfitSet(companion.id, matchedSet.id);
       if (wornResult?.items?.length) {
@@ -725,31 +732,26 @@ export async function handleInboundWardrobeTurn({
           item: wornResult.items[0],
           items: wornResult.items,
           outfitSet: wornResult.set,
-          shouldSendTryonPhoto: /拍|看看|自拍|照片|上身/u.test(userText),
+          shouldSendTryonPhoto: /拍|看看|自拍|照片|上身/u.test(wardrobeText),
           contextNote: `[系统提示：你已把保存的套装「${wornResult.set.name}」（包含：${wornResult.items.map(i => i.name).join(' + ')}）整套换上了，自然回应并表达喜欢。]`,
         };
       }
     }
-    const matched = matchWardrobeItemByText(companion.id, userText);
+    const matched = matchWardrobeItemByText(companion.id, wardrobeText);
     if (!matched) return null;
     const worn = wearWardrobeItem(companion.id, matched.id, { replaceAllWearing: isFullOutfitItem(matched) });
     if (!worn) return null;
     return {
       intent: 'wear_request',
       item: worn,
-      shouldSendTryonPhoto: /拍|看看|自拍|照片|上身/u.test(userText),
+      shouldSendTryonPhoto: /拍|看看|自拍|照片|上身/u.test(wardrobeText),
       contextNote: `[系统提示：你已把衣橱里他送的「${worn.name}」换上了，自然回应并表达喜欢。]`,
     };
   }
 
-  const candidateImages = hasInboundImage
-    ? inboundImages.filter(img => !img?.identity?.isCompanionPhoto)
-    : [];
-  if (hasInboundImage && !candidateImages.length) return null;
-
   const img = candidateImages[candidateImages.length - 1];
   if (!img?.buffer) return null;
-  const parsed = await analyzeWardrobeItem(img.buffer, img.mime || 'image/jpeg', userText, { recognize });
+  const parsed = await analyzeWardrobeItem(img.buffer, img.mime || 'image/jpeg', wardrobeText, { recognize });
   if (!parsed?.isFashionItem) return null;
 
   // 若配置了生图模型（或测试注入），自动去人物+去背景提取真透明 PNG 平铺商品图
