@@ -638,6 +638,7 @@ export async function handleInboundWardrobeTurn({
   companion,
   userText,
   inboundImages = [],
+  inboundImageTotalCount = null,
   recentMessages = [],
   recognize = recognizeImage,
   extractFlatlay = undefined,
@@ -647,14 +648,11 @@ export async function handleInboundWardrobeTurn({
 } = {}) {
   if (!companion?.id) return null;
   const hasInboundImage = Array.isArray(inboundImages) && inboundImages.length > 0;
-  const candidateImages = hasInboundImage
-    ? inboundImages.filter(img => !img?.identity?.isCompanionPhoto)
-    : [];
   const plainUserText = stripInboundImageTags(userText);
   const targetResolution = hasInboundImage
-    ? resolveTargetInboundImage(inboundImages, plainUserText)
-    : { target: null, index: -1, blockedByCompanionPhoto: false };
-  if (hasInboundImage && (!candidateImages.length || targetResolution.blockedByCompanionPhoto)) return null;
+    ? resolveTargetInboundImage(inboundImages, plainUserText, { totalCount: inboundImageTotalCount })
+    : { status: 'empty', target: null, index: -1, requestedIndex: null, blockedByCompanionPhoto: false };
+  if (hasInboundImage && (targetResolution.status !== 'selected' || !targetResolution.target?.buffer)) return null;
   const wardrobeText = stripCompanionPhotoTags(userText);
 
   if (!hasInboundImage) {

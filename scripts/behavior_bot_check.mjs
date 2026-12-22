@@ -7,7 +7,7 @@ import vm from 'node:vm';
 import { randomUUID } from 'node:crypto';
 import * as behavior from '../src/behavior_runtime.mjs';
 import { buildInnerOsHint } from '../src/inner_os.mjs';
-import { extractInboundPhotoIdentity, stripInboundImageTags, buildInboundPhotoIdentityHint } from '../src/photo_identity.mjs';
+import { extractInboundPhotoIdentity, stripInboundImageTags, buildInboundPhotoIdentityHint, mergeInboundImageBursts } from '../src/photo_identity.mjs';
 import { CHAT_FALLBACK, isChatFallback } from '../src/chat_response.mjs';
 
 // Exercise the production pipeline and sender with deterministic IO boundaries.
@@ -32,7 +32,7 @@ export function createTurnHarness(test) {
         return { reply: draft, status: 'kept', reasons: [] };
       },
     }), touchRecalledMemories() {},
-    ...behavior, buildInnerOsHint, extractInboundPhotoIdentity, stripInboundImageTags, buildInboundPhotoIdentityHint, randomUUID, process, Date, Math, Set, Map, clearTimeout,
+    ...behavior, buildInnerOsHint, extractInboundPhotoIdentity, stripInboundImageTags, buildInboundPhotoIdentityHint, mergeInboundImageBursts, randomUUID, process, Date, Math, Set, Map, clearTimeout,
     inflightUsers: new Set(), inflightPhoto: new Set(), pendingBursts,
     log: (level, text) => { if (level === 'error') seen.errors.push(text); },
     clearProactiveUnanswered() {}, observeBehaviorInput() {}, readBehaviorState: () => null,

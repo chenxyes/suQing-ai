@@ -77,6 +77,7 @@ import {
   stripInboundImageTags,
   extractInboundPhotoIdentity,
   buildInboundPhotoIdentityHint,
+  mergeInboundImageBursts,
 } from './photo_identity.mjs';
 import { recordUserReplied } from './proactive_engine.mjs';
 import { updateEventsFromTurn } from './event_memory.mjs';
@@ -434,13 +435,18 @@ export function enqueueOrRunTurn(turn) {
     : (turn.inboundImage ? [turn.inboundImage] : []);
   if (!COALESCE_ENABLED) {
     if (inflightUsers.has(fromUser)) { log('info', `[Bot] 已有回复进行中，跳过 user=${fromUser}`); return; }
-    _turnRunner({ ...turn, inboundImages: incomingImgs }).catch(e => log('error', `[Bot] processUserTurn 异常: ${e.message}`));
+    const merged = mergeInboundImageBursts([], incomingImgs, { maxKeep: 0 });
+    _turnRunner({ ...turn, inboundImages: merged.inboundImages, inboundImageTotalCount: merged.totalCount }).catch(e => log('error', `[Bot] processUserTurn 异常: ${e.message}`));
     return;
   }
   let b = pendingBursts.get(fromUser);
-  if (!b) { b = { parts: [], inboundImages: [], firstAt: Date.now(), timer: null, turn }; pendingBursts.set(fromUser, b); }
+  if (!b) { b = { parts: [], inboundImages: [], inboundImageTotalCount: 0, firstAt: Date.now(), timer: null, turn }; pendingBursts.set(fromUser, b); }
   b.parts.push(turn.userText);
-  if (incomingImgs.length) b.inboundImages.push(...incomingImgs.slice(-2));
+  if (incomingImgs.length) {
+    const merged = mergeInboundImageBursts(b.inboundImages, incomingImgs, { maxKeep: 4, previousTotal: b.inboundImageTotalCount });
+    b.inboundImages = merged.inboundImages;
+    b.inboundImageTotalCount = merged.totalCount;
+  }
   b.turn = turn;  // 留最新一条的 ctx / contextToken / companion
   if (b.timer) clearTimeout(b.timer);
   const remaining = COALESCE_MAX_WAIT_MS - (Date.now() - b.firstAt);
@@ -479,7 +485,13 @@ function flushBurst(fromUser) {
   const userText = b.parts.length <= 1 ? (b.parts[0] || '') : b.parts.join('\n');
   if (b.parts.length > 1) log('info', `[Bot] coalesce flush: user=${fromUser} 合并 ${b.parts.length} 条 → 一次回复`);
   // #279: parts 原文随 turn 传下去——回复段要用它把"本轮已在 userText 里的消息"从 history 尾部剔掉
-  _turnRunner({ ...b.turn, userText, userParts: [...b.parts], inboundImages: [...(b.inboundImages || [])] }).catch(e => log('error', `[Bot] flush 异常: ${e.message}`));
+  _turnRunner({
+    ...b.turn,
+    userText,
+    userParts: [...b.parts],
+    inboundImages: [...(b.inboundImages || [])],
+    inboundImageTotalCount: b.inboundImageTotalCount || (b.inboundImages || []).length,
+  }).catch(e => log('error', `[Bot] flush 异常: ${e.message}`));
 }
 
 // 防重放：记录已处理的 msgId（内存）
@@ -802,8 +814,13 @@ export function executeWechatAlbumCall({ call, source, companion, job, userText,
 
 // v1.10.53: 单轮回复处理（photo-intent + 文本回复管线）。由 burst flush 合并后调用，
 // COALESCE 关闭时直接调用。msg 为 shim，保留移植代码里的 msg.fromUser/.contextToken 写法。
-async function processUserTurn({ companion, binding, ctx, botId, fromUser, contextToken, triggerMessageId, userText, userParts = null, inboundImages = [], _mergeDepth = 0 }) {
+async function processUserTurn({ companion, binding, ctx, botId, fromUser, contextToken, triggerMessageId, userText, userParts = null, inboundImages = [], inboundImageTotalCount = null, _mergeDepth = 0 }) {
   const inputStartedAt = Date.now();
+  const currentImageTotal = Math.max(
+    Number(inboundImageTotalCount) || 0,
+    ...(Array.isArray(inboundImages) ? inboundImages.map(img => Number(img?.originalIndex) || 0) : []),
+    Array.isArray(inboundImages) ? inboundImages.length : 0,
+  );
   const msg = { fromUser, contextToken, msgId: triggerMessageId };
   if (isBehaviorEnabled()) {
     try { observeBehaviorInput(companion.id, userText); }
@@ -833,7 +850,13 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     // ── 数字衣橱：发图送礼/试穿/下单/换穿识别（fail-open，绝不阻断正常对话）──
     let wardrobeOutcome = null;
     try {
-      wardrobeOutcome = await handleInboundWardrobeTurn({ companion, userText, inboundImages, recentMessages });
+      wardrobeOutcome = await handleInboundWardrobeTurn({
+        companion,
+        userText,
+        inboundImages,
+        inboundImageTotalCount: currentImageTotal,
+        recentMessages,
+      });
       if (wardrobeOutcome?.item) {
         log('info', `[Wardrobe] intent=${wardrobeOutcome.intent} companion=${companion.id} item=#${wardrobeOutcome.item.id} "${wardrobeOutcome.item.name}" status=${wardrobeOutcome.item.status}`);
       }
@@ -848,6 +871,7 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
         companion,
         userText,
         inboundImages,
+        inboundImageTotalCount: currentImageTotal,
         wardrobeHandled: !!wardrobeOutcome?.item,
       });
       if (dateOutcome?.activeSession) {
@@ -865,7 +889,7 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
       || dateOutcome?.triggerCyberPhoto
       || dateOutcome?.triggerDatePhoto,
     );
-    const inboundPhotoIdentity = extractInboundPhotoIdentity(inboundImages);
+    const inboundPhotoIdentity = extractInboundPhotoIdentity(inboundImages, { totalCount: currentImageTotal });
     const albumContext = canUseAlbum && !hasDedicatedPhotoFlow
       ? buildAlbumToolContext({ companion, scope: job, recentMessages, activeDateSession: dateOutcome?.activeSession })
       : null;
@@ -1366,13 +1390,14 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
         pendingBursts.delete(fromUser);
         const _merged = [userText, ..._pend.parts].join('\n');
         const _mergedParts = [...(Array.isArray(userParts) && userParts.length ? userParts : [userText]), ..._pend.parts];
-        const _mergedImages = [...(Array.isArray(inboundImages) ? inboundImages : []), ...(_pend.inboundImages || [])].slice(-4);
-        log('info', `[Bot] 发送前二次合并：生成期间又收到 ${_pend.parts.length} 条（附带图片 ${_mergedImages.length} 张） → 合并重回 companion=${companion.id} depth=${_mergeDepth + 1}`);
+        const _imgMerge = mergeInboundImageBursts(inboundImages, _pend.inboundImages || [], { maxKeep: 4, previousTotal: currentImageTotal });
+        log('info', `[Bot] 发送前二次合并：生成期间又收到 ${_pend.parts.length} 条（附带图片 ${_imgMerge.inboundImages.length}/${_imgMerge.totalCount} 张） → 合并重回 companion=${companion.id} depth=${_mergeDepth + 1}`);
         return await processUserTurn({
           ..._pend.turn,
           userText: _merged,
           userParts: _mergedParts,
-          inboundImages: _mergedImages,
+          inboundImages: _imgMerge.inboundImages,
+          inboundImageTotalCount: _imgMerge.totalCount,
           _mergeDepth: _mergeDepth + 1,
         });
       }

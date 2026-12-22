@@ -932,6 +932,7 @@ export async function handleInboundDateTurn({
   companion,
   userText = '',
   inboundImages = [],
+  inboundImageTotalCount = null,
   wardrobeHandled = false,
   now = new Date(),
 } = {}) {
@@ -977,14 +978,19 @@ export async function handleInboundDateTurn({
   const externalImages = hasImage ? inboundImages.filter(img => !img?.identity?.isCompanionPhoto) : [];
   const allCompanionPhotos = hasImage && externalImages.length === 0;
   const targetResolution = hasImage
-    ? resolveTargetInboundImage(inboundImages, plainUserText)
-    : { target: null, index: -1, blockedByCompanionPhoto: false };
+    ? resolveTargetInboundImage(inboundImages, plainUserText, { totalCount: inboundImageTotalCount })
+    : { status: 'empty', target: null, index: -1, requestedIndex: null, blockedByCompanionPhoto: false };
   const wantsSavePortrait = /(?:这是我的照片|我的形象照|锁定我的照片|保存我的照片|合影用我这张|记住我的样子|本人照片)/.test(plainUserText);
   if (!wardrobeHandled && hasImage && wantsSavePortrait) {
-    if (targetResolution.blockedByCompanionPhoto || !targetResolution.target?.buffer) {
+    if (targetResolution.status === 'blocked_companion') {
       contextNote = [
         contextNote,
         '【系统提示：对方刚刚想保存的这张照片经核验是你自己之前的照片，系统已保护原有本人形象照未覆盖；请自然提醒他刚才那张是你的照片，让他单独发一张他自己的清晰正脸照再保存。】',
+      ].filter(Boolean).join('\n');
+    } else if (targetResolution.status !== 'selected' || !targetResolution.target?.buffer) {
+      contextNote = [
+        contextNote,
+        '【系统提示：未能明确对应到你要保存的那一张照片（序号超出范围、未在当前保留列表或存在歧义），系统已保护原有本人形象照未覆盖；请自然请他只单独发那一张清晰的本人正面照过来再保存。】',
       ].filter(Boolean).join('\n');
     } else {
       const targetImg = targetResolution.target;
@@ -1001,13 +1007,13 @@ export async function handleInboundDateTurn({
   } else if (
     !wardrobeHandled
     && !allCompanionPhotos
-    && !(hasImage && targetResolution.blockedByCompanionPhoto)
-    && (targetResolution.target || (!hasImage && /\[他发了一张图片/.test(externalVisionText)))
+    && ((hasImage && targetResolution.status === 'selected' && targetResolution.target?.buffer)
+      || (!hasImage && /\[他发了一张图片/.test(externalVisionText)))
   ) {
     const cloud = detectCloudDatePhotoContext(externalVisionText, plainUserText);
     if (cloud) {
       contextNote = [contextNote, cloud.promptHint].filter(Boolean).join('\n');
-      if (cloud.kind === 'cyber_group_photo' && targetResolution.target?.buffer) {
+      if (cloud.kind === 'cyber_group_photo' && targetResolution.status === 'selected' && targetResolution.target?.buffer) {
         const targetImg = targetResolution.target;
         triggerCyberPhoto = {
           sceneImageBuffer: targetImg.buffer,

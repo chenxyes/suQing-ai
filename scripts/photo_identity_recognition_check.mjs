@@ -120,6 +120,7 @@ try {
     syncCompanionPhotoFingerprints,
     extractInboundPhotoIdentity,
     buildInboundPhotoIdentityHint,
+    mergeInboundImageBursts,
   } = await import('../src/photo_identity.mjs');
   const { saveReferenceImage, resetVisualIdentity } = await import('../src/visual_identity.mjs');
   const { detectPhotoIntent, detectPhotoPromise } = await import('../src/photo_intent.mjs');
@@ -955,6 +956,124 @@ try {
     '链接已经发你了',
     'R5: 无关非照片“发你了”不得误伤',
   );
+
+  // ── 7e. 第三轮审查回归用例（R6–R9：序号消歧/截断保序/防误杀/防绕过）────────────
+  // R6 (P1-1): 否定、多重指代与越界解析，失败禁止回退最后一张
+  const r6ImgA = await makeTexturedImage(420, 420, 2, 'jpeg', 90);
+  const r6ImgB = await makeTexturedImage(420, 420, 4, 'jpeg', 90);
+  const r6Imgs = [
+    { buffer: r6ImgA, mime: 'image/jpeg', identity: { isCompanionPhoto: false } },
+    { buffer: r6ImgB, mime: 'image/jpeg', identity: { isCompanionPhoto: false } },
+  ];
+  saveUserPortraitReference(1, f2PortraitBuf, 'image/jpeg');
+  const r6BaselineBytes = readFileSync(getUserPortraitReference(1).fullPath);
+
+  const r6Pick2 = await handleInboundDateTurn({
+    companion,
+    userText: '第二张是我的照片，记住我的样子',
+    inboundImages: r6Imgs,
+  });
+  assert.equal(r6Pick2.savedUserPortrait, true);
+  assert.equal(Buffer.compare(readFileSync(getUserPortraitReference(1).fullPath), r6ImgB), 0, 'R6: “第二张”应保存第 2 张');
+
+  saveUserPortraitReference(1, f2PortraitBuf, 'image/jpeg');
+  const r6Negate1 = await handleInboundDateTurn({
+    companion,
+    userText: '别用第一张，保存我的照片，用第二张',
+    inboundImages: r6Imgs,
+  });
+  assert.equal(r6Negate1.savedUserPortrait, true);
+  assert.equal(Buffer.compare(readFileSync(getUserPortraitReference(1).fullPath), r6ImgB), 0, 'R6: “别用第一张…用第二张”必须保存第 2 张而非第 1 张');
+
+  saveUserPortraitReference(1, f2PortraitBuf, 'image/jpeg');
+  const r6ExcludeYours = await handleInboundDateTurn({
+    companion,
+    userText: '第一张是你的，第二张是我的照片，记住我的样子',
+    inboundImages: r6Imgs,
+  });
+  assert.equal(r6ExcludeYours.savedUserPortrait, true);
+  assert.equal(Buffer.compare(readFileSync(getUserPortraitReference(1).fullPath), r6ImgB), 0, 'R6: “第一张是你的，第二张是我的照片”必须保存第 2 张');
+
+  saveUserPortraitReference(1, f2PortraitBuf, 'image/jpeg');
+  const r6OutRange = await handleInboundDateTurn({
+    companion,
+    userText: '第三张是我的照片，记住我的样子',
+    inboundImages: r6Imgs,
+  });
+  assert.equal(r6OutRange.savedUserPortrait, false, 'R6: 越界序号“第三张”绝不得回退覆盖第 2 张');
+  assert.equal(Buffer.compare(readFileSync(getUserPortraitReference(1).fullPath), r6BaselineBytes), 0);
+  assert.equal(resolveTargetInboundImage(r6Imgs, '第三张是我的照片').status, 'out_of_range');
+
+  const r6Ambig = await handleInboundDateTurn({
+    companion,
+    userText: '第一张和第二张都是我的照片',
+    inboundImages: r6Imgs,
+  });
+  assert.equal(r6Ambig.savedUserPortrait, false, 'R6: 多重指代歧义禁止落盘');
+  assert.equal(resolveTargetInboundImage(r6Imgs, '第一张和第二张都是我的照片').status, 'ambiguous');
+
+  // R7 (P1-2): 二次合并 .slice(-4) 截断后必须保留真实 originalIndex，被截断第 1 张严禁错存第 2 张
+  const r7Ext = { buffer: r2PosterBuf, mime: 'image/jpeg', identity: { isCompanionPhoto: false } };
+  const r7Batch1 = mergeInboundImageBursts([], [
+    { buffer: wechatCompressedJpeg, mime: 'image/jpeg', identity: offlineRec.identity },
+    r7Ext,
+    { buffer: r6ImgA, mime: 'image/jpeg', identity: { isCompanionPhoto: false } },
+    { buffer: r6ImgB, mime: 'image/jpeg', identity: { isCompanionPhoto: false } },
+  ], { maxKeep: 4 });
+  const r7Merged = mergeInboundImageBursts(r7Batch1.inboundImages, [
+    { buffer: userEnvBuf, mime: 'image/jpeg', identity: { isCompanionPhoto: false } },
+  ], { maxKeep: 4, previousTotal: r7Batch1.totalCount });
+  assert.equal(r7Merged.totalCount, 5);
+  assert.deepEqual(r7Merged.inboundImages.map(x => x.originalIndex), [2, 3, 4, 5], 'R7: 截断后仍须保留原第 2–5 张序号');
+  assert.equal(
+    resolveTargetInboundImage(r7Merged.inboundImages, '保存第一张作为我的形象照', { totalCount: r7Merged.totalCount }).status,
+    'truncated',
+  );
+  saveUserPortraitReference(1, f2PortraitBuf, 'image/jpeg');
+  const r7TruncDate = await handleInboundDateTurn({
+    companion,
+    userText: '保存第一张作为我的形象照',
+    inboundImages: r7Merged.inboundImages,
+    inboundImageTotalCount: r7Merged.totalCount,
+  });
+  assert.equal(r7TruncDate.savedUserPortrait, false, 'R7: 原第 1 张已被截断时绝不能错存第 2 张海报');
+  assert.equal(Buffer.compare(readFileSync(getUserPortraitReference(1).fullPath), r6BaselineBytes), 0);
+
+  const r7Keep2 = await handleInboundDateTurn({
+    companion,
+    userText: '保存第二张作为我的形象照',
+    inboundImages: r7Merged.inboundImages,
+    inboundImageTotalCount: r7Merged.totalCount,
+  });
+  assert.equal(r7Keep2.savedUserPortrait, true, 'R7: 仍保留在列表中的原第 2 张须按稳定序号精确选中');
+  assert.equal(Buffer.compare(readFileSync(getUserPortraitReference(1).fullPath), r2PosterBuf), 0);
+
+  const r7CompMerged = mergeInboundImageBursts(
+    [{ buffer: r6ImgA, mime: 'image/jpeg', identity: { isCompanionPhoto: false } }],
+    [{ buffer: wechatCompressedJpeg, mime: 'image/jpeg', identity: offlineRec.identity }, r7Ext],
+    { maxKeep: 4, previousTotal: 3 },
+  );
+  const r7Id = extractInboundPhotoIdentity(r7CompMerged.inboundImages, { totalCount: r7CompMerged.totalCount });
+  assert.deepEqual(r7Id.companionIndices, [4], 'R7: extractInboundPhotoIdentity 须使用稳定 originalIndex');
+
+  // R8 (P2-1): 正常回复中的否定/疑问/过去时间线/未来意图绝不误伤
+  for (const okReply of [
+    '我没把照片发给你啊',
+    '照片发给你了吗？',
+    '我昨天就把照片发给你了',
+    '等我回家再把照片发给你',
+  ]) {
+    assert.equal(scrubPhotoImpersonation(okReply, 1, { allowOwnPhotoRecall: false }), okReply, `R8: 普通模式不得误伤「${okReply}」`);
+    assert.equal(scrubPhotoImpersonation(okReply, 1, { allowOwnPhotoRecall: true }), okReply, `R8: 回忆模式不得误伤「${okReply}」`);
+  }
+
+  // R9 (P2-2): 即时“我刚拍完，已经发给你了 [STICKER:ping]”彻底拦截，不可绕过
+  for (const allowRecallOpt of [false, true]) {
+    const r9Only = scrubPhotoImpersonation('我刚拍完，已经发给你了 [STICKER:ping]', 1, { allowOwnPhotoRecall: allowRecallOpt });
+    assert.equal(r9Only, '嗯？', `R9: allowRecall=${allowRecallOpt} 仍必须拦下“我刚拍完，已经发给你了 [STICKER:ping]”`);
+    const r9KeepRest = scrubPhotoImpersonation('我刚拍完，已经发给你了 [STICKER:ping]||你看好看吗', 1, { allowOwnPhotoRecall: allowRecallOpt });
+    assert.equal(r9KeepRest, '你看好看吗');
+  }
 
   // ── 8. 删除人设级联清理指纹表 ──────────────────────────────────────────────────
   const delRes = dao.deleteCompanionForAccount(1, 1);

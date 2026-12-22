@@ -1153,6 +1153,9 @@ export function stripInboundImageTags(text) {
 }
 
 const CN_ORDINALS = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+const TARGET_REF_GLOBAL_RE = /(?:第\s*([1-9]\d*|[一二两三四五六七八九十])\s*张|图\s*([1-9]\d*|[一二两三四五六七八九十])|(最后一张|最新那张|最新一张)|(前面那张|前一张|上一张))/g;
+const BEFORE_EXCLUDE_RE = /(?:不要保存|不用保存|别保存|别发|不用存|别用|不要用?|不用|不是|别选|别存|除了|排除|跳过|去掉|不算)\s*$/;
+const AFTER_EXCLUDE_RE = /^\s*(?:都)?(?:别保存|不要保存|不用保存|别存|不用存|别选|不用|不要|别用|不算|不对|不行|不要了|不是我的|不是本人|不是我|是你的|是你(?:自己|本人)?的|跳过|忽略|不是(?:$|[，,。！？!?；;\s]))/;
 
 function parseOrdinalIndex(raw) {
   if (!raw) return NaN;
@@ -1161,34 +1164,202 @@ function parseOrdinalIndex(raw) {
 }
 
 /**
- * 保留入站图片原始到达顺序解析指代目标，避免过滤伴侣照后误改选更早的外部图片。
+ * 合并连发/二次合并队列中的入站图片，按到达顺序分配不可变的 1-based originalIndex，
+ * 避免数组 `.slice(-maxKeep)` 截断后重排序号引发下游指代错位。
  */
-export function resolveTargetInboundImage(inboundImages, plainUserText = '') {
+export function mergeInboundImageBursts(existingImages = [], incomingImages = [], { maxKeep = 4, previousTotal = null } = {}) {
+  const existing = Array.isArray(existingImages) ? existingImages : [];
+  const incoming = Array.isArray(incomingImages) ? incomingImages : [];
+  const normalizedExisting = existing.map((img, i) => ({
+    ...img,
+    originalIndex: (Number.isInteger(img?.originalIndex) && img.originalIndex >= 1) ? img.originalIndex : (i + 1),
+  }));
+  const baseTotal = Math.max(
+    Number(previousTotal) || 0,
+    ...normalizedExisting.map(img => img.originalIndex),
+    normalizedExisting.length,
+  );
+  const numberedIncoming = incoming.map((img, i) => ({
+    ...img,
+    originalIndex: (Number.isInteger(img?.originalIndex) && img.originalIndex >= 1 && existing.length === 0 && !previousTotal)
+      ? img.originalIndex
+      : (baseTotal + i + 1),
+  }));
+  const combined = [...normalizedExisting, ...numberedIncoming];
+  const totalCount = Math.max(
+    baseTotal + numberedIncoming.length,
+    ...combined.map(img => img.originalIndex),
+  );
+  const kept = maxKeep > 0 ? combined.slice(-maxKeep) : combined;
+  return {
+    inboundImages: kept,
+    totalCount,
+    truncatedCount: Math.max(0, totalCount - kept.length),
+  };
+}
+
+/**
+ * 保留入站图片稳定原始序号进行子句级指代消歧与目标解析。
+ * 涉及状态变更/落盘时，仅 status === 'selected' 允许消费目标图片。
+ */
+export function resolveTargetInboundImage(inboundImages, plainUserText = '', { totalCount = null } = {}) {
   if (!Array.isArray(inboundImages) || !inboundImages.length) {
-    return { target: null, index: -1, blockedByCompanionPhoto: false, companionIdentity: null };
+    return {
+      status: 'empty',
+      target: null,
+      index: -1,
+      requestedIndex: null,
+      blockedByCompanionPhoto: false,
+      companionIdentity: null,
+    };
   }
-  const text = String(plainUserText || '');
-  let targetIdx = inboundImages.length - 1;
-  const ordMatch = text.match(/(?:第\s*([1-9]\d*|[一二两三四五六七八九十])\s*张|图\s*([1-9]\d*|[一二两三四五六七八九十]))/);
-  if (ordMatch) {
-    const k = parseOrdinalIndex(ordMatch[1] || ordMatch[2]);
-    if (Number.isInteger(k) && k >= 1 && k <= inboundImages.length) targetIdx = k - 1;
-  } else if (/(?:前面那张|前一张|上一张)/.test(text) && inboundImages.length >= 2) {
-    targetIdx = inboundImages.length - 2;
+  const entries = inboundImages.map((img, i) => ({
+    origIdx: (Number.isInteger(img?.originalIndex) && img.originalIndex >= 1) ? img.originalIndex : (i + 1),
+    img,
+  }));
+  const byIndex = new Map(entries.map(e => [e.origIdx, e.img]));
+  const effectiveTotal = Math.max(Number(totalCount) || 0, ...entries.map(e => e.origIdx), inboundImages.length);
+  const latestEntry = entries[entries.length - 1];
+
+  const positiveSet = new Set();
+  const excludedSet = new Set();
+  for (const rawClause of String(plainUserText || '').split(/[，,。！？!?；;\n]+/)) {
+    const clause = rawClause.trim();
+    if (!clause) continue;
+    for (const m of clause.matchAll(TARGET_REF_GLOBAL_RE)) {
+      let idx = NaN;
+      if (m[1] || m[2]) idx = parseOrdinalIndex(m[1] || m[2]);
+      else if (m[3]) idx = effectiveTotal;
+      else if (m[4]) idx = effectiveTotal >= 2 ? (effectiveTotal - 1) : 0;
+      if (!Number.isInteger(idx)) continue;
+
+      const before = clause.slice(0, m.index);
+      const after = clause.slice(m.index + m[0].length);
+      if (BEFORE_EXCLUDE_RE.test(before) || AFTER_EXCLUDE_RE.test(after)) {
+        excludedSet.add(idx);
+      } else {
+        positiveSet.add(idx);
+      }
+    }
   }
 
-  const chosen = inboundImages[targetIdx];
-  if (chosen?.identity?.isCompanionPhoto) {
+  for (const idx of positiveSet) {
+    if (excludedSet.has(idx)) {
+      return {
+        status: 'ambiguous',
+        target: null,
+        index: -1,
+        requestedIndex: null,
+        blockedByCompanionPhoto: false,
+        companionIdentity: null,
+      };
+    }
+  }
+
+  if (positiveSet.size > 1) {
     return {
+      status: 'ambiguous',
       target: null,
-      index: targetIdx + 1,
+      index: -1,
+      requestedIndex: null,
+      blockedByCompanionPhoto: false,
+      companionIdentity: null,
+    };
+  }
+
+  if (positiveSet.size === 1) {
+    const requestedIndex = [...positiveSet][0];
+    if (requestedIndex < 1 || requestedIndex > effectiveTotal) {
+      return {
+        status: 'out_of_range',
+        target: null,
+        index: -1,
+        requestedIndex,
+        blockedByCompanionPhoto: false,
+        companionIdentity: null,
+      };
+    }
+    if (!byIndex.has(requestedIndex)) {
+      return {
+        status: 'truncated',
+        target: null,
+        index: -1,
+        requestedIndex,
+        blockedByCompanionPhoto: false,
+        companionIdentity: null,
+      };
+    }
+    const chosen = byIndex.get(requestedIndex);
+    if (chosen?.identity?.isCompanionPhoto) {
+      return {
+        status: 'blocked_companion',
+        target: null,
+        index: requestedIndex,
+        requestedIndex,
+        blockedByCompanionPhoto: true,
+        companionIdentity: chosen.identity,
+      };
+    }
+    return {
+      status: 'selected',
+      target: chosen || null,
+      index: requestedIndex,
+      requestedIndex,
+      blockedByCompanionPhoto: false,
+      companionIdentity: null,
+    };
+  }
+
+  if (excludedSet.size > 0) {
+    const validExcluded = [...excludedSet].filter(k => k >= 1 && k <= effectiveTotal);
+    const totalNonExcluded = effectiveTotal - validExcluded.length;
+    const remaining = entries.filter(e => !excludedSet.has(e.origIdx));
+    if (totalNonExcluded !== 1 || remaining.length !== 1) {
+      return {
+        status: 'ambiguous',
+        target: null,
+        index: -1,
+        requestedIndex: null,
+        blockedByCompanionPhoto: false,
+        companionIdentity: null,
+      };
+    }
+    const only = remaining[0];
+    if (only.img?.identity?.isCompanionPhoto) {
+      return {
+        status: 'blocked_companion',
+        target: null,
+        index: only.origIdx,
+        requestedIndex: null,
+        blockedByCompanionPhoto: true,
+        companionIdentity: only.img.identity,
+      };
+    }
+    return {
+      status: 'selected',
+      target: only.img || null,
+      index: only.origIdx,
+      requestedIndex: null,
+      blockedByCompanionPhoto: false,
+      companionIdentity: null,
+    };
+  }
+
+  if (latestEntry.img?.identity?.isCompanionPhoto) {
+    return {
+      status: 'blocked_companion',
+      target: null,
+      index: latestEntry.origIdx,
+      requestedIndex: null,
       blockedByCompanionPhoto: true,
-      companionIdentity: chosen.identity,
+      companionIdentity: latestEntry.img.identity,
     };
   }
   return {
-    target: chosen || null,
-    index: targetIdx + 1,
+    status: 'selected',
+    target: latestEntry.img || null,
+    index: latestEntry.origIdx,
+    requestedIndex: null,
     blockedByCompanionPhoto: false,
     companionIdentity: null,
   };
@@ -1201,17 +1372,19 @@ function describeSubjectMode(mode) {
   return '你本人（你自己的自拍或穿搭照）';
 }
 
-export function extractInboundPhotoIdentity(inboundImages) {
+export function extractInboundPhotoIdentity(inboundImages, { totalCount = null } = {}) {
   if (!Array.isArray(inboundImages) || !inboundImages.length) return null;
   const companionIndices = [];
   const externalIndices = [];
   const items = [];
   const companionItems = [];
   for (let i = 0; i < inboundImages.length; i++) {
-    const id = inboundImages[i]?.identity;
+    const img = inboundImages[i];
+    const origIdx = (Number.isInteger(img?.originalIndex) && img.originalIndex >= 1) ? img.originalIndex : (i + 1);
+    const id = img?.identity;
     if (id?.isCompanionPhoto) {
       const entry = {
-        index: i + 1,
+        index: origIdx,
         isCompanionPhoto: true,
         method: id.method || 'fingerprint_perceptual',
         sourceKind: id.sourceKind || 'selfie',
@@ -1221,29 +1394,30 @@ export function extractInboundPhotoIdentity(inboundImages) {
         ...(id.outfitSummary ? { outfitSummary: id.outfitSummary } : {}),
         ...(id.caption ? { caption: id.caption } : {}),
       };
-      companionIndices.push(i + 1);
+      companionIndices.push(origIdx);
       items.push(entry);
       companionItems.push(entry);
     } else {
-      externalIndices.push(i + 1);
-      items.push({ index: i + 1, isCompanionPhoto: false });
+      externalIndices.push(origIdx);
+      items.push({ index: origIdx, isCompanionPhoto: false });
     }
   }
   if (!companionItems.length) return null;
   const uniqueModes = [...new Set(companionItems.map(it => it.subjectMode))];
   const heterogeneous = uniqueModes.length > 1;
   const single = companionItems.length === 1 ? companionItems[0] : null;
+  const totalImages = Math.max(Number(totalCount) || 0, ...items.map(it => it.index), inboundImages.length);
   return {
     isCompanionPhoto: true,
     method: single ? single.method : companionItems[0].method,
     sourceKind: heterogeneous ? 'mixed' : companionItems[0].sourceKind,
     subjectMode: heterogeneous ? 'mixed' : companionItems[0].subjectMode,
-    totalImages: inboundImages.length,
+    totalImages,
     companionCount: companionIndices.length,
     externalCount: externalIndices.length,
     companionIndices,
     externalIndices,
-    mixed: externalIndices.length > 0,
+    mixed: externalIndices.length > 0 || totalImages > companionIndices.length,
     heterogeneous,
     items,
     companionItems,
