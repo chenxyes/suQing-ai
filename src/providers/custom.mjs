@@ -191,13 +191,25 @@ function extractCustomImageOutput(payload) {
 export async function customImage(prompt, size = '1024x1024', optionsOrRef = {}) {
   const isRefArg = typeof optionsOrRef === 'string' || Array.isArray(optionsOrRef);
   const options = isRefArg ? {} : (optionsOrRef || {});
-  const refs = normalizeReferenceImages(isRefArg ? optionsOrRef : options.referenceImage);
+  const rawRefInput = isRefArg ? optionsOrRef : options.referenceImage;
+  const callerProvidedRef = Array.isArray(rawRefInput) || rawRefInput != null;
+  const refs = normalizeReferenceImages(rawRefInput);
   const editMode = ['multi', 'single', 'none'].includes(options.editMode) ? options.editMode : 'multi';
   const editEnabled = editMode !== 'none' && String(process.env.IMAGE_EDIT_ENABLED ?? 'true').toLowerCase() !== 'false';
+  const allowGenerationFallback = options.allowGenerationFallback !== false;
   const boundedRefs = editMode === 'single' ? refs.slice(0, 1) : refs;
+
+  if (callerProvidedRef && (!editEnabled || boundedRefs.length === 0) && !allowGenerationFallback) {
+    throw new Error(!editEnabled
+      ? 'custom image edit disabled and generation fallback forbidden'
+      : 'custom image edit reference images invalid and generation fallback forbidden');
+  }
 
   if (boundedRefs.length > 0 && editEnabled) {
     const blobs = boundedRefs.map((r, i) => dataUrlToBlob(r, `ref_${i + 1}.png`)).filter(Boolean);
+    if (blobs.length === 0 && !allowGenerationFallback) {
+      throw new Error('custom image edit reference images invalid and generation fallback forbidden');
+    }
     if (blobs.length > 0) {
       const tryEdit = async ({ withHighFidelity = false, withTransparent = false } = {}) => {
         const editResp = await post('image', '/images/edits', c => {
@@ -236,6 +248,10 @@ export async function customImage(prompt, size = '1024x1024', optionsOrRef = {})
         log('warn', `[image] custom /images/edits HTTP ${err.httpStatus}，降级 /images/generations`);
       }
     }
+  }
+
+  if (callerProvidedRef && !allowGenerationFallback) {
+    throw new Error('custom image edit required and generation fallback forbidden');
   }
 
   const response = await post('image', '/images/generations', c => ({ model: options.model || c.model, prompt, size, n: 1 }), { timeoutMs: 90_000, configOverride: options.configOverride || null, ...options });

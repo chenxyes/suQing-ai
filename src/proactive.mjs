@@ -1318,8 +1318,11 @@ async function fulfillPhotoPromise(companion, ctx, promise, deps) {
   }
   // 已有关联而当前绑定下查不到照片时，不可将旧对话的承诺转给新接收者。
   if (originalRequestId && !photos.length) return;
-  if (!getPhotoLimits().sendEnabled || photos.some(row => !row.auto_send ||
-      row.generation_status === 'generating' || row.generation_status === 'unknown')) return;
+  if (!getPhotoLimits().sendEnabled || photos.some(row => row.generation_status === 'generating')) return;
+  if (photos.some(row => !row.auto_send || row.generation_status === 'unknown')) {
+    markHerPromiseDelivered(promise.id);
+    return;
+  }
   for (const photo of photos) {
     if (!['ready', 'degraded_ready'].includes(photo.generation_status)) continue;
     const delivery = await deliverAlbumPhoto({ photoId: photo.id, ctx, reason: 'promise_makeup', deps });

@@ -565,7 +565,15 @@ export async function imageGenerate(prompt, {
     const profileKey = readProfileSecretKey(profileMeta);
     const effectiveModel = model || profileMeta.model;
     const editMode = ['multi', 'single', 'none'].includes(profileMeta.edit_mode) ? profileMeta.edit_mode : 'multi';
-    const rawRefs = Array.isArray(referenceImage) ? referenceImage.filter(Boolean) : (referenceImage ? [referenceImage] : []);
+    const hasCallerRefs = Array.isArray(referenceImage) || referenceImage != null;
+    const rawRefList = Array.isArray(referenceImage) ? referenceImage : (referenceImage != null ? [referenceImage] : []);
+    const hasBlankOrEmptyCallerRefs = hasCallerRefs && !rawRefList.some(x => typeof x === 'string' && x.trim());
+    if (allowGenerationFallback === false && (editMode === 'none' || hasBlankOrEmptyCallerRefs)) {
+      throw new Error(editMode === 'none'
+        ? 'image profile edit_mode=none and generation fallback forbidden'
+        : 'image profile reference images invalid and generation fallback forbidden');
+    }
+    const rawRefs = rawRefList.filter(x => typeof x === 'string' && x.trim());
     const boundedRef = editMode === 'none'
       ? null
       : (editMode === 'single' ? (rawRefs[0] || null) : referenceImage);
