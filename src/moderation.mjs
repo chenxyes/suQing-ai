@@ -236,101 +236,34 @@ export function scrubConflictRedline(reply, arcState = 'normal', companionId = n
 // 已送达的相册重发和补发，真实照片 caption 走 photo_sender。
 // ※ 人称区分是命门：用户先发图、她说"你刚拍的？"是合法引用，绝不能拦——
 //   lookbehind 排除 你/他/她/谁，只拦第一人称声称。
-const CLAUSE_SPLIT_RE = /[^，,。！？!?；;]+[，,。！？!?；;]*/g;
-const CLAUSE_QUESTION_RE = /(?:吗[？?]?$)|[？?]$/;
-const CLAUSE_NEGATION_RE = /(?:(?:没|没有|还没|未|别|不要)|(?<!这)不是).{0,10}(?:拍|照|发|传)/;
-const CLAUSE_TIME_EXEMPT_RE = /(?:昨天|前天|上次|之前|那次|那天|以前|早些时候|那时候)|(?:等我|待会儿?|回头|一会儿?|等下|等会|晚上|明天|回家再|之后再|晚点|待会再)/;
-const IMMEDIATE_PHOTO_CLAIM_RE = /(?<![你他她谁])(?:我?就?(?:刚刚?|刚才)(?:拍的|照的|拍[完好](?:了)?(?:的)?(?=$|[\s，,。！!~～呢呀啦哦喔啊]|照片|自拍|照|一?张))|(?:我?(?:刚刚?|刚才)?)?拍[了完好]一?张(?:给你|发你)?|给你拍了(?!拍|手|背|肩|视频|下)|[发给]你看看?我拍)/;
-const SELF_SHOT_OWNERSHIP_RE = /(?<![你他她谁])我(?:自己)?拍的/;
-const COMPLETED_PHOTO_SEND_RE = /(?:把?(?:照片|自拍|图片?)|(?:照片|自拍))(?:已经|刚刚?)?(?:发|传)(?:给)?你了/;
-const COMPANION_SEND_TAIL_RE = /(?:已经|刚刚?)?(?:发|传)(?:给)?你了?[呢呀啦哦喔啊]*/g;
-const BARE_SEND_CLAUSE_RE = /^[\s，,。！!~～]*(?:已经|刚刚?)?(?:发|传)(?:给)?你了?[呢呀啦哦喔啊~～\s，,。！!]*$/;
-const TRAILING_EMPTY_CLAUSE_RE = /^[的呢呀啦哦喔啊嘛吧哈嘿~～，。,.、！!？?\s]+$/;
-
-function stripClauseTrailingStop(clauseText) {
-  return String(clauseText || '').replace(/[，,。！!；;\s]+$/g, '').trim();
-}
-
-function isClauseExempt(clauseText) {
-  const bare = stripClauseTrailingStop(clauseText);
-  if (!bare) return true;
-  return CLAUSE_QUESTION_RE.test(bare)
-    || CLAUSE_NEGATION_RE.test(bare)
-    || CLAUSE_TIME_EXEMPT_RE.test(bare);
-}
-
-function clauseMatchesPhotoImpersonation(clauseText, allowRecall) {
-  const bare = stripClauseTrailingStop(clauseText);
-  if (!bare || isClauseExempt(bare)) return false;
-  if (IMMEDIATE_PHOTO_CLAIM_RE.test(bare)) return true;
-  if (!allowRecall && SELF_SHOT_OWNERSHIP_RE.test(bare)) return true;
-  if (COMPLETED_PHOTO_SEND_RE.test(bare)) return true;
-  return false;
-}
+const PHOTO_IMPERSONATION_RE = /(?<![你他她谁])就?(?:刚刚?|刚才)拍的|我(?:刚刚?|刚才|自己)?拍的|拍了一?张(?:给你|发你)?|给你拍了|[发给]你看看?我拍/;
+const PHOTO_IMPERSONATION_RECALL_RE = /(?<![你他她谁])就?(?:刚刚?|刚才)拍的|我(?:刚刚?|刚才)拍的|拍了一?张(?:给你|发你)?|给你拍了|[发给]你看看?我拍/;
 
 export function scrubPhotoImpersonation(reply, companionId = null, opts = {}) {
   if (typeof reply !== 'string' || !reply) return reply;
   const allowRecall = Boolean(opts?.allowOwnPhotoRecall) && !/\[STICKER:[^\]]*\]/.test(reply);
-  const segs = reply.split('||');
-  const triggered = segs.some(raw => {
-    const seg = raw.replace(/\[STICKER:[^\]]*\]/g, '').trim();
-    if (!seg) return false;
-    const clauses = seg.match(CLAUSE_SPLIT_RE) || [seg];
-    return clauses.some(c => clauseMatchesPhotoImpersonation(c, allowRecall));
-  });
-  if (!triggered) return reply;   // 快速路径：无声称零开销
+  const pattern = allowRecall ? PHOTO_IMPERSONATION_RECALL_RE : PHOTO_IMPERSONATION_RE;
+  if (!pattern.test(reply)) return reply;   // 快速路径：无声称零开销
   try {
+    const segs = reply.split('||');
     const kept = [];
     let phraseHits = 0;
     let stickerStripped = 0;
     for (const raw of segs) {
       // 动作 1（命中即全回复执行）：剥全部表情标记——表情绝不冒充照片
-      const noStickers = raw.replace(/\[STICKER:[^\]]*\]/g, () => { stickerStripped++; return ''; }).trim();
-      if (!noStickers) continue;
-      // 动作 2（按分句语义清洗）：保留疑问/否定/历史/未来分句，只剥除虚假现拍/现发分句或短语
-      const clauses = noStickers.match(CLAUSE_SPLIT_RE) || [noStickers];
-      const keptClauses = [];
-      let segHadClaim = false;
-      for (const rawClause of clauses) {
-        if (isClauseExempt(rawClause)) {
-          keptClauses.push(rawClause);
-          continue;
-        }
-        let c = rawClause;
-        let clauseMatched = false;
-        const patterns = [IMMEDIATE_PHOTO_CLAIM_RE];
-        if (!allowRecall) patterns.push(SELF_SHOT_OWNERSHIP_RE);
-        patterns.push(COMPLETED_PHOTO_SEND_RE);
-        for (const pat of patterns) {
-          while (pat.test(c)) {
-            c = c.replace(pat, '');
-            clauseMatched = true;
-            segHadClaim = true;
-            phraseHits++;
-            if (phraseHits > 20) break;   // 防御性上限
-          }
-        }
-        if (clauseMatched) {
-          c = c.replace(COMPANION_SEND_TAIL_RE, '');
-          c = c.replace(/^[\s，。,.、！!？?~～]+/, '').replace(/[\s，,、！!~～]+$/, '').trim();
-          if (TRAILING_EMPTY_CLAUSE_RE.test(c)) c = '';
-        } else if (BARE_SEND_CLAUSE_RE.test(c)) {
-          c = '';
-          segHadClaim = true;
-          phraseHits++;
-        }
-        if (c) keptClauses.push(c);
+      let seg = raw.replace(/\[STICKER:[^\]]*\]/g, () => { stickerStripped++; return ''; });
+      // 动作 2（保守清洗）：只移除声称短语本身，段内其余内容保留
+      while (pattern.test(seg)) {
+        seg = seg.replace(pattern, '');
+        phraseHits++;
+        if (phraseHits > 20) break;   // 防御性上限
       }
-      let joined = keptClauses.join('').trim();
-      if (segHadClaim) {
-        joined = joined.replace(/^[\s，。,.、！!~～]+/, '').replace(/[\s，,、~～]+$/, '').trim();
-        if (TRAILING_EMPTY_CLAUSE_RE.test(joined)) joined = '';
-      }
-      if (joined) kept.push(joined);        // 段清空则丢弃；其他段一字不动
+      seg = seg.replace(/^[\s，。,.、]+/, '').replace(/[\s，,、]+$/, '').trim();
+      if (seg) kept.push(seg);        // 段清空则丢弃；其他段一字不动
     }
     // 命中必须响：error 级进 digest 错误签名段（#263 纪律）
     log('error', `[PhotoImpersonation] 表情冒充照片拦截 companion=${companionId ?? '?'} phrases=${phraseHits} stickers=${stickerStripped}`);
-    return kept.length ? kept.join('||') : '嗯？';
+    return kept.length ? kept.join('||') : reply.replace(/\[STICKER:[^\]]*\]/g, '').trim();
   } catch (e) {
     // fail-open：护栏自身出错绝不阻断回复链路
     log('warn', `[PhotoImpersonation] 护栏异常（原样放行）: ${e.message}`);
