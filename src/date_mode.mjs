@@ -922,6 +922,31 @@ export async function generateDatePhoto(companion, session = null, {
   };
 }
 
+const SAVE_PORTRAIT_POS_RE = /(?:这是我的照片|我的形象照|锁定我的照片|保存我的照片|存(?:成|为)?我的(?:照片|形象照)|合影用我这张|记住我的样子|本人照片)/;
+const SAVE_PORTRAIT_NEG_RE = /(?:(?:不要|别|不用|不必|先别|先不要|千万别|千万不要|别再|不再|不想|(?<!这)不是|(?<!是|还|要)不(?=(?:保存|存|锁定|记住))).{0,8}(?:保存|存|锁定|记住|当成?|作为|用.{0,4}(?:照片|形象照)|这是我的照片|我的照片|我的形象照|本人照片))|(?:(?:保存|存|锁定|记住).{0,6}(?:不了|算了|不要|别))|(?:都?(?:不要|别|不用)(?:保存|存)$)/;
+const SAVE_PORTRAIT_HAS_ORDINAL_RE = /(?:倒数第|第\s*(?:\d+|[一二两三四五六七八九]?十[一二三四五六七八九]?|[零一二两三四五六七八九])\s*张|图\s*(?:\d+|[一二两三四五六七八九]?十[一二三四五六七八九]?|[零一二两三四五六七八九])|最后一张|最新那张|前面那张|前一张|上一张)/;
+
+/**
+ * 独立判断本轮是否存在明确的“保存我的形象照”正面意图（否定/拒绝子句绝不误触落盘）。
+ */
+export function detectUserPortraitSaveIntent(plainUserText = '') {
+  const text = String(plainUserText || '').trim();
+  if (!text) return false;
+  let positive = 0;
+  let unscopedNegated = 0;
+  for (const rawClause of text.split(/[，,。！？!?；;\n]+/)) {
+    const clause = rawClause.trim();
+    if (!clause) continue;
+    if (SAVE_PORTRAIT_NEG_RE.test(clause)) {
+      if (!SAVE_PORTRAIT_HAS_ORDINAL_RE.test(clause)) unscopedNegated++;
+      continue;
+    }
+    if (SAVE_PORTRAIT_POS_RE.test(clause)) positive++;
+  }
+  if (unscopedNegated > 0) return false;
+  return positive > 0;
+}
+
 /**
  * 微信 / 网页单轮入站统一钩子（fail-open，绝不阻断正常对话）：
  * - 维护约会剧场的自然开启、活跃刷新、自然结算；
@@ -980,7 +1005,7 @@ export async function handleInboundDateTurn({
   const targetResolution = hasImage
     ? resolveTargetInboundImage(inboundImages, plainUserText, { totalCount: inboundImageTotalCount })
     : { status: 'empty', target: null, index: -1, requestedIndex: null, blockedByCompanionPhoto: false };
-  const wantsSavePortrait = /(?:这是我的照片|我的形象照|锁定我的照片|保存我的照片|合影用我这张|记住我的样子|本人照片)/.test(plainUserText);
+  const wantsSavePortrait = detectUserPortraitSaveIntent(plainUserText);
   if (!wardrobeHandled && hasImage && wantsSavePortrait) {
     if (targetResolution.status === 'blocked_companion') {
       contextNote = [

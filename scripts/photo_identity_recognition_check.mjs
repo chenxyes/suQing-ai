@@ -126,7 +126,7 @@ try {
   const { detectPhotoIntent, detectPhotoPromise } = await import('../src/photo_intent.mjs');
   const { scrubPhotoImpersonation } = await import('../src/moderation.mjs');
   const { handleInboundWardrobeTurn } = await import('../src/wardrobe.mjs');
-  const { handleInboundDateTurn, getUserPortraitReference, saveUserPortraitReference } = await import('../src/date_mode.mjs');
+  const { handleInboundDateTurn, detectUserPortraitSaveIntent, getUserPortraitReference, saveUserPortraitReference } = await import('../src/date_mode.mjs');
   const { buildGroundedReplyPrompt } = await import('../src/reply_prompt.mjs');
   const { generateGroundedReply } = await import('../src/reply_pipeline.mjs');
   const { visionRecognize } = await import('../src/providers/vision.mjs');
@@ -1073,6 +1073,114 @@ try {
     assert.equal(r9Only, '嗯？', `R9: allowRecall=${allowRecallOpt} 仍必须拦下“我刚拍完，已经发给你了 [STICKER:ping]”`);
     const r9KeepRest = scrubPhotoImpersonation('我刚拍完，已经发给你了 [STICKER:ping]||你看好看吗', 1, { allowOwnPhotoRecall: allowRecallOpt });
     assert.equal(r9KeepRest, '你看好看吗');
+  }
+
+  // ── 7f. 第四轮结构性回归用例（R10–R13：连续截断偏移/否定保存意图/防误杀/疑问夹带拦截）──
+  // R10 (P1-1): 第 1 批 1 张 + 第 2 批 5 张（进入前已截断为 [2..5], incomingTotal=5）二次合并必须偏移为 [3,4,5,6] (total=6)
+  const r10Make = idx => ({ buffer: Buffer.from(`r10-img-${idx}-${'x'.repeat(80)}`), mime: 'image/jpeg', identity: { isCompanionPhoto: false } });
+  const r10Batch1 = mergeInboundImageBursts([], [r10Make(1)], { maxKeep: 4 });
+  let r10Batch2 = { inboundImages: [], totalCount: 0 };
+  for (let i = 2; i <= 6; i++) {
+    r10Batch2 = mergeInboundImageBursts(r10Batch2.inboundImages, [r10Make(i)], {
+      maxKeep: 4,
+      previousTotal: r10Batch2.totalCount,
+    });
+  }
+  assert.equal(r10Batch2.totalCount, 5);
+  assert.deepEqual(r10Batch2.inboundImages.map(x => x.originalIndex), [2, 3, 4, 5]);
+
+  const r10Merged = mergeInboundImageBursts(r10Batch1.inboundImages, r10Batch2.inboundImages, {
+    maxKeep: 4,
+    previousTotal: r10Batch1.totalCount,
+    incomingTotal: r10Batch2.totalCount,
+  });
+  assert.equal(r10Merged.totalCount, 6, 'R10: 1 + 5 两批合并且前批后批均截断时总张数必须是 6');
+  assert.deepEqual(r10Merged.inboundImages.map(x => x.originalIndex), [3, 4, 5, 6], 'R10: 保留图真实序号必须是 [3,4,5,6]');
+
+  saveUserPortraitReference(1, f2PortraitBuf, 'image/jpeg');
+  const r10BaseBytes = readFileSync(getUserPortraitReference(1).fullPath);
+  for (const droppedAsk of ['保存第 1 张作为我的形象照', '保存第 2 张作为我的形象照']) {
+    const r10DropRes = await handleInboundDateTurn({
+      companion,
+      userText: droppedAsk,
+      inboundImages: r10Merged.inboundImages,
+      inboundImageTotalCount: r10Merged.totalCount,
+    });
+    assert.equal(r10DropRes.savedUserPortrait, false, `R10: 「${droppedAsk}」对应图已被截断，绝不得错存第 3/4 张`);
+    assert.equal(Buffer.compare(readFileSync(getUserPortraitReference(1).fullPath), r10BaseBytes), 0);
+  }
+  const r10Keep3 = await handleInboundDateTurn({
+    companion,
+    userText: '保存第 3 张作为我的形象照',
+    inboundImages: r10Merged.inboundImages,
+    inboundImageTotalCount: r10Merged.totalCount,
+  });
+  assert.equal(r10Keep3.savedUserPortrait, true, 'R10: 真实第 3 张仍在保留列中，须精确选中并保存第 3 张内容');
+  assert.equal(Buffer.compare(readFileSync(getUserPortraitReference(1).fullPath), r10Make(3).buffer), 0);
+
+  // 三批连续合并（3 + 5 + 2 = 10 张）同样保持结合律
+  const r10B1 = mergeInboundImageBursts([], [r10Make(1), r10Make(2), r10Make(3)], { maxKeep: 4 });
+  const r10B2 = mergeInboundImageBursts([r10Make(4), r10Make(5), r10Make(6), r10Make(7)], [r10Make(8)], { maxKeep: 4, previousTotal: 4 });
+  const r10B3 = mergeInboundImageBursts([], [r10Make(9), r10Make(10)], { maxKeep: 4 });
+  const r10M12 = mergeInboundImageBursts(r10B1.inboundImages, r10B2.inboundImages, { maxKeep: 4, previousTotal: r10B1.totalCount, incomingTotal: r10B2.totalCount });
+  const r10M123 = mergeInboundImageBursts(r10M12.inboundImages, r10B3.inboundImages, { maxKeep: 4, previousTotal: r10M12.totalCount, incomingTotal: r10B3.totalCount });
+  assert.equal(r10M123.totalCount, 10);
+  assert.deepEqual(r10M123.inboundImages.map(x => x.originalIndex), [7, 8, 9, 10]);
+
+  // R11 (P1-2): 明确拒绝保存不得落盘、>10 中文序号越界识别、倒数第N张精准选中
+  saveUserPortraitReference(1, f2PortraitBuf, 'image/jpeg');
+  for (const rejectAsk of [
+    '不要保存我的照片',
+    '不要保存我的照片，第二张也别存',
+    '第一张不要保存我的照片',
+    '这是我的照片，不用保存',
+  ]) {
+    assert.equal(detectUserPortraitSaveIntent(rejectAsk), false, `R11: 「${rejectAsk}」应识别为拒绝保存`);
+    const rejRes = await handleInboundDateTurn({
+      companion,
+      userText: rejectAsk,
+      inboundImages: r6Imgs,
+    });
+    assert.equal(rejRes.savedUserPortrait, false, `R11: 「${rejectAsk}」绝不得保存任何图片`);
+    assert.equal(Buffer.compare(readFileSync(getUserPortraitReference(1).fullPath), r6BaselineBytes), 0);
+  }
+
+  const r11Out11 = await handleInboundDateTurn({
+    companion,
+    userText: '第十一张是我的照片，记住我的样子',
+    inboundImages: r6Imgs,
+  });
+  assert.equal(r11Out11.savedUserPortrait, false, 'R11: 中文“第十一张”必须识别为越界而不回退覆盖');
+  assert.equal(Buffer.compare(readFileSync(getUserPortraitReference(1).fullPath), r6BaselineBytes), 0);
+  assert.equal(resolveTargetInboundImage(r6Imgs, '第十一张是我的照片').status, 'out_of_range');
+
+  const r11Reverse = await handleInboundDateTurn({
+    companion,
+    userText: '保存我的照片，用倒数第二张',
+    inboundImages: r6Imgs,
+  });
+  assert.equal(r11Reverse.savedUserPortrait, true, 'R11: “倒数第二张”必须选中第 1 张');
+  assert.equal(Buffer.compare(readFileSync(getUserPortraitReference(1).fullPath), r6ImgA), 0);
+
+  // R12 (P2-1): 非照片语境的“刚拍”绝不误杀
+  for (const safeLine of [
+    '我刚拍了拍你的肩膀',
+    '我刚拍完视频回来',
+    '我刚拍下了这个订单',
+    '我刚拍完照吗？',
+    '我刚拍了拍手',
+  ]) {
+    assert.equal(scrubPhotoImpersonation(safeLine, 1, { allowOwnPhotoRecall: false }), safeLine, `R12: normal 模式不得误杀「${safeLine}」`);
+    assert.equal(scrubPhotoImpersonation(safeLine, 1, { allowOwnPhotoRecall: true }), safeLine, `R12: recall 模式不得误杀「${safeLine}」`);
+  }
+
+  // R13 (P2-2): 虚构已发宣言夹带末尾疑问与表情包，必须剥离宣言和表情包且保留无害追问
+  for (const allowRecallOpt of [false, true]) {
+    assert.equal(
+      scrubPhotoImpersonation('照片已经发给你了，好看吗？[STICKER:ping]', 1, { allowOwnPhotoRecall: allowRecallOpt }),
+      '好看吗？',
+      `R13: allowRecall=${allowRecallOpt} 必须拦截“照片已经发给你了”和 [STICKER:ping]，仅保留“好看吗？”`,
+    );
   }
 
   // ── 8. 删除人设级联清理指纹表 ──────────────────────────────────────────────────

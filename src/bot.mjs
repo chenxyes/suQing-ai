@@ -435,7 +435,7 @@ export function enqueueOrRunTurn(turn) {
     : (turn.inboundImage ? [turn.inboundImage] : []);
   if (!COALESCE_ENABLED) {
     if (inflightUsers.has(fromUser)) { log('info', `[Bot] 已有回复进行中，跳过 user=${fromUser}`); return; }
-    const merged = mergeInboundImageBursts([], incomingImgs, { maxKeep: 0 });
+    const merged = mergeInboundImageBursts([], incomingImgs, { maxKeep: 0, incomingTotal: turn.inboundImageTotalCount ?? null });
     _turnRunner({ ...turn, inboundImages: merged.inboundImages, inboundImageTotalCount: merged.totalCount }).catch(e => log('error', `[Bot] processUserTurn 异常: ${e.message}`));
     return;
   }
@@ -443,7 +443,11 @@ export function enqueueOrRunTurn(turn) {
   if (!b) { b = { parts: [], inboundImages: [], inboundImageTotalCount: 0, firstAt: Date.now(), timer: null, turn }; pendingBursts.set(fromUser, b); }
   b.parts.push(turn.userText);
   if (incomingImgs.length) {
-    const merged = mergeInboundImageBursts(b.inboundImages, incomingImgs, { maxKeep: 4, previousTotal: b.inboundImageTotalCount });
+    const merged = mergeInboundImageBursts(b.inboundImages, incomingImgs, {
+      maxKeep: 4,
+      previousTotal: b.inboundImageTotalCount,
+      incomingTotal: turn.inboundImageTotalCount ?? null,
+    });
     b.inboundImages = merged.inboundImages;
     b.inboundImageTotalCount = merged.totalCount;
   }
@@ -1390,7 +1394,11 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
         pendingBursts.delete(fromUser);
         const _merged = [userText, ..._pend.parts].join('\n');
         const _mergedParts = [...(Array.isArray(userParts) && userParts.length ? userParts : [userText]), ..._pend.parts];
-        const _imgMerge = mergeInboundImageBursts(inboundImages, _pend.inboundImages || [], { maxKeep: 4, previousTotal: currentImageTotal });
+        const _imgMerge = mergeInboundImageBursts(inboundImages, _pend.inboundImages || [], {
+          maxKeep: 4,
+          previousTotal: currentImageTotal,
+          incomingTotal: _pend.inboundImageTotalCount ?? null,
+        });
         log('info', `[Bot] 发送前二次合并：生成期间又收到 ${_pend.parts.length} 条（附带图片 ${_imgMerge.inboundImages.length}/${_imgMerge.totalCount} 张） → 合并重回 companion=${companion.id} depth=${_mergeDepth + 1}`);
         return await processUserTurn({
           ..._pend.turn,

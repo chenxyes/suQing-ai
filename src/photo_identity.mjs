@@ -1152,22 +1152,41 @@ export function stripInboundImageTags(text) {
     .trim();
 }
 
-const CN_ORDINALS = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
-const TARGET_REF_GLOBAL_RE = /(?:第\s*([1-9]\d*|[一二两三四五六七八九十])\s*张|图\s*([1-9]\d*|[一二两三四五六七八九十])|(最后一张|最新那张|最新一张)|(前面那张|前一张|上一张))/g;
+const CN_DIGIT = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+const NUM_TOKEN_PATTERN = '(?:\\d+|[一二两三四五六七八九]?十[一二三四五六七八九]?|[零一二两三四五六七八九])';
+const TARGET_REF_GLOBAL_RE = new RegExp(
+  `(?:倒数第\\s*(${NUM_TOKEN_PATTERN})\\s*张|第\\s*(${NUM_TOKEN_PATTERN})\\s*张|图\\s*(${NUM_TOKEN_PATTERN})|(最后一张|最新那张|最新一张)|(前面那张|前一张|上一张))`,
+  'g',
+);
 const BEFORE_EXCLUDE_RE = /(?:不要保存|不用保存|别保存|别发|不用存|别用|不要用?|不用|不是|别选|别存|除了|排除|跳过|去掉|不算)\s*$/;
 const AFTER_EXCLUDE_RE = /^\s*(?:都)?(?:别保存|不要保存|不用保存|别存|不用存|别选|不用|不要|别用|不算|不对|不行|不要了|不是我的|不是本人|不是我|是你的|是你(?:自己|本人)?的|跳过|忽略|不是(?:$|[，,。！？!?；;\s]))/;
 
 function parseOrdinalIndex(raw) {
-  if (!raw) return NaN;
-  if (/^\d+$/.test(raw)) return Number(raw);
-  return CN_ORDINALS[raw] ?? NaN;
+  const s = String(raw || '').trim();
+  if (!s) return NaN;
+  if (/^\d+$/.test(s)) return Number(s);
+  if (s === '十') return 10;
+  if (s.includes('十')) {
+    const [tensPart, onesPart] = s.split('十');
+    if (s.split('十').length !== 2) return NaN;
+    const tens = tensPart === '' ? 1 : CN_DIGIT[tensPart];
+    const ones = onesPart === '' ? 0 : CN_DIGIT[onesPart];
+    if (tens == null || ones == null) return NaN;
+    return tens * 10 + ones;
+  }
+  return CN_DIGIT[s] ?? NaN;
 }
 
 /**
- * 合并连发/二次合并队列中的入站图片，按到达顺序分配不可变的 1-based originalIndex，
- * 避免数组 `.slice(-maxKeep)` 截断后重排序号引发下游指代错位。
+ * 合并连发/二次合并队列中的入站图片（满足结合律的偏移合并）：
+ * 先各自保留或初始化批次内 1-based originalIndex 与总数，再整体按 baseTotal 顺移，
+ * 彻底避免前置截断后重新按剩余数组长度编号导致后续指代错位。
  */
-export function mergeInboundImageBursts(existingImages = [], incomingImages = [], { maxKeep = 4, previousTotal = null } = {}) {
+export function mergeInboundImageBursts(
+  existingImages = [],
+  incomingImages = [],
+  { maxKeep = 4, previousTotal = null, incomingTotal = null } = {},
+) {
   const existing = Array.isArray(existingImages) ? existingImages : [];
   const incoming = Array.isArray(incomingImages) ? incomingImages : [];
   const normalizedExisting = existing.map((img, i) => ({
@@ -1179,17 +1198,23 @@ export function mergeInboundImageBursts(existingImages = [], incomingImages = []
     ...normalizedExisting.map(img => img.originalIndex),
     normalizedExisting.length,
   );
-  const numberedIncoming = incoming.map((img, i) => ({
+  const normalizedIncoming = incoming.map((img, i) => ({
     ...img,
-    originalIndex: (Number.isInteger(img?.originalIndex) && img.originalIndex >= 1 && existing.length === 0 && !previousTotal)
-      ? img.originalIndex
-      : (baseTotal + i + 1),
+    originalIndex: (Number.isInteger(img?.originalIndex) && img.originalIndex >= 1) ? img.originalIndex : (i + 1),
   }));
-  const combined = [...normalizedExisting, ...numberedIncoming];
-  const totalCount = Math.max(
-    baseTotal + numberedIncoming.length,
-    ...combined.map(img => img.originalIndex),
-  );
+  const batchIncomingTotal = incoming.length === 0
+    ? Math.max(Number(incomingTotal) || 0, 0)
+    : Math.max(
+        Number(incomingTotal) || 0,
+        ...normalizedIncoming.map(img => img.originalIndex),
+        normalizedIncoming.length,
+      );
+  const shiftedIncoming = normalizedIncoming.map(img => ({
+    ...img,
+    originalIndex: baseTotal + img.originalIndex,
+  }));
+  const combined = [...normalizedExisting, ...shiftedIncoming];
+  const totalCount = baseTotal + batchIncomingTotal;
   const kept = maxKeep > 0 ? combined.slice(-maxKeep) : combined;
   return {
     inboundImages: kept,
@@ -1228,9 +1253,16 @@ export function resolveTargetInboundImage(inboundImages, plainUserText = '', { t
     if (!clause) continue;
     for (const m of clause.matchAll(TARGET_REF_GLOBAL_RE)) {
       let idx = NaN;
-      if (m[1] || m[2]) idx = parseOrdinalIndex(m[1] || m[2]);
-      else if (m[3]) idx = effectiveTotal;
-      else if (m[4]) idx = effectiveTotal >= 2 ? (effectiveTotal - 1) : 0;
+      if (m[1]) {
+        const rev = parseOrdinalIndex(m[1]);
+        idx = (Number.isInteger(rev) && rev >= 1) ? (effectiveTotal - rev + 1) : 0;
+      } else if (m[2] || m[3]) {
+        idx = parseOrdinalIndex(m[2] || m[3]);
+      } else if (m[4]) {
+        idx = effectiveTotal;
+      } else if (m[5]) {
+        idx = effectiveTotal >= 2 ? (effectiveTotal - 1) : 0;
+      }
       if (!Number.isInteger(idx)) continue;
 
       const before = clause.slice(0, m.index);
