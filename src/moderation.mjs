@@ -237,14 +237,15 @@ export function scrubConflictRedline(reply, arcState = 'normal', companionId = n
 // ※ 人称区分是命门：用户先发图、她说"你刚拍的？"是合法引用，绝不能拦——
 //   lookbehind 排除 你/他/她/谁，只拦第一人称声称。
 const CLAUSE_SPLIT_RE = /[^，,。！？!?；;]+[，,。！？!?；;]*/g;
-const CLAUSE_QUESTION_RE = /(?:(?:吗|没|呢)[？?]?$)|[？?]$/;
+const CLAUSE_QUESTION_RE = /(?:吗[？?]?$)|[？?]$/;
 const CLAUSE_NEGATION_RE = /(?:(?:没|没有|还没|未|别|不要)|(?<!这)不是).{0,10}(?:拍|照|发|传)/;
 const CLAUSE_TIME_EXEMPT_RE = /(?:昨天|前天|上次|之前|那次|那天|以前|早些时候|那时候)|(?:等我|待会儿?|回头|一会儿?|等下|等会|晚上|明天|回家再|之后再|晚点|待会再)/;
-const IMMEDIATE_PHOTO_CLAIM_RE = /(?<![你他她谁])(?:我?就?(?:刚刚?|刚才)(?:拍的|照的|拍[完好](?:了)?(?=$|[\s，,。！!~～]|照片|自拍|照|一?张))|(?:我?(?:刚刚?|刚才)?)?拍[了完好]一?张(?:给你|发你)?|给你拍了(?!拍|手|背|肩|视频|下)|[发给]你看看?我拍)/;
+const IMMEDIATE_PHOTO_CLAIM_RE = /(?<![你他她谁])(?:我?就?(?:刚刚?|刚才)(?:拍的|照的|拍[完好](?:了)?(?:的)?(?=$|[\s，,。！!~～呢呀啦哦喔啊]|照片|自拍|照|一?张))|(?:我?(?:刚刚?|刚才)?)?拍[了完好]一?张(?:给你|发你)?|给你拍了(?!拍|手|背|肩|视频|下)|[发给]你看看?我拍)/;
 const SELF_SHOT_OWNERSHIP_RE = /(?<![你他她谁])我(?:自己)?拍的/;
 const COMPLETED_PHOTO_SEND_RE = /(?:把?(?:照片|自拍|图片?)|(?:照片|自拍))(?:已经|刚刚?)?(?:发|传)(?:给)?你了/;
-const COMPANION_SEND_TAIL_RE = /(?:已经|刚刚?)?(?:发|传)(?:给)?你了?/g;
-const BARE_SEND_CLAUSE_RE = /^[\s，,。！!~～]*(?:已经|刚刚?)?(?:发|传)(?:给)?你了?[\s，,。！!~～]*$/;
+const COMPANION_SEND_TAIL_RE = /(?:已经|刚刚?)?(?:发|传)(?:给)?你了?[呢呀啦哦喔啊]*/g;
+const BARE_SEND_CLAUSE_RE = /^[\s，,。！!~～]*(?:已经|刚刚?)?(?:发|传)(?:给)?你了?[呢呀啦哦喔啊~～\s，,。！!]*$/;
+const TRAILING_EMPTY_CLAUSE_RE = /^[的呢呀啦哦喔啊嘛吧哈嘿~～，。,.、！!？?\s]+$/;
 
 function stripClauseTrailingStop(clauseText) {
   return String(clauseText || '').replace(/[，,。！!；;\s]+$/g, '').trim();
@@ -311,7 +312,8 @@ export function scrubPhotoImpersonation(reply, companionId = null, opts = {}) {
         }
         if (clauseMatched) {
           c = c.replace(COMPANION_SEND_TAIL_RE, '');
-          c = c.replace(/^[\s，。,.、]+/, '').replace(/[\s，,、]+$/, '').trim();
+          c = c.replace(/^[\s，。,.、！!？?~～]+/, '').replace(/[\s，,、！!~～]+$/, '').trim();
+          if (TRAILING_EMPTY_CLAUSE_RE.test(c)) c = '';
         } else if (BARE_SEND_CLAUSE_RE.test(c)) {
           c = '';
           segHadClaim = true;
@@ -321,7 +323,8 @@ export function scrubPhotoImpersonation(reply, companionId = null, opts = {}) {
       }
       let joined = keptClauses.join('').trim();
       if (segHadClaim) {
-        joined = joined.replace(/^[\s，。,.、]+/, '').replace(/[\s，,、]+$/, '').trim();
+        joined = joined.replace(/^[\s，。,.、！!~～]+/, '').replace(/[\s，,、~～]+$/, '').trim();
+        if (TRAILING_EMPTY_CLAUSE_RE.test(joined)) joined = '';
       }
       if (joined) kept.push(joined);        // 段清空则丢弃；其他段一字不动
     }

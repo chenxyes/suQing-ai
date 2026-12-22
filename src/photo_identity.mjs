@@ -1223,6 +1223,10 @@ export function mergeInboundImageBursts(
   };
 }
 
+function isDownloadFailedImage(img) {
+  return Boolean(!img || img.downloadFailed || img?.identity?.downloadFailed || !img.buffer);
+}
+
 /**
  * 保留入站图片稳定原始序号进行子句级指代消歧与目标解析。
  * 涉及状态变更/落盘时，仅 status === 'selected' 允许消费目标图片。
@@ -1332,6 +1336,16 @@ export function resolveTargetInboundImage(inboundImages, plainUserText = '', { t
         companionIdentity: chosen.identity,
       };
     }
+    if (isDownloadFailedImage(chosen)) {
+      return {
+        status: 'download_failed',
+        target: null,
+        index: requestedIndex,
+        requestedIndex,
+        blockedByCompanionPhoto: false,
+        companionIdentity: null,
+      };
+    }
     return {
       status: 'selected',
       target: chosen || null,
@@ -1367,6 +1381,16 @@ export function resolveTargetInboundImage(inboundImages, plainUserText = '', { t
         companionIdentity: only.img.identity,
       };
     }
+    if (isDownloadFailedImage(only.img)) {
+      return {
+        status: 'download_failed',
+        target: null,
+        index: only.origIdx,
+        requestedIndex: null,
+        blockedByCompanionPhoto: false,
+        companionIdentity: null,
+      };
+    }
     return {
       status: 'selected',
       target: only.img || null,
@@ -1385,6 +1409,16 @@ export function resolveTargetInboundImage(inboundImages, plainUserText = '', { t
       requestedIndex: null,
       blockedByCompanionPhoto: true,
       companionIdentity: latestEntry.img.identity,
+    };
+  }
+  if (isDownloadFailedImage(latestEntry.img)) {
+    return {
+      status: 'download_failed',
+      target: null,
+      index: latestEntry.origIdx,
+      requestedIndex: null,
+      blockedByCompanionPhoto: false,
+      companionIdentity: null,
     };
   }
   return {
@@ -1431,7 +1465,11 @@ export function extractInboundPhotoIdentity(inboundImages, { totalCount = null }
       companionItems.push(entry);
     } else {
       externalIndices.push(origIdx);
-      items.push({ index: origIdx, isCompanionPhoto: false });
+      items.push({
+        index: origIdx,
+        isCompanionPhoto: false,
+        ...(isDownloadFailedImage(img) ? { downloadFailed: true } : {}),
+      });
     }
   }
   if (!companionItems.length) return null;
@@ -1492,6 +1530,8 @@ export function buildInboundPhotoIdentityHint(identity) {
         if (it.outfitSummary) metaParts.push(`当时穿搭：${it.outfitSummary}`);
         if (it.caption) metaParts.push(`原配文参考：${it.caption}`);
         lines.push(`- 第 ${it.index} 张：${describeSubjectMode(it.subjectMode)}${metaParts.length ? `（${metaParts.join('；')}）` : ''}`);
+      } else if (it.downloadFailed) {
+        lines.push(`- 第 ${it.index} 张：图片下载失败（未能看到画面，绝对不要把第 ${it.index} 张认作你自己）`);
       } else {
         lines.push(`- 第 ${it.index} 张：普通外部图片（不属于你，绝对不要把第 ${it.index} 张里的人或风景认作你自己）`);
       }

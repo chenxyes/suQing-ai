@@ -27,6 +27,9 @@ Object.assign(process.env, {
   PHOTO_AUTO_SEND_WINDOW_MS: '600000',
   WEATHER_LIVE_ENABLED: '0',
   BEHAVIOR_ENABLED: 'true',
+  COALESCE_ENABLED: 'true',
+  COALESCE_WINDOW_MS: '40',
+  COALESCE_MAX_WAIT_MS: '200',
   R2_ENDPOINT: '',
 });
 
@@ -124,9 +127,16 @@ try {
   } = await import('../src/photo_identity.mjs');
   const { saveReferenceImage, resetVisualIdentity } = await import('../src/visual_identity.mjs');
   const { detectPhotoIntent, detectPhotoPromise } = await import('../src/photo_intent.mjs');
-  const { scrubPhotoImpersonation } = await import('../src/moderation.mjs');
+  const { scrubPhotoImpersonation, safeOutboundReply } = await import('../src/moderation.mjs');
+  const { enqueueOrRunTurn, __setTurnRunnerForTest } = await import('../src/bot.mjs');
   const { handleInboundWardrobeTurn } = await import('../src/wardrobe.mjs');
-  const { handleInboundDateTurn, detectUserPortraitSaveIntent, getUserPortraitReference, saveUserPortraitReference } = await import('../src/date_mode.mjs');
+  const {
+    handleInboundDateTurn,
+    classifyUserPortraitSaveIntent,
+    detectUserPortraitSaveIntent,
+    getUserPortraitReference,
+    saveUserPortraitReference,
+  } = await import('../src/date_mode.mjs');
   const { buildGroundedReplyPrompt } = await import('../src/reply_prompt.mjs');
   const { generateGroundedReply } = await import('../src/reply_pipeline.mjs');
   const { visionRecognize } = await import('../src/providers/vision.mjs');
@@ -1180,6 +1190,112 @@ try {
       scrubPhotoImpersonation('照片已经发给你了，好看吗？[STICKER:ping]', 1, { allowOwnPhotoRecall: allowRecallOpt }),
       '好看吗？',
       `R13: allowRecall=${allowRecallOpt} 必须拦截“照片已经发给你了”和 [STICKER:ping]，仅保留“好看吗？”`,
+    );
+  }
+
+  // ── 7g. 第五轮审查回归用例（R14–R16：显式授权保存/下载失败占位/呢语气词与！残留）──
+  // R14 (P1-1): 显式授权分类器覆盖全部拒绝/禁止/询问表达，绝不误覆盖
+  saveUserPortraitReference(1, f2PortraitBuf, 'image/jpeg');
+  for (const [phrase, expectedKind] of [
+    ['不要保存我的照片', 'deny'],
+    ['请勿存为我的照片', 'deny'],
+    ['你把它存为我的照片了吗？', 'question'],
+    ['禁止保存我的照片', 'deny'],
+    ['我不同意保存我的照片', 'deny'],
+    ['这不是我的形象照', 'deny'],
+    ['保存我的照片了吗？', 'question'],
+    ['不要保存我的照片，第二张也别存', 'deny'],
+    ['第一张不要保存我的照片', 'deny'],
+    ['这是我的照片，不用保存', 'deny'],
+  ]) {
+    assert.equal(classifyUserPortraitSaveIntent(phrase), expectedKind, `R14: 「${phrase}」应判为 ${expectedKind}`);
+    assert.equal(detectUserPortraitSaveIntent(phrase), false, `R14: 「${phrase}」不得放行保存`);
+    const r14Out = await handleInboundDateTurn({ companion, userText: phrase, inboundImages: r6Imgs });
+    assert.equal(r14Out.savedUserPortrait, false, `R14: 「${phrase}」绝不得覆盖原有形象照`);
+    assert.equal(Buffer.compare(readFileSync(getUserPortraitReference(1).fullPath), r6BaselineBytes), 0);
+  }
+  assert.equal(classifyUserPortraitSaveIntent('这是我的照片'), 'save');
+  assert.equal(classifyUserPortraitSaveIntent('请帮我保存第二张为我的形象照'), 'save');
+
+  // R15 (P1-2): 第 1 张图片下载失败时通过 enqueueOrRunTurn 保留占位序号，第 2/3 张绝不得前移为第 1 张
+  const flushedTurns = [];
+  __setTurnRunnerForTest(async t => { flushedTurns.push(t); });
+  try {
+    const r15Turn = (uText, img) => ({
+      companion, binding: {}, ctx: {}, botId: 'b', fromUser: 'u_r15', contextToken: 'tk', userText: uText, inboundImage: img,
+    });
+    enqueueOrRunTurn(r15Turn('[他发了一张图片，但下载失败]', null));
+    enqueueOrRunTurn(r15Turn('[他发了一张图片，内容：红色卡片]', { buffer: r6ImgA, mime: 'image/jpeg', identity: { isCompanionPhoto: false } }));
+    enqueueOrRunTurn(r15Turn('[他发了一张图片，内容：蓝绿卡片]', { buffer: r6ImgB, mime: 'image/jpeg', identity: { isCompanionPhoto: false } }));
+    enqueueOrRunTurn(r15Turn('第一张是我的照片，记住我的样子。', null));
+    await new Promise(resolve => setTimeout(resolve, 120));
+  } finally {
+    __setTurnRunnerForTest(null);
+  }
+  assert.equal(flushedTurns.length, 1, 'R15: 连发 4 条（含首图下载失败）应合并为一轮');
+  const r15MergedTurn = flushedTurns[0];
+  assert.equal(r15MergedTurn.inboundImageTotalCount, 3, 'R15: 下载失败占位必须计入总张数 3');
+  assert.deepEqual(r15MergedTurn.inboundImages.map(x => x.originalIndex), [1, 2, 3]);
+  assert.equal(r15MergedTurn.inboundImages[0].downloadFailed, true);
+
+  const r15Resolve1 = resolveTargetInboundImage(r15MergedTurn.inboundImages, '第一张是我的照片，记住我的样子。', {
+    totalCount: r15MergedTurn.inboundImageTotalCount,
+  });
+  assert.equal(r15Resolve1.status, 'download_failed', 'R15: 指定第 1 张下载失败图必须返回 download_failed，绝不移位选中第 2 张');
+
+  saveUserPortraitReference(1, f2PortraitBuf, 'image/jpeg');
+  const r15Date = await handleInboundDateTurn({
+    companion,
+    userText: r15MergedTurn.userText,
+    inboundImages: r15MergedTurn.inboundImages,
+    inboundImageTotalCount: r15MergedTurn.inboundImageTotalCount,
+  });
+  assert.equal(r15Date.savedUserPortrait, false, 'R15: 第 1 张下载失败时绝不得误存用户发送的第 2 张图片');
+  assert.equal(Buffer.compare(readFileSync(getUserPortraitReference(1).fullPath), r6BaselineBytes), 0);
+
+  const r15Wardrobe = await handleInboundWardrobeTurn({
+    companion,
+    userText: '第一张送你这件外套',
+    inboundImages: r15MergedTurn.inboundImages,
+    inboundImageTotalCount: r15MergedTurn.inboundImageTotalCount,
+    allowLlmIntent: false,
+  });
+  assert.equal(r15Wardrobe, null, 'R15: 衣橱指定第 1 张下载失败图同样拒绝错选第 2 张');
+
+  const r15Pick2 = await handleInboundDateTurn({
+    companion,
+    userText: '第二张是我的照片，记住我的样子',
+    inboundImages: r15MergedTurn.inboundImages,
+    inboundImageTotalCount: r15MergedTurn.inboundImageTotalCount,
+  });
+  assert.equal(r15Pick2.savedUserPortrait, true, 'R15: 指明第 2 张时必须精准保存原第 2 张');
+  assert.equal(Buffer.compare(readFileSync(getUserPortraitReference(1).fullPath), r6ImgA), 0);
+
+  // R16 (P2-1): 陈述句“呢”绕过与尾标“！”残留彻底修复（含 safeOutboundReply 串联）
+  for (const allowRecallOpt of [false, true]) {
+    for (const bad of [
+      '我刚拍的呢 [STICKER:ping]',
+      '照片已经发给你了呢 [STICKER:ping]',
+      '我刚拍的！[STICKER:ping]',
+    ]) {
+      assert.equal(
+        scrubPhotoImpersonation(bad, 1, { allowOwnPhotoRecall: allowRecallOpt }),
+        '嗯？',
+        `R16: 直接拦截失败「${bad}」(allowRecall=${allowRecallOpt})`,
+      );
+      assert.equal(
+        scrubPhotoImpersonation(safeOutboundReply(bad), 1, { allowOwnPhotoRecall: allowRecallOpt }),
+        '嗯？',
+        `R16: 串联 safeOutboundReply 后拦截失败「${bad}」(allowRecall=${allowRecallOpt})`,
+      );
+    }
+    assert.equal(
+      scrubPhotoImpersonation(safeOutboundReply('照片已经发给你了，好看吗？[STICKER:ping]'), 1, { allowOwnPhotoRecall: allowRecallOpt }),
+      '好看吗？',
+    );
+    assert.equal(
+      scrubPhotoImpersonation(safeOutboundReply('我刚拍了拍你的肩膀'), 1, { allowOwnPhotoRecall: allowRecallOpt }),
+      '我刚拍了拍你的肩膀',
     );
   }
 

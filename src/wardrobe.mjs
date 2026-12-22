@@ -652,7 +652,7 @@ export async function handleInboundWardrobeTurn({
   const targetResolution = hasInboundImage
     ? resolveTargetInboundImage(inboundImages, plainUserText, { totalCount: inboundImageTotalCount })
     : { status: 'empty', target: null, index: -1, requestedIndex: null, blockedByCompanionPhoto: false };
-  if (hasInboundImage && (targetResolution.status !== 'selected' || !targetResolution.target?.buffer)) return null;
+  if (hasInboundImage && (targetResolution.status !== 'selected' || targetResolution.target?.downloadFailed || !targetResolution.target?.buffer)) return null;
   const wardrobeText = stripCompanionPhotoTags(userText);
 
   if (!hasInboundImage) {

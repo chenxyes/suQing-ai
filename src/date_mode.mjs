@@ -922,29 +922,48 @@ export async function generateDatePhoto(companion, session = null, {
   };
 }
 
-const SAVE_PORTRAIT_POS_RE = /(?:这是我的照片|我的形象照|锁定我的照片|保存我的照片|存(?:成|为)?我的(?:照片|形象照)|合影用我这张|记住我的样子|本人照片)/;
-const SAVE_PORTRAIT_NEG_RE = /(?:(?:不要|别|不用|不必|先别|先不要|千万别|千万不要|别再|不再|不想|(?<!这)不是|(?<!是|还|要)不(?=(?:保存|存|锁定|记住))).{0,8}(?:保存|存|锁定|记住|当成?|作为|用.{0,4}(?:照片|形象照)|这是我的照片|我的照片|我的形象照|本人照片))|(?:(?:保存|存|锁定|记住).{0,6}(?:不了|算了|不要|别))|(?:都?(?:不要|别|不用)(?:保存|存)$)/;
+const PORTRAIT_SAVE_AUTH_RE = /(?:这是我的照片|我的形象照|锁定我的照片|保存我的照片|存(?:成|为)?我的(?:照片|形象照)|设为我的(?:照片|形象照)|合影用我这张|合照用我这张|记住我的样子|本人照片)/;
+const PORTRAIT_DENY_RE = /(?:(?:请勿|勿|禁止|严禁|不许|不准|不可|不可以|不得|不同意|不允许|不让|拒绝|反对|取消|先别|先不要|千万别|千万不要|别再|不再|不要|别|不用|不必|不想|不愿|不愿意|不打算|没打算|不是|并非|不算|(?<!是|还|要)不(?=(?:保存|存|锁定|记住|设为|记成))).{0,10}(?:保存|存成|存为|设为|记成|存|锁定|记住|当成?|作为|用.{0,4}(?:照片|形象照)|这是我的照片|我的照片|我的形象照|本人照片|形象照))|(?:(?:保存|存|锁定|记住|设为).{0,6}(?:不了|算了|不要|别))|(?:都?(?:不要|别|不用|请勿|禁止)(?:保存|存)$)/;
+const PORTRAIT_QUESTION_OR_NON_AUTH_RE = /[？?]$|(?:了吗|吗|嘛|么|了没|没|呢)[？?]?$|(?:有没有|是不是|能不能|可不可以|要不要|是否|怎么|为什么|啥时候|什么时候|如果|假如|要是|请问|问问|之前.{0,4}(?:保存|存)|上次.{0,4}(?:保存|存)|已经.{0,4}(?:保存|存))/;
+const PORTRAIT_STATUS_QUESTION_RE = /(?:存(?:了|成|为)?|保存|锁定|记住|设(?:为|成)?).{0,8}(?:了吗|了没|吗|没)[？?]?$/;
 const SAVE_PORTRAIT_HAS_ORDINAL_RE = /(?:倒数第|第\s*(?:\d+|[一二两三四五六七八九]?十[一二三四五六七八九]?|[零一二两三四五六七八九])\s*张|图\s*(?:\d+|[一二两三四五六七八九]?十[一二三四五六七八九]?|[零一二两三四五六七八九])|最后一张|最新那张|前面那张|前一张|上一张)/;
 
 /**
- * 独立判断本轮是否存在明确的“保存我的形象照”正面意图（否定/拒绝子句绝不误触落盘）。
+ * 显式授权分类器：区分明确保存授权（save）、拒绝（deny）、询问/状态确认（question）与无关（none）。
+ * 仅明确返回 'save' 时才允许执行形象照落盘覆盖。
  */
-export function detectUserPortraitSaveIntent(plainUserText = '') {
+export function classifyUserPortraitSaveIntent(plainUserText = '') {
   const text = String(plainUserText || '').trim();
-  if (!text) return false;
-  let positive = 0;
-  let unscopedNegated = 0;
-  for (const rawClause of text.split(/[，,。！？!?；;\n]+/)) {
-    const clause = rawClause.trim();
-    if (!clause) continue;
-    if (SAVE_PORTRAIT_NEG_RE.test(clause)) {
-      if (!SAVE_PORTRAIT_HAS_ORDINAL_RE.test(clause)) unscopedNegated++;
+  if (!text) return 'none';
+  const clauses = text.match(/[^，,。！？!?；;\n]+[，,。！？!?；;\n]*/g) || [text];
+  let saveCount = 0;
+  let scopedDeny = 0;
+  let unscopedDeny = 0;
+  let questionCount = 0;
+  for (const rawClause of clauses) {
+    const bare = rawClause.replace(/[，,。！!；;\s]+$/g, '').trim();
+    if (!bare) continue;
+    if (PORTRAIT_DENY_RE.test(bare)) {
+      if (SAVE_PORTRAIT_HAS_ORDINAL_RE.test(bare)) scopedDeny++;
+      else unscopedDeny++;
       continue;
     }
-    if (SAVE_PORTRAIT_POS_RE.test(clause)) positive++;
+    if (PORTRAIT_QUESTION_OR_NON_AUTH_RE.test(bare)) {
+      if (PORTRAIT_SAVE_AUTH_RE.test(bare) || PORTRAIT_STATUS_QUESTION_RE.test(bare)) {
+        questionCount++;
+      }
+      continue;
+    }
+    if (PORTRAIT_SAVE_AUTH_RE.test(bare)) saveCount++;
   }
-  if (unscopedNegated > 0) return false;
-  return positive > 0;
+  if (unscopedDeny > 0 || questionCount > 0) return unscopedDeny > 0 ? 'deny' : 'question';
+  if (saveCount > 0) return 'save';
+  if (scopedDeny > 0) return 'deny';
+  return 'none';
+}
+
+export function detectUserPortraitSaveIntent(plainUserText = '') {
+  return classifyUserPortraitSaveIntent(plainUserText) === 'save';
 }
 
 /**
@@ -1005,14 +1024,20 @@ export async function handleInboundDateTurn({
   const targetResolution = hasImage
     ? resolveTargetInboundImage(inboundImages, plainUserText, { totalCount: inboundImageTotalCount })
     : { status: 'empty', target: null, index: -1, requestedIndex: null, blockedByCompanionPhoto: false };
-  const wantsSavePortrait = detectUserPortraitSaveIntent(plainUserText);
+  const portraitSaveIntent = classifyUserPortraitSaveIntent(plainUserText);
+  const wantsSavePortrait = portraitSaveIntent === 'save';
   if (!wardrobeHandled && hasImage && wantsSavePortrait) {
     if (targetResolution.status === 'blocked_companion') {
       contextNote = [
         contextNote,
         '【系统提示：对方刚刚想保存的这张照片经核验是你自己之前的照片，系统已保护原有本人形象照未覆盖；请自然提醒他刚才那张是你的照片，让他单独发一张他自己的清晰正脸照再保存。】',
       ].filter(Boolean).join('\n');
-    } else if (targetResolution.status !== 'selected' || !targetResolution.target?.buffer) {
+    } else if (targetResolution.status === 'download_failed') {
+      contextNote = [
+        contextNote,
+        '【系统提示：对方指定要保存的那一张照片未能成功下载，系统已保护原有本人形象照未覆盖；请自然提醒他刚才那张图没加载出来，让他重新发一遍再保存。】',
+      ].filter(Boolean).join('\n');
+    } else if (targetResolution.status !== 'selected' || targetResolution.target?.downloadFailed || !targetResolution.target?.buffer) {
       contextNote = [
         contextNote,
         '【系统提示：未能明确对应到你要保存的那一张照片（序号超出范围、未在当前保留列表或存在歧义），系统已保护原有本人形象照未覆盖；请自然请他只单独发那一张清晰的本人正面照过来再保存。】',
@@ -1032,7 +1057,8 @@ export async function handleInboundDateTurn({
   } else if (
     !wardrobeHandled
     && !allCompanionPhotos
-    && ((hasImage && targetResolution.status === 'selected' && targetResolution.target?.buffer)
+    && portraitSaveIntent === 'none'
+    && ((hasImage && targetResolution.status === 'selected' && !targetResolution.target?.downloadFailed && targetResolution.target?.buffer)
       || (!hasImage && /\[他发了一张图片/.test(externalVisionText)))
   ) {
     const cloud = detectCloudDatePhotoContext(externalVisionText, plainUserText);

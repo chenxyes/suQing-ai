@@ -430,9 +430,14 @@ export function __setTurnRunnerForTest(fn) { _turnRunner = typeof fn === 'functi
 // COALESCE 关闭时退回老行为：直接处理（仍用 inflightUsers 防同一用户并发回复）。
 export function enqueueOrRunTurn(turn) {
   const fromUser = turn.fromUser;
-  const incomingImgs = Array.isArray(turn.inboundImages)
+  const rawImgs = Array.isArray(turn.inboundImages)
     ? turn.inboundImages
     : (turn.inboundImage ? [turn.inboundImage] : []);
+  const incomingImgs = rawImgs.length > 0
+    ? rawImgs
+    : (/^\[他发了一张图片(?:，但下载失败)?\]$/.test(String(turn.userText || '').trim())
+        ? [{ buffer: null, mime: null, downloadFailed: true, identity: { isCompanionPhoto: false, matched: false, downloadFailed: true } }]
+        : []);
   if (!COALESCE_ENABLED) {
     if (inflightUsers.has(fromUser)) { log('info', `[Bot] 已有回复进行中，跳过 user=${fromUser}`); return; }
     const merged = mergeInboundImageBursts([], incomingImgs, { maxKeep: 0, incomingTotal: turn.inboundImageTotalCount ?? null });
@@ -661,10 +666,12 @@ export async function handleMessage(rawMsg, botContext = {}) {
           }
         } else {
           log('warn', `[Bot] 入站图片无可用下载地址 imageItemKeys=${Object.keys(msg.imageItem || {}).join(',')}`);
+          inboundImage = { buffer: null, mime: null, downloadFailed: true, identity: { isCompanionPhoto: false, matched: false, downloadFailed: true } };
           userText = '[他发了一张图片]';
         }
       } catch (imgErr) {
         log('warn', `[Bot] 入站图片下载/解密失败: ${imgErr.message}`);
+        inboundImage = { buffer: null, mime: null, downloadFailed: true, identity: { isCompanionPhoto: false, matched: false, downloadFailed: true } };
         userText = '[他发了一张图片，但下载失败]';
       } finally {
         endPreprocess(msg.fromUser);
