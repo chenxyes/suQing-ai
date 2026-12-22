@@ -124,23 +124,26 @@ function getModelFor(entry) {
 }
 
 // 通用 OpenAI-Compatible vision call —— 国内大模型几乎都遵循这套格式
-async function openaiCompatVision({ baseURL, apiKey, model, dataUrl, prompt, signal }) {
+async function openaiCompatVision({ baseURL, apiKey, model, dataUrl, images = null, prompt, temperature, maxTokens, signal }) {
+  const imageList = Array.isArray(images) && images.length > 0 ? images : [{ dataUrl }];
+  const body = {
+    model,
+    messages: [
+      {
+        role: 'user',
+        content: [
+          ...imageList.map(img => ({ type: 'image_url', image_url: { url: img.dataUrl } })),
+          { type: 'text', text: prompt || buildVisionPrompt('chat') },
+        ],
+      },
+    ],
+    temperature: Number.isFinite(temperature) ? temperature : 0.3,
+  };
+  if (Number.isFinite(maxTokens) && maxTokens > 0) body.max_tokens = maxTokens;
   const resp = await fetch(`${baseURL}/chat/completions`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model,
-      messages: [
-        {
-          role: 'user',
-          content: [
-            { type: 'image_url', image_url: { url: dataUrl } },
-            { type: 'text', text: prompt || buildVisionPrompt('chat') },
-          ],
-        },
-      ],
-      temperature: 0.3,
-    }),
+    body: JSON.stringify(body),
     signal: signal || AbortSignal.timeout(30_000),
   });
   if (!resp.ok) throw new Error(`Vision HTTP ${resp.status}: ${(await resp.text()).slice(0, 200)}`);
@@ -148,7 +151,22 @@ async function openaiCompatVision({ baseURL, apiKey, model, dataUrl, prompt, sig
   return (data.choices?.[0]?.message?.content || '').trim();
 }
 
-async function anthropicVision({ apiKey, model, base64, mimeType, prompt, signal }) {
+async function anthropicVision({ apiKey, model, base64, mimeType, images = null, prompt, temperature, maxTokens, signal }) {
+  const imageList = Array.isArray(images) && images.length > 0 ? images : [{ base64, mimeType }];
+  const body = {
+    model,
+    max_tokens: Number.isFinite(maxTokens) && maxTokens > 0 ? maxTokens : 450,
+    messages: [
+      {
+        role: 'user',
+        content: [
+          ...imageList.map(img => ({ type: 'image', source: { type: 'base64', media_type: img.mimeType, data: img.base64 } })),
+          { type: 'text', text: prompt || buildVisionPrompt('chat') },
+        ],
+      },
+    ],
+  };
+  if (Number.isFinite(temperature)) body.temperature = temperature;
   const resp = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: {
@@ -156,19 +174,7 @@ async function anthropicVision({ apiKey, model, base64, mimeType, prompt, signal
       'anthropic-version': '2023-06-01',
       'content-type': 'application/json',
     },
-    body: JSON.stringify({
-      model,
-      max_tokens: 450,
-      messages: [
-        {
-          role: 'user',
-          content: [
-            { type: 'image', source: { type: 'base64', media_type: mimeType, data: base64 } },
-            { type: 'text', text: prompt || buildVisionPrompt('chat') },
-          ],
-        },
-      ],
-    }),
+    body: JSON.stringify(body),
     signal: signal || AbortSignal.timeout(30_000),
   });
   if (!resp.ok) throw new Error(`Anthropic vision HTTP ${resp.status}: ${(await resp.text()).slice(0, 200)}`);
@@ -182,35 +188,69 @@ function isQuotaLikeError(err) {
   return /429|rate.?limit|quota|insufficient|exceed|too.?many.?request|余额不足|超限|配额|限额|账户余额|资源已耗尽/.test(msg);
 }
 
-async function callVisionWithProvider(name, base64, dataUrl, mimeType, imageSize, prompt) {
+function normalizeVisionImages(imageBuffer, mimeType = 'image/jpeg', extraImages = []) {
+  const list = [{ buffer: imageBuffer, mimeType }];
+  if (Array.isArray(extraImages)) {
+    for (const item of extraImages) {
+      if (Buffer.isBuffer(item?.buffer) && item.buffer.length > 0) {
+        list.push({ buffer: item.buffer, mimeType: item.mimeType || item.mime || 'image/jpeg' });
+      }
+    }
+  }
+  return list.map(item => {
+    const base64 = item.buffer.toString('base64');
+    return { mimeType: item.mimeType, base64, dataUrl: `data:${item.mimeType};base64,${base64}` };
+  });
+}
+
+async function callVisionWithProvider(name, images, imageSize, prompt, opts = {}) {
   const entry = REGISTRY[name];
   if (!entry) throw new Error(`未知 vision provider: ${name}`);
   const apiKey = getApiKeyForEntry(entry);
   if (!apiKey) throw new Error(`${entry.apiKeyEnv || name} 未配置`);
   const model = getModelFor(entry);
   if (!model) throw new Error(`${entry.label || name} 未指定模型`);
-  log('debug', `[vision] provider=${name} model=${model} size=${imageSize}`);
+  const signal = opts?.signal || (opts?.timeoutMs ? AbortSignal.timeout(opts.timeoutMs) : undefined);
+  log('debug', `[vision] provider=${name} model=${model} size=${imageSize} count=${images.length}`);
   if (entry.kind === 'anthropic-native') {
-    return await anthropicVision({ apiKey, model, base64, mimeType, prompt });
+    return await anthropicVision({
+      apiKey, model, images, prompt,
+      temperature: opts?.temperature, maxTokens: opts?.maxTokens, signal,
+    });
   }
-  return await openaiCompatVision({ baseURL: entry.baseURL, apiKey, model, dataUrl, prompt });
+  return await openaiCompatVision({
+    baseURL: entry.baseURL, apiKey, model, images, prompt,
+    temperature: opts?.temperature, maxTokens: opts?.maxTokens, signal,
+  });
 }
 
 export async function visionRecognize(imageBuffer, mimeType = 'image/jpeg', opts = {}) {
   const name = getActiveProviderName();
   if (!REGISTRY[name]) {
     log('error', `[vision] 未知 VISION_PROVIDER=${name}`);
+    if (opts?.throwOnError) throw new Error(`未知 VISION_PROVIDER=${name}`);
     return '[图片识别失败]';
   }
-  const base64 = imageBuffer.toString('base64');
-  const dataUrl = `data:${mimeType};base64,${base64}`;
+  const images = normalizeVisionImages(imageBuffer, mimeType, opts?.extraImages);
+  const totalSize = imageBuffer.length + (Array.isArray(opts?.extraImages)
+    ? opts.extraImages.reduce((acc, item) => acc + (Buffer.isBuffer(item?.buffer) ? item.buffer.length : 0), 0)
+    : 0);
   const prompt = typeof opts?.prompt === 'string' && opts.prompt.trim()
     ? opts.prompt.trim()
     : buildVisionPrompt(opts?.mode);
 
   try {
-    if (name === 'custom') return await customVision(imageBuffer, mimeType, { prompt, timeoutMs: opts?.timeoutMs || 55_000 });
-    return await callVisionWithProvider(name, base64, dataUrl, mimeType, imageBuffer.length, prompt);
+    if (name === 'custom') {
+      return await customVision(imageBuffer, mimeType, {
+        prompt,
+        extraImages: opts?.extraImages,
+        temperature: opts?.temperature,
+        maxTokens: opts?.maxTokens,
+        signal: opts?.signal,
+        timeoutMs: opts?.timeoutMs || 55_000,
+      });
+    }
+    return await callVisionWithProvider(name, images, totalSize, prompt, opts);
   } catch (err) {
     // v1.10.26: 限额类错误 → 自动 fallback 到 VISION_FALLBACK_PROVIDER（默认 minimax）
     const fallbackName = (process.env.VISION_FALLBACK_PROVIDER || 'minimax').toLowerCase();
@@ -218,17 +258,19 @@ export async function visionRecognize(imageBuffer, mimeType = 'image/jpeg', opts
     if (isQuota && fallbackName && fallbackName !== name && REGISTRY[fallbackName]) {
       log('warn', `[vision] 主 provider=${name} 触发限额/配额错误 (${String(err.message).slice(0, 120)}) → fallback ${fallbackName}`);
       try {
-        const result = await callVisionWithProvider(fallbackName, base64, dataUrl, mimeType, imageBuffer.length, prompt);
+        const result = await callVisionWithProvider(fallbackName, images, totalSize, prompt, opts);
         log('info', `[vision] fallback ${fallbackName} 成功`);
         return result;
       } catch (err2) {
         log('error', `[vision] fallback ${fallbackName} 也失败: ${err2.message}`);
+        if (opts?.throwOnError) throw err2;
       }
     } else if (!isQuota) {
       log('error', `[vision] 失败 (非限额类，不 fallback): ${err.message}`);
     } else {
       log('error', `[vision] 限额但无可用 fallback (config=${fallbackName}, active=${name}): ${err.message}`);
     }
+    if (opts?.throwOnError) throw err;
     return '[图片识别失败]';
   }
 }

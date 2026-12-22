@@ -237,10 +237,13 @@ export function scrubConflictRedline(reply, arcState = 'normal', companionId = n
 // ※ 人称区分是命门：用户先发图、她说"你刚拍的？"是合法引用，绝不能拦——
 //   lookbehind 排除 你/他/她/谁，只拦第一人称声称。
 const PHOTO_IMPERSONATION_RE = /(?<![你他她谁])就?(?:刚刚?|刚才)拍的|我(?:刚刚?|刚才|自己)?拍的|拍了一?张(?:给你|发你)?|给你拍了|[发给]你看看?我拍/;
+const PHOTO_IMPERSONATION_RECALL_RE = /(?<![你他她谁])就?(?:刚刚?|刚才)拍的|我(?:刚刚?|刚才)拍的|拍了一?张(?:给你|发你)?|给你拍了|[发给]你看看?我拍/;
 
-export function scrubPhotoImpersonation(reply, companionId = null) {
+export function scrubPhotoImpersonation(reply, companionId = null, opts = {}) {
   if (typeof reply !== 'string' || !reply) return reply;
-  if (!PHOTO_IMPERSONATION_RE.test(reply)) return reply;   // 快速路径：无声称零开销
+  const allowRecall = Boolean(opts?.allowOwnPhotoRecall) && !/\[STICKER:[^\]]*\]/.test(reply);
+  const pattern = allowRecall ? PHOTO_IMPERSONATION_RECALL_RE : PHOTO_IMPERSONATION_RE;
+  if (!pattern.test(reply)) return reply;   // 快速路径：无声称零开销
   try {
     const segs = reply.split('||');
     const kept = [];
@@ -250,8 +253,8 @@ export function scrubPhotoImpersonation(reply, companionId = null) {
       // 动作 1（命中即全回复执行）：剥全部表情标记——表情绝不冒充照片
       let seg = raw.replace(/\[STICKER:[^\]]*\]/g, () => { stickerStripped++; return ''; });
       // 动作 2（保守清洗）：只移除声称短语本身，段内其余内容保留
-      while (PHOTO_IMPERSONATION_RE.test(seg)) {
-        seg = seg.replace(PHOTO_IMPERSONATION_RE, '');
+      while (pattern.test(seg)) {
+        seg = seg.replace(pattern, '');
         phraseHits++;
         if (phraseHits > 20) break;   // 防御性上限
       }

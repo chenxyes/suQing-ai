@@ -16,7 +16,12 @@ import { usesGroundedReplies, generateGroundedReply } from './reply_pipeline.mjs
 
 import { availabilityWindowForReply, preserveAvailabilityWindow, reviewPressureTail } from './pressure_tail.mjs';
 import { log } from './logger.mjs';
-import { generateReply, embedTextWithDescriptor, recognizeImage } from './ai.mjs';
+import { generateReply, embedTextWithDescriptor } from './ai.mjs';
+import {
+  recognizeInboundImageForCompanion,
+  extractInboundPhotoIdentity,
+  buildInboundPhotoIdentityHint,
+} from './photo_identity.mjs';
 import { isChatFallback } from './chat_response.mjs';
 import {
   recallMemoriesHybrid, touchRecalledMemories, getUserProfileForRecall, getConversationContext,
@@ -71,13 +76,21 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
   if (rawText.length > 2000) throw new Error('userText 过长（>2000）');
 
   let text = rawText;
-  if (!probe && Array.isArray(inboundImages) && inboundImages.length > 0 && !/\[他发了一张图片/.test(text)) {
+  if (!probe && Array.isArray(inboundImages) && inboundImages.length > 0 && !/\[他发(?:了一张图片|回了一张|了一张你的照片|了一张你本人的|了一张你和他的合照)/.test(text)) {
     const img = inboundImages[inboundImages.length - 1];
-    let visionDesc = '';
-    try { visionDesc = await recognizeImage(img.buffer, img.mime || 'image/jpeg'); } catch { /* fail-open */ }
-    const imgTag = visionDesc ? `[他发了一张图片，内容：${visionDesc}]` : '[他发了一张图片]';
+    let recognized = null;
+    try {
+      recognized = await recognizeInboundImageForCompanion({
+        companion,
+        imageBuffer: img.buffer,
+        mimeType: img.mime || 'image/jpeg',
+      });
+    } catch { /* fail-open */ }
+    if (recognized?.identity) img.identity = recognized.identity;
+    const imgTag = recognized?.userTag || '[他发了一张图片]';
     text = text ? `${imgTag}\n${text}` : imgTag;
   }
+  const inboundPhotoIdentity = extractInboundPhotoIdentity(inboundImages);
 
   // Cancellation must take effect even when sleep blocks a reply.
   if (isBehaviorEnabled()) {
@@ -285,6 +298,7 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
     if (acceptConfession) systemPrompt += '\n\n【★★ 他向你告白】必须接住。不能拒绝，不能转移话题。多条 || 分段。';
     if (innerRes?.thought) systemPrompt += buildInnerOsHint(innerRes.thought, { behaviorPlan });
     if (behaviorOn && !behaviorPlan) systemPrompt += arcCtx.directive || '';
+    if (inboundPhotoIdentity) systemPrompt += `\n\n${buildInboundPhotoIdentityHint(inboundPhotoIdentity)}`;
     return systemPrompt;
   }
 
@@ -309,7 +323,7 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
       : grounded ? (await generateGroundedReply({ companion, userText: text, history,
         memories, userProfile, behaviorPlan, arcState: arcCtx.arcState, probe, channel: 'web',
         personaFacts, preferences, dailySchedule, shapingHint, wardrobeHint, presenceHint, dateModeHint,
-        dateSession: dateOutcome?.activeSession || null, relationshipEvent, photoState,
+        dateSession: dateOutcome?.activeSession || null, relationshipEvent, photoState, inboundPhotoIdentity,
       })).reply : await generateReply(systemPrompt, history, text, {
       temperature: companion.temperature,
       max_tokens: companion.max_tokens,
@@ -329,7 +343,7 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
   }
   reply = safeOutboundReply(reply);
   if (behaviorOn) reply = scrubConflictRedline(reply, arcCtx.arcState, probe ? null : companion.id);
-  reply = scrubPhotoImpersonation(reply, companion.id);   // #281：playground 无照片链路，同罩
+  reply = scrubPhotoImpersonation(reply, companion.id, { allowOwnPhotoRecall: Boolean(inboundPhotoIdentity) });   // #281：playground 无照片链路，同罩
 
   reply = await reviewPressureTail(reply, { enabled: !grounded && companion.no_pressure, userText: text, safetyLevel: userMsgSafetyLevel });
   reply = preserveAvailabilityWindow(reply, availability);

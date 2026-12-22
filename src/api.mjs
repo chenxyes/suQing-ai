@@ -197,6 +197,7 @@ import {
   createPendingBindSession, getPendingBindSession,
   findCurrentCompanionForAccount, ensureCompanionBot,
   deleteCompanionForAccount, deleteCompanionAlbum,
+  deletePhotoFingerprintsByKind,
   getMemoriesV2, patchMemory, softDeleteMemory, archiveMemory, isCompanionOwnedByAccount,
   listCompanionFeedItems, getSurfState,
   listSocialDrafts, getSocialDraftById, updateSocialDraft, listSocialReplyLogs, getSocialAutonomyState,
@@ -2190,6 +2191,7 @@ router.post('/companions/:id/avatar/select-preset', requireAuth, async (req, res
   if (!existsSync(path.join(AVATAR_DIR, fileName))) return err(res, '该预设不存在', 404);
   const avatarUrl = `/avatars/preset/${fileName}`;
   patchCompanion(id, { avatar_url: avatarUrl });
+  try { deletePhotoFingerprintsByKind(id, 'avatar'); } catch { /* fail-open */ }
   log('info', `[Avatar] companion=${id} 选用预设 ${fileName}`);
   return ok(res, { avatar_url: avatarUrl });
 });
@@ -2244,6 +2246,7 @@ router.post('/companions/:id/avatar/from-url', requireAuth, async (req, res) => 
     try { unlinkSync(tmpPath); } catch {}
     const avatarUrl = `/avatars/${outName}`;
     patchCompanion(id, { avatar_url: avatarUrl });
+    try { deletePhotoFingerprintsByKind(id, 'avatar'); } catch { /* fail-open */ }
     log('info', `[Avatar] from-url 完成 companion=${id} → ${avatarUrl}`);
     return ok(res, { avatar_url: avatarUrl });
   } catch (e) {
@@ -2300,6 +2303,7 @@ router.post('/companions/:id/avatar', requireAuth, async (req, res) => {
 
   const avatarUrl = `/avatars/${outName}`;
   patchCompanion(id, { avatar_url: avatarUrl });
+  try { deletePhotoFingerprintsByKind(id, 'avatar'); } catch { /* fail-open */ }
   log('info', `[Avatar] companion=${id} 上传完成 → ${avatarUrl}`);
   return ok(res, { avatar_url: avatarUrl });
 });
@@ -2951,7 +2955,8 @@ router.post('/companions/:id/playground-chat',
       if (!m) return err(res, '图片格式无效（支持 JPG / PNG / WebP）', 400);
       const buf = Buffer.from(m[2].replace(/\s+/g, ''), 'base64');
       if (buf.length > 8 * 1024 * 1024) return err(res, '图片大小需在 8MB 以内', 400);
-      if (buf.length >= 64) inboundImages.push({ buffer: buf, mime: m[1].toLowerCase() });
+      const mime = m[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : m[1].toLowerCase();
+      if (buf.length >= 64) inboundImages.push({ buffer: buf, mime });
     }
     try {
       const { playgroundChat } = await import('./playground.mjs');

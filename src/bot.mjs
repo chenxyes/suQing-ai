@@ -13,7 +13,7 @@ import { usesGroundedReplies, generateGroundedReply } from './reply_pipeline.mjs
 import { availabilityWindowForReply, preserveAvailabilityWindow, reviewPressureTail } from './pressure_tail.mjs';
 import { parseMessage, sendTextMessage, sendTyping, sendMessageItem, rememberContextToken, peekSendQuota } from './ilink.mjs';
 import { stripCurrentTurnFromHistory, isProtocolDuplicate } from './inbound_dedup.mjs';   // v1.21.4 #279
-import { generateReply, generateReplyWithTools, recognizeImage, embedTextWithDescriptor } from './ai.mjs';
+import { generateReply, generateReplyWithTools, embedTextWithDescriptor } from './ai.mjs';
 import { isChatFallback } from './chat_response.mjs';
 import { downloadInboundVoiceToMp3 } from './voice_inbound.mjs';
 import { analyzeVoiceWithQwen } from './voice_emotion.mjs';
@@ -72,6 +72,13 @@ import { matchesAlbumPose, detectPhotoIntentSmart, detectPhotoPromise, hasUnsafe
 import { detectMinorSmart, activateSafeMode } from './minor_guard.mjs';
 import { getPhotoLimits, getPhotoGateState, planPhotoMessage } from './photo_planner.mjs';
 import { sendCompanionPhoto } from './photo_sender.mjs';
+import {
+  recognizeInboundImageForCompanion,
+  stripInboundImageTags,
+  extractInboundPhotoIdentity,
+  buildInboundPhotoIdentityHint,
+  mergeInboundImageBursts,
+} from './photo_identity.mjs';
 import { recordUserReplied } from './proactive_engine.mjs';
 import { updateEventsFromTurn } from './event_memory.mjs';
 import { buildOpenLoopsHint } from './open_loops.mjs';
@@ -423,18 +430,32 @@ export function __setTurnRunnerForTest(fn) { _turnRunner = typeof fn === 'functi
 // COALESCE 关闭时退回老行为：直接处理（仍用 inflightUsers 防同一用户并发回复）。
 export function enqueueOrRunTurn(turn) {
   const fromUser = turn.fromUser;
-  const incomingImgs = Array.isArray(turn.inboundImages)
+  const rawImgs = Array.isArray(turn.inboundImages)
     ? turn.inboundImages
     : (turn.inboundImage ? [turn.inboundImage] : []);
+  const incomingImgs = rawImgs.length > 0
+    ? rawImgs
+    : (/^\[他发了一张图片(?:，但下载失败)?\]$/.test(String(turn.userText || '').trim())
+        ? [{ buffer: null, mime: null, downloadFailed: true, identity: { isCompanionPhoto: false, matched: false, downloadFailed: true } }]
+        : []);
   if (!COALESCE_ENABLED) {
     if (inflightUsers.has(fromUser)) { log('info', `[Bot] 已有回复进行中，跳过 user=${fromUser}`); return; }
-    _turnRunner({ ...turn, inboundImages: incomingImgs }).catch(e => log('error', `[Bot] processUserTurn 异常: ${e.message}`));
+    const merged = mergeInboundImageBursts([], incomingImgs, { maxKeep: 0, incomingTotal: turn.inboundImageTotalCount ?? null });
+    _turnRunner({ ...turn, inboundImages: merged.inboundImages, inboundImageTotalCount: merged.totalCount }).catch(e => log('error', `[Bot] processUserTurn 异常: ${e.message}`));
     return;
   }
   let b = pendingBursts.get(fromUser);
-  if (!b) { b = { parts: [], inboundImages: [], firstAt: Date.now(), timer: null, turn }; pendingBursts.set(fromUser, b); }
+  if (!b) { b = { parts: [], inboundImages: [], inboundImageTotalCount: 0, firstAt: Date.now(), timer: null, turn }; pendingBursts.set(fromUser, b); }
   b.parts.push(turn.userText);
-  if (incomingImgs.length) b.inboundImages.push(...incomingImgs.slice(-2));
+  if (incomingImgs.length) {
+    const merged = mergeInboundImageBursts(b.inboundImages, incomingImgs, {
+      maxKeep: 4,
+      previousTotal: b.inboundImageTotalCount,
+      incomingTotal: turn.inboundImageTotalCount ?? null,
+    });
+    b.inboundImages = merged.inboundImages;
+    b.inboundImageTotalCount = merged.totalCount;
+  }
   b.turn = turn;  // 留最新一条的 ctx / contextToken / companion
   if (b.timer) clearTimeout(b.timer);
   const remaining = COALESCE_MAX_WAIT_MS - (Date.now() - b.firstAt);
@@ -473,7 +494,13 @@ function flushBurst(fromUser) {
   const userText = b.parts.length <= 1 ? (b.parts[0] || '') : b.parts.join('\n');
   if (b.parts.length > 1) log('info', `[Bot] coalesce flush: user=${fromUser} 合并 ${b.parts.length} 条 → 一次回复`);
   // #279: parts 原文随 turn 传下去——回复段要用它把"本轮已在 userText 里的消息"从 history 尾部剔掉
-  _turnRunner({ ...b.turn, userText, userParts: [...b.parts], inboundImages: [...(b.inboundImages || [])] }).catch(e => log('error', `[Bot] flush 异常: ${e.message}`));
+  _turnRunner({
+    ...b.turn,
+    userText,
+    userParts: [...b.parts],
+    inboundImages: [...(b.inboundImages || [])],
+    inboundImageTotalCount: b.inboundImageTotalCount || (b.inboundImages || []).length,
+  }).catch(e => log('error', `[Bot] flush 异常: ${e.message}`));
 }
 
 // 防重放：记录已处理的 msgId（内存）
@@ -627,13 +654,24 @@ export async function handleMessage(rawMsg, botContext = {}) {
         if (downloaded?.buffer?.length) {
           inboundImage = { buffer: downloaded.buffer, mime: downloaded.mime || 'image/jpeg' };
           log('info', `[Bot] 入站图片下载成功 bytes=${downloaded.buffer.length} mime=${inboundImage.mime} decrypted=${downloaded.decrypted}`);
-          userText = `[他发了一张图片，内容：${await recognizeImage(downloaded.buffer, inboundImage.mime)}]`;
+          const recognized = await recognizeInboundImageForCompanion({
+            companion,
+            imageBuffer: downloaded.buffer,
+            mimeType: inboundImage.mime,
+          });
+          inboundImage.identity = recognized.identity;
+          userText = recognized.userTag;
+          if (recognized.identity?.isCompanionPhoto) {
+            log('info', `[PhotoIdentity] 识别出伴侣照片 companion=${companion.id} method=${recognized.identity.method} subject=${recognized.identity.subjectMode} photoId=${recognized.identity.photoId || 'none'}`);
+          }
         } else {
           log('warn', `[Bot] 入站图片无可用下载地址 imageItemKeys=${Object.keys(msg.imageItem || {}).join(',')}`);
+          inboundImage = { buffer: null, mime: null, downloadFailed: true, identity: { isCompanionPhoto: false, matched: false, downloadFailed: true } };
           userText = '[他发了一张图片]';
         }
       } catch (imgErr) {
         log('warn', `[Bot] 入站图片下载/解密失败: ${imgErr.message}`);
+        inboundImage = { buffer: null, mime: null, downloadFailed: true, identity: { isCompanionPhoto: false, matched: false, downloadFailed: true } };
         userText = '[他发了一张图片，但下载失败]';
       } finally {
         endPreprocess(msg.fromUser);
@@ -787,8 +825,13 @@ export function executeWechatAlbumCall({ call, source, companion, job, userText,
 
 // v1.10.53: 单轮回复处理（photo-intent + 文本回复管线）。由 burst flush 合并后调用，
 // COALESCE 关闭时直接调用。msg 为 shim，保留移植代码里的 msg.fromUser/.contextToken 写法。
-async function processUserTurn({ companion, binding, ctx, botId, fromUser, contextToken, triggerMessageId, userText, userParts = null, inboundImages = [], _mergeDepth = 0 }) {
+async function processUserTurn({ companion, binding, ctx, botId, fromUser, contextToken, triggerMessageId, userText, userParts = null, inboundImages = [], inboundImageTotalCount = null, _mergeDepth = 0 }) {
   const inputStartedAt = Date.now();
+  const currentImageTotal = Math.max(
+    Number(inboundImageTotalCount) || 0,
+    ...(Array.isArray(inboundImages) ? inboundImages.map(img => Number(img?.originalIndex) || 0) : []),
+    Array.isArray(inboundImages) ? inboundImages.length : 0,
+  );
   const msg = { fromUser, contextToken, msgId: triggerMessageId };
   if (isBehaviorEnabled()) {
     try { observeBehaviorInput(companion.id, userText); }
@@ -818,7 +861,13 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     // ── 数字衣橱：发图送礼/试穿/下单/换穿识别（fail-open，绝不阻断正常对话）──
     let wardrobeOutcome = null;
     try {
-      wardrobeOutcome = await handleInboundWardrobeTurn({ companion, userText, inboundImages, recentMessages });
+      wardrobeOutcome = await handleInboundWardrobeTurn({
+        companion,
+        userText,
+        inboundImages,
+        inboundImageTotalCount: currentImageTotal,
+        recentMessages,
+      });
       if (wardrobeOutcome?.item) {
         log('info', `[Wardrobe] intent=${wardrobeOutcome.intent} companion=${companion.id} item=#${wardrobeOutcome.item.id} "${wardrobeOutcome.item.name}" status=${wardrobeOutcome.item.status}`);
       }
@@ -833,6 +882,7 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
         companion,
         userText,
         inboundImages,
+        inboundImageTotalCount: currentImageTotal,
         wardrobeHandled: !!wardrobeOutcome?.item,
       });
       if (dateOutcome?.activeSession) {
@@ -850,13 +900,17 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
       || dateOutcome?.triggerCyberPhoto
       || dateOutcome?.triggerDatePhoto,
     );
+    const inboundPhotoIdentity = extractInboundPhotoIdentity(inboundImages, { totalCount: currentImageTotal });
     const albumContext = canUseAlbum && !hasDedicatedPhotoFlow
       ? buildAlbumToolContext({ companion, scope: job, recentMessages, activeDateSession: dateOutcome?.activeSession })
       : null;
     const enableAlbumTools = !!albumContext?.hasAnyAlbumPhoto;
     // v1.10.38: regex fast path + LLM 兜底。regex 命中 strong → 直接 strong；
     // 不命中 → LLM 二分类（轻量短 token）兜底，终结 regex 漏识别循环。
-    const photoIntent = enableAlbumTools ? { type: 'none' } : await detectPhotoIntentSmart(userText, getRecentHistory(msg.fromUser, botId, 6));
+    const textForPhotoIntent = stripInboundImageTags(userText);
+    const photoIntent = (enableAlbumTools || (!textForPhotoIntent && (inboundImages.length > 0 || /^\[他发了一张图片/.test(userText))))
+      ? { type: 'none', reason: '' }
+      : await detectPhotoIntentSmart(textForPhotoIntent, getRecentHistory(msg.fromUser, botId, 6));
     if (photoIntent.type === 'weak_photo_context') {
       log('debug', `[Bot] weak photo context companion=${companion.id} reason=${photoIntent.reason}`);
     }
@@ -1185,6 +1239,9 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
           }
         }
       }
+      if (inboundPhotoIdentity) {
+        systemPrompt += `\n\n${buildInboundPhotoIdentityHint(inboundPhotoIdentity)}`;
+      }
       return systemPrompt;
     }
 
@@ -1229,7 +1286,7 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
         return generateGroundedReply({ companion, userText, history, memories, userProfile, behaviorPlan,
           arcState: arcCtx.arcState, accountId: binding.account_id || null, channel: 'wechat',
           personaFacts, preferences, dailySchedule, shapingHint, wardrobeHint, presenceHint, dateModeHint,
-          dateSession: dateOutcome?.activeSession || null, relationshipEvent, albumTools,
+          dateSession: dateOutcome?.activeSession || null, relationshipEvent, albumTools, inboundPhotoIdentity,
           photoState: outcome ? { ...photoState, albumToolOutcome: outcome.status, albumResult: outcome.toolResult } : photoState });
       }
       const params = {
@@ -1292,7 +1349,7 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
       reply = scrubConflictRedline(reply, arcCtx.arcState, companion.id);
       // 相册重发和查进度补发也会进入文字回复链，只有本轮实际送达才豁免。
       if (!turnAlbumOutcomes.some(o => o.status === 'delivered')) {
-        reply = scrubPhotoImpersonation(reply, companion.id);
+        reply = scrubPhotoImpersonation(reply, companion.id, { allowOwnPhotoRecall: Boolean(inboundPhotoIdentity) });
       }
       // #317 四档身体事件出站闸（v1.22 PR-L1 升级为「档案即事实源」）：severe/自伤无条件拦 /
       // diagnosed（我感冒了/姨妈来了）无 life_state 档案则拦 / symptom-only / transient 放行。
@@ -1344,13 +1401,18 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
         pendingBursts.delete(fromUser);
         const _merged = [userText, ..._pend.parts].join('\n');
         const _mergedParts = [...(Array.isArray(userParts) && userParts.length ? userParts : [userText]), ..._pend.parts];
-        const _mergedImages = [...(Array.isArray(inboundImages) ? inboundImages : []), ...(_pend.inboundImages || [])].slice(-4);
-        log('info', `[Bot] 发送前二次合并：生成期间又收到 ${_pend.parts.length} 条（附带图片 ${_mergedImages.length} 张） → 合并重回 companion=${companion.id} depth=${_mergeDepth + 1}`);
+        const _imgMerge = mergeInboundImageBursts(inboundImages, _pend.inboundImages || [], {
+          maxKeep: 4,
+          previousTotal: currentImageTotal,
+          incomingTotal: _pend.inboundImageTotalCount ?? null,
+        });
+        log('info', `[Bot] 发送前二次合并：生成期间又收到 ${_pend.parts.length} 条（附带图片 ${_imgMerge.inboundImages.length}/${_imgMerge.totalCount} 张） → 合并重回 companion=${companion.id} depth=${_mergeDepth + 1}`);
         return await processUserTurn({
           ..._pend.turn,
           userText: _merged,
           userParts: _mergedParts,
-          inboundImages: _mergedImages,
+          inboundImages: _imgMerge.inboundImages,
+          inboundImageTotalCount: _imgMerge.totalCount,
           _mergeDepth: _mergeDepth + 1,
         });
       }
@@ -1461,7 +1523,7 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     // 老经验：纯 prompt/单边识别不可靠，要配确定性兜底。planner 仍是第二道闸（它拒绝
     // 时静默，因为她没被直接索图，补"拍不了"反而突兀）。
     try {
-      const promise = detectPhotoPromise(reply, userText);
+      const promise = detectPhotoPromise(reply, textForPhotoIntent);
       if (_crisisLevel !== 'high' && !enableAlbumTools && !hasDedicatedPhotoFlow && !grounded && promise.promised && !inflightPhoto.has(companion.id) && !hasUnsafePhotoContent(userText)) {
         const photoCompanion = { ...companion, wechat_user_id: msg.fromUser };
         const promiseGate = getPhotoGateState({ companion: photoCompanion, trigger: 'user_request', source: 'request' });
