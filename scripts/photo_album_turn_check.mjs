@@ -201,6 +201,58 @@ try {
       assert.match(seen.sends[0].text, /发过/);
     }
   }
+  {
+    const failedJob = dao.createAlbumPhotoJob({ companionId: 1, recipientId: 'ootd-failed', botId: 'b', kind: 'today_ootd' });
+    dao.markAlbumPhotoFailed(failedJob.id, { errorMessage: 'custom image HTTP 503' });
+    dao.createAlbumPhotoJob({ companionId: 1, recipientId: 'ootd-active', botId: 'b', kind: 'today_ootd' });
+
+    const runOotdCase = async ({ fromUser, userText, viaContext, replyText }) => {
+      requests.length = 0;
+      resetToolCapabilityCache();
+      const { context, turn, run, seen } = createTurnHarness('sent');
+      const jobs = [], outcomes = [];
+      respond = ({ tools, messages }) => {
+        const system = messages[0].content;
+        if (system.includes('聊天输出审查器')) return { content: JSON.stringify({ decision: 'keep', reasons: [] }) };
+        if (tools) return { tool_calls: [{ id: 'call_ootd', type: 'function', function: { name: 'photo_status', arguments: '{}' } }] };
+        return { content: replyText };
+      };
+      Object.assign(context, {
+        ...album, generateReply, generateReplyWithTools,
+        generateGroundedReply: opts => generateGroundedReply({ ...opts, events: [], weather: null }, { search: async () => '' }),
+        handleInboundWardrobeTurn: async () => ({
+          intent: 'today_ootd_photo', viaContext, shouldSendTryonPhoto: true,
+          item: { id: 24 }, contextNote: '[SENTINEL_OOTD_NOTE]',
+        }),
+        buildTryonPhotoPlan: () => ({}), getWardrobeTryonItems: (_id, item) => [item],
+        normalizeOutfitSnapshot: items => ({ itemIds: items.map(i => i.id) }),
+        runAlbumPhotoJob: opts => jobs.push(opts.kind), trackPhotoTask() {}, finishAlbumShot() {},
+        async executeWechatAlbumCall(input) {
+          const outcome = await album.executeAlbumToolCall({ ...input, deps: { isBusy: () => false, getPhotoGateState: () => ({ allowed: true }) } });
+          outcomes.push(outcome);
+          return outcome;
+        },
+      });
+      await run({ ...turn, fromUser, userText });
+      assert.deepEqual(seen.errors, [], fromUser);
+      return { jobs, outcomes, seen, prompts: requests.filter(r => !r.messages[0].content.includes('聊天输出审查器')) };
+    };
+
+    const caseA = await runOotdCase({ fromUser: 'ootd-failed', userText: '照片在哪里🧐', viaContext: true, replyText: '刚才那张没拍成功，要我再试一次吗？' });
+    assert.deepEqual(caseA.outcomes.map(o => o.status), ['gen_failed'], 'gen_failed 后上下文追问应走 photo_status');
+    assert.deepEqual(caseA.jobs, [], 'gen_failed 让位给相册工具时不应重复启动 today_ootd 生图');
+    assert.ok(!caseA.prompts.some(r => JSON.stringify(r).includes('[SENTINEL_OOTD_NOTE]')));
+
+    const caseB = await runOotdCase({ fromUser: 'ootd-active', userText: '给我看看小晴今天的ootd吧', viaContext: false, replyText: '还在拍呢，等我一下呀' });
+    assert.deepEqual(caseB.outcomes.map(o => o.status), ['still_generating'], '有进行中任务时即便是显式提问也应走 photo_status');
+    assert.deepEqual(caseB.jobs, [], '有进行中任务时不应重复启动 today_ootd 生图');
+    assert.ok(!caseB.prompts.some(r => JSON.stringify(r).includes('[SENTINEL_OOTD_NOTE]')));
+
+    const caseC = await runOotdCase({ fromUser: 'ootd-fresh', userText: '发张照片看看', viaContext: true, replyText: '好呀，我先聊聊这身雾霾蓝卫衣' });
+    assert.deepEqual(caseC.outcomes, [], '无近期相册记录时上下文追问应正常走 today_ootd 生图');
+    assert.deepEqual(caseC.jobs, ['today_ootd']);
+    assert.ok(caseC.prompts.some(r => JSON.stringify(r).includes('[SENTINEL_OOTD_NOTE]')));
+  }
   console.log('album turns: grounded, legacy, review, retries, burst and capability fallback passed');
 } finally {
   server.close();

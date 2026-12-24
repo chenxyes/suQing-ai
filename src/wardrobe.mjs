@@ -679,7 +679,7 @@ export async function handleInboundWardrobeTurn({
           const noteLine = picked.stylistNote?.note ? `（你的搭配想法：${picked.stylistNote.note}）` : '';
           const safePoseId = picked.pose && isFullBodyFriendlyPose(picked.pose) ? picked.pose.id : null;
           const photoLine = talkIntent.wantPhoto
-            ? '系统马上会自动发一张你的完整全身今日穿搭照给他，自然分享搭配小心思即可，绝对不要说“照片发不出来/只能嘴上描述/你脑补一下”，也不要口头说回头再拍。'
+            ? '程序会在你这条文字发出后异步补发全身今日穿搭照，先自然分享搭配小心思即可；不要在文字里提前说“照片来啦/刚发出去/已发送”，不要口头说回头再拍，也绝对不要说“照片发不出来/只能嘴上描述/你脑补一下”。'
             : '用你自己的第一人称自然和他分享你的搭配小心思。';
           return {
             intent: 'autonomous_style',
@@ -706,13 +706,14 @@ export async function handleInboundWardrobeTurn({
           const names = wearing.map(i => i.name).join(' + ');
           return {
             intent: 'today_ootd_photo',
+            viaContext: Boolean(talkIntent.viaContext),
             item: wearing[0],
             items: wearing,
             poseId: safePoseId,
             expressionId: pickedExpr?.id || null,
             stylistNote,
             shouldSendTryonPhoto: true,
-            contextNote: `[系统提示：他想看你今天身上这身穿搭「${names}」，系统马上会自动发一张你的完整全身今日穿搭照给他，自然聊聊这身穿搭和感受即可，不用口头说回头再拍，更严禁说“照片发不出来/只能嘴上描述/你脑补一下”。]`,
+            contextNote: `[系统提示：他想看你今天身上这身穿搭「${names}」，程序会在你这条文字发出后异步补发全身今日穿搭照。先自然聊聊这身穿搭和感受即可，不要在文字里提前说“照片来啦/刚发出去/已发送”，不用口头说回头再拍，更严禁说“照片发不出来/只能嘴上描述/你脑补一下”。]`,
           };
         }
       }

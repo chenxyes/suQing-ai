@@ -894,6 +894,16 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     } catch (e) {
       log('warn', `[DateMode] inbound处理失败(忽略): ${e.message}`);
     }
+    const albumCandidate = canUseAlbum
+      ? buildAlbumToolContext({ companion, scope: job, recentMessages, activeDateSession: dateOutcome?.activeSession })
+      : null;
+    if (wardrobeOutcome?.intent === 'today_ootd_photo' && albumCandidate && (
+      albumCandidate.hasActiveGenerating
+      || (wardrobeOutcome.viaContext && albumCandidate.hasRecentContext)
+    )) {
+      log('info', `[Wardrobe] 今日穿搭上下文续接让位给相册工具 companion=${companion.id} active=${Number(!!albumCandidate.hasActiveGenerating)} latest=${albumCandidate.latestPhoto?.status || 'none'}`);
+      wardrobeOutcome = null;
+    }
     const hasDedicatedPhotoFlow = Boolean(
       wardrobeOutcome?.shouldSendTryonPhoto
       || wardrobeOutcome?.intent === 'order_delivery'
@@ -901,9 +911,7 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
       || dateOutcome?.triggerDatePhoto,
     );
     const inboundPhotoIdentity = extractInboundPhotoIdentity(inboundImages, { totalCount: currentImageTotal });
-    const albumContext = canUseAlbum && !hasDedicatedPhotoFlow
-      ? buildAlbumToolContext({ companion, scope: job, recentMessages, activeDateSession: dateOutcome?.activeSession })
-      : null;
+    const albumContext = !hasDedicatedPhotoFlow ? albumCandidate : null;
     const enableAlbumTools = !!albumContext?.hasAnyAlbumPhoto;
     // v1.10.38: regex fast path + LLM 兜底。regex 命中 strong → 直接 strong；
     // 不命中 → LLM 二分类（轻量短 token）兜底，终结 regex 漏识别循环。
