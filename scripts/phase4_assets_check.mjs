@@ -310,9 +310,11 @@ try {
     allowLlmIntent: false,
   });
   assert.equal(ootdTurn?.intent, 'today_ootd_photo');
+  assert.equal(ootdTurn?.viaContext, false);
   assert.equal(ootdTurn?.shouldSendTryonPhoto, true);
   assert.equal(ootdTurn?.poseId, 'mirror_peace', '今日穿搭拍照应自动沿用苏晴自己选定的全身友好姿势');
   assert.ok(ootdTurn?.contextNote?.includes('照片发不出来'), 'today_ootd_photo 提示词必须明确禁说照片发不出来');
+  assert.ok(ootdTurn?.contextNote?.includes('刚发出去'), 'today_ootd_photo 提示词必须明确禁止提前说刚发出去');
 
   // 回归：只问“你今天穿了什么”（未表达想看/拍）不得触发发图；下一轮追问“发张照片看看”应结合上下文直接命中 today_ootd_photo
   assert.equal(
@@ -331,6 +333,7 @@ try {
     ],
   });
   assert.equal(followUpTurn?.intent, 'today_ootd_photo', '多轮上下文紧接穿搭聊“发张照片看看”必须命中 today_ootd_photo');
+  assert.equal(followUpTurn?.viaContext, true);
   assert.equal(followUpTurn?.shouldSendTryonPhoto, true);
   assert.equal(followUpTurn?.poseId, 'mirror_peace');
 

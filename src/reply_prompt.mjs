@@ -55,7 +55,7 @@ export function buildGroundedReplyPrompt(companion, { context, behaviorPlan = nu
     context.state?.photoState?.albumToolOutcome
       ? '本轮已执行相册操作，只按 photoState.albumToolOutcome 的真实结果接话。已补发或已开始拍摄时不重复承诺；需要澄清时自然反问；失败或未知时诚实说明。禁止编造已发送或声称发不了图。'
       : context.state?.photoState?.autoPhotoPending
-      ? '本轮程序会自动发送真实照片（无需在纯文字里再口头承诺“回头拍/等下发”）；请直接自然回应穿搭或话题，严禁声称“照片发不出来/发不了图/只能嘴上描述/你脑补一下”。'
+      ? '本轮程序会自动发送真实照片（在文字发出后异步生成并发送，无需在纯文字里再口头承诺“回头拍/等下发”）；请先自然回应穿搭或话题，不要提前说“照片来啦/刚发出去/已发送”，也严禁声称“照片发不出来/发不了图/只能嘴上描述/你脑补一下”。'
       : '发送照片、语音与预约由程序负责，纯文字回复里不能口头答应“拍给你/发照片/回头补图”或用语言冒充已经执行；同时也严禁声称“照片发不出来/发不了图/只能嘴上描述/你脑补一下”（若刚刚已发过照片，自然顺着聊即可）。',
     (companion.locale || 'zh') === 'en' ? 'Reply in natural English.' : '用自然中文回复。',
   ].filter(Boolean).join('\n\n');
