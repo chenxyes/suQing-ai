@@ -18,7 +18,7 @@ import {
   listWardrobeItems,
   listOpenLoops,
   resolveOpenLoop,
-  saveMemory,
+  saveMemory, getMemoryRecallBarrier,
   saveConversationTurn,
   writeMemoryEmbedding,
   getRecallableMemories,
@@ -531,6 +531,7 @@ export async function settleDateSession(companionId, {
   let memoryId = null;
   if (companion?.user_id) {
     try {
+      const { revision } = getMemoryRecallBarrier(companionId, companion.user_id);
       memoryId = saveMemory({
         companionId,
         userId: companion.user_id,
@@ -540,7 +541,7 @@ export async function settleDateSession(companionId, {
         keywords: [session.title, session.activity_type, '约会', ...outfitNames].slice(0, 6),
         memoryLayer: 'event',
         memorySource: 'date_session',
-        memoryOrigin: 'conversation',
+        memoryOrigin: 'system_event', memorySubject: 'shared', expectedRecallRevision: revision,
       });
       if (memoryId && !skipEmbedding) {
         const stored = getRecallableMemories(companionId, companion.user_id).find(r => r.id === memoryId);
@@ -548,7 +549,7 @@ export async function settleDateSession(companionId, {
           const emb = await embedTextWithDescriptor(stored.content).catch(() => null);
           if (emb) {
             writeMemoryEmbedding(memoryId, companionId, companion.user_id, emb, {
-              expectedContent: stored.content,
+              expectedContent: stored.content, expectedRecallRevision: revision,
             });
           }
         }

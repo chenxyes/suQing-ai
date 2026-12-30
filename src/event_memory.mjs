@@ -28,12 +28,14 @@ function eventRows(companionId, barrier) {
   return getDb()
     .prepare(
       `SELECT * FROM companion_open_loops WHERE companion_id=?
+    AND NOT EXISTS (SELECT 1 FROM memory_revoked_turns r WHERE r.companion_id=companion_open_loops.companion_id
+      AND r.turn_id=CAST(source_message_id AS INTEGER))
     AND (? = 0 OR CAST(source_message_id AS INTEGER) > ?
       OR (source_message_id IS NULL AND julianday(created_at) > julianday(?)))
     AND loop_kind IN ('appointment','user_said') AND (status='open' OR updated_at >= datetime('now','-14 days'))
     ORDER BY id DESC LIMIT 160`,
     )
-    .all(companionId, barrier.turn_id_cutoff, barrier.turn_id_cutoff, barrier.revoked_at);
+    .all(companionId, barrier.clear_turn_id_cutoff, barrier.clear_turn_id_cutoff, barrier.revoked_at);
 }
 
 export function eventDateKey(timestamp) {
@@ -50,7 +52,7 @@ function recentTurns(companionId, cutoff, lastId, limit) {
   return getDb()
     .prepare(
       `SELECT id,role,content,created_at FROM companion_conversation_turns
-    WHERE companion_id=? AND id>? AND id<=? AND synthetic=0 AND import_unverified=0
+    WHERE companion_id=? AND id>? AND id<=? AND id NOT IN (SELECT turn_id FROM memory_revoked_turns WHERE companion_id=companion_conversation_turns.companion_id) AND synthetic=0 AND import_unverified=0
     ORDER BY id DESC LIMIT ?`,
     )
     .all(companionId, cutoff, lastId, limit)
@@ -371,7 +373,9 @@ export function followupStillCurrent(cid, id, userTurnId) {
       `SELECT 1 FROM companion_open_loops l JOIN companions c ON c.id=l.companion_id
     LEFT JOIN memory_recall_barriers b ON b.companion_id=c.id AND b.user_id=c.user_id
     WHERE l.companion_id=? AND l.id=? AND l.status='open' AND c.memory_enabled=1
-      AND (COALESCE(b.turn_id_cutoff,0)=0 OR CAST(l.source_message_id AS INTEGER)>b.turn_id_cutoff
+      AND NOT EXISTS (SELECT 1 FROM memory_revoked_turns r WHERE r.companion_id=c.id AND r.user_id=c.user_id
+        AND r.turn_id=CAST(l.source_message_id AS INTEGER))
+      AND (COALESCE(b.clear_turn_id_cutoff,0)=0 OR CAST(l.source_message_id AS INTEGER)>b.clear_turn_id_cutoff
         OR (l.source_message_id IS NULL AND julianday(l.created_at)>julianday(b.revoked_at)))`,
     )
     .get(cid, id);

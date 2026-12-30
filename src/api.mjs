@@ -211,6 +211,8 @@ import {
   getAppSetting, setAppSetting, deleteAppSetting,
   getArcState, getOpenRelationshipEvent, listRelationshipEvents, listArcSignalLog,  // v1.21 冲突弧 debug
 } from './db.mjs';
+import { MEMORY_SUBJECTS } from './memory_provenance.mjs';
+import { indexMemory } from './memory_indexing.mjs';
 import { MEMORY_LAYERS, MEMORY_STATUSES, MEMORY_SOURCES, normalizeMemoryLayer, normalizeMemoryWeight } from './memory_v2.mjs';
 import { getEmotionTrend, getEmotionStateWithDefaults, getMissingLevel, getMissingLabel } from './emotion_state.mjs';
 import { generateDailyThoughtForCompanion } from './thoughts.mjs';
@@ -5481,18 +5483,20 @@ router.get('/companions/:id/memories', requireAuth, (req, res) => {
 router.post('/companions/:id/memories', requireAuth, (req, res) => {
   const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
   const c  = requireOwnedCompanion(req, res, id); if (!c) return;
-  const { content, memory_layer, memory_type, memory_weight, memory_source = 'user', importance = 5 } = req.body || {};
+  const { content, memory_subject = 'user', memory_layer, memory_type, memory_weight, memory_source = 'user', importance = 5 } = req.body || {};
   if (!content) return err(res, '缺少 content');
+  if (!MEMORY_SUBJECTS.has(memory_subject)) return err(res, 'memory_subject 无效');
   const layer  = normalizeMemoryLayer(memory_layer || memory_type || 'event');
   const weight = normalizeMemoryWeight(memory_weight ?? 3);
   const types  = ['fact','preference','event','emotion','image','daily_summary','weekly_summary','monthly_summary'];
   const legacyType = types.includes(memory_type) ? memory_type : 'fact';
   const source = MEMORY_SOURCES.includes(memory_source) ? memory_source : 'user';
   const memoryId = saveMemory({ companionId: id, userId: c.user_id, memoryType: legacyType, content, importance,
-    memoryLayer: layer, memoryWeight: weight, memorySource: source });
+    memoryLayer: layer, memoryWeight: weight, memorySource: source, memoryOrigin: 'manual', memorySubject: memory_subject });
   if (!memoryId) return err(res, '记忆未保存：内容为空或包含不可存储的敏感信息');
   const db = getDb();
   const row = db.prepare('SELECT * FROM companion_memories WHERE id=? AND companion_id=?').get(memoryId, id);
+  indexMemory(row.id, id, c.user_id).catch(e => log('warn', e.message));
   log('info', `[API] 手动添加记忆 companion=${id} layer=${layer}`);
   // 首次记忆保存成就（静默）
   tryAchievement(id, 'first_memory_saved');
@@ -5510,7 +5514,8 @@ router.put('/companions/:id/memories/:memoryId', requireAuth, (req, res) => {
   const id  = intId(req.params.id);       if (!id)  return err(res, 'id 无效');
   const mid = intId(req.params.memoryId); if (!mid) return err(res, 'memory id 无效');
   const c   = requireOwnedCompanion(req, res, id); if (!c) return;
-  const allowed = ['content', 'memory_layer', 'memory_weight', 'importance', 'memory_source'];
+  const allowed = ['content', 'memory_layer', 'memory_weight', 'importance', 'memory_source', 'memory_subject'];
+  if (req.body?.memory_subject !== undefined && !MEMORY_SUBJECTS.has(req.body.memory_subject)) return err(res, 'memory_subject 无效');
   const body = req.body || {};
   const fields = {};
   for (const key of allowed) {
@@ -5521,8 +5526,12 @@ router.put('/companions/:id/memories/:memoryId', requireAuth, (req, res) => {
     }
   }
   if (Object.keys(fields).length === 0) return err(res, '无可更新字段');
-  const updated = patchMemory(mid, id, fields);
+  const updated = patchMemory(mid, id, fields, { manual: true });
   if (!updated) return err(res, '记忆未更新：记录不存在、内容为空或包含不可存储的敏感信息');
+  indexMemory(updated.id, id, c.user_id).catch(e => log('warn', e.message));
+  try {
+    if (updated.memory_subject === 'user') processMemoryForGraph(id, updated.content, updated.id, updated);
+  } catch { /* 非阻塞 */ }
   log('info', `[API] 更新记忆 companion=${id} mid=${mid}`);
   return ok(res, { updated: true, memory_id: mid, fields: Object.fromEntries(Object.keys(fields).map(key => [key, updated[key]])) });
 });

@@ -14,7 +14,21 @@ export function memorySourceIds(value) {
   } catch { return false; }
 }
 
-export function filterRecallableMemoryRows(rows, { hasRevocations = false, recallRevision = hasRevocations ? 1 : 0 } = {}) {
+export function isSummary(row) {
+  return row.memory_layer === 'summary' || /_summary$/.test(row.memory_type || '');
+}
+
+function summaryRange(row) {
+  try {
+    const { minTurnId, maxTurnId } = typeof row.origin_metadata === 'string'
+      ? JSON.parse(row.origin_metadata) : row.origin_metadata;
+    if (Number.isSafeInteger(minTurnId) && Number.isSafeInteger(maxTurnId)
+      && minTurnId > 0 && maxTurnId >= minTurnId) return { minTurnId, maxTurnId };
+  } catch { /* Legacy or malformed metadata needs the revision check. */ }
+  return null;
+}
+
+export function filterRecallableMemoryRows(rows, { hasRevocations = false, recallRevision = hasRevocations ? 1 : 0, clearTurnIdCutoff = 0, revokedTurnIds = null } = {}) {
   const byId = new Map(rows.map(row => [row.id, row]));
   const memo = new Map();
   const visiting = new Set();
@@ -23,10 +37,15 @@ export function filterRecallableMemoryRows(rows, { hasRevocations = false, recal
     if (memo.has(row.id)) return memo.get(row.id);
     if (visiting.has(row.id)) return false; // invalid provenance cycle
     const sources = memorySourceIds(row.source_memory_ids);
-    const summary = row.memory_layer === 'summary' || /_summary$/.test(row.memory_type || '');
+    const summary = isSummary(row);
     if (sources === false || (sources === null && summary && hasRevocations)) return false;
-    // [] means conversation-derived, not independent of all previous conversation facts.
-    if (sources?.length === 0 && Number(row.source_recall_revision ?? 0) !== recallRevision) return false;
+    if (sources?.length === 0) {
+      const range = summary && summaryRange(row);
+      if (range) {
+        if (range.minTurnId <= clearTurnIdCutoff) return false;
+        for (const id of revokedTurnIds || []) if (id >= range.minTurnId && id <= range.maxTurnId) return false;
+      } else if (Number(row.source_recall_revision ?? 0) !== recallRevision) return false;
+    }
     visiting.add(row.id);
     const ok = !sources || sources.every(id => {
       const source = byId.get(id);

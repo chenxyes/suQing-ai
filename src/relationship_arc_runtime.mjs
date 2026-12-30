@@ -17,8 +17,9 @@ import {
 import {
   getDb, getArcState, setArcState, getOpenRelationshipEvent, applyArcEventOp,
   countTodayRelationshipEvents, getLastArchivedEventType, updateRelationshipEvent,
-  listPreferences, saveMemory, upsertEmotionState, insertArcSignalLog,
+  listPreferences, getMemoryRecallBarrier, saveMemory, upsertEmotionState, insertArcSignalLog,
 } from './db.mjs';
+import { indexMemory } from './memory_indexing.mjs';
 import { getNeglectStage, buildReunionHint, getEmotionStateWithDefaults } from './emotion_state.mjs';
 import { setArcLogSink } from './arc_log_sink.mjs';
 import { log } from './logger.mjs';
@@ -68,11 +69,14 @@ function _archiveToMemory(companion, openEvent, resolvedKind, now = new Date()) 
       ? (openEvent.apology_kind === 'matched' ? '他认真道了歉，两人和好了' : '后来慢慢和好了')
       : '他一直没好好回应，她自己慢慢消化、放下了，但心里留了道浅浅的痕';
     const sev = Number(openEvent.severity) || 2;
-    saveMemory({
+    const id = saveMemory({
+      memoryOrigin: 'system_event', memorySubject: 'shared',
+      expectedRecallRevision: getMemoryRecallBarrier(companion.id, companion.user_id).revision,
       companionId: companion.id, userId: companion.user_id, memoryType: 'event',
       content: `${dateStr}有过一次别扭：${cause}，她${sev >= 3 ? '挺受伤的' : '有点不开心'}。${ending}。`,
       importance: Math.min(7, 3 + sev),
     });
+    if (id) indexMemory(id, companion.id, companion.user_id).catch(e => log('warn', e.message));
   } catch (e) {
     log('warn', `[Arc] 事件入记忆失败 companion=${companion?.id}: ${e.message}`);
   }

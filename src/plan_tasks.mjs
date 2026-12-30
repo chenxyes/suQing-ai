@@ -254,6 +254,7 @@ async function runArchiveDailySchedule(dateKey) {
         const content = `${dateKey} ${it.time} ${normalizedAct}`.slice(0, 60);
         const { revision } = getMemoryRecallBarrier(c.id, c.user_id);
         const memoryId = saveMemory({
+          memoryOrigin: 'system_event', memorySubject: 'companion',
           companionId: c.id,
           userId: c.user_id,
           memoryType: 'event',
@@ -704,7 +705,7 @@ async function runDaily(todayKey) {
 
       const { revision } = getMemoryRecallBarrier(companion.id, companion.user_id);
       const turns = getConversationTurnsBetween(companion.id, startSql, endSql, 800);
-      if (turns.length === 0) continue;
+      if (!turns.some(t => t.role === 'user')) continue;
 
       const summary = await summarizeDaily(targetKey, turns);
       const content = `${targetKey} 日记忆：${summary}`;
@@ -713,6 +714,7 @@ async function runDaily(todayKey) {
         userId: companion.user_id,
         memoryType: 'daily_summary',
         memorySource: 'summary',
+        originMetadata: { dateKey: targetKey, minTurnId: turns[0].id, maxTurnId: turns.at(-1).id },
         sourceMemoryIds: [],
         expectedRecallRevision: revision,
         content,
@@ -915,7 +917,7 @@ function completeCompactionBatches(rows) {
 
 async function summarizeDaily(dateKey, turns) {
   const text = turns.map(t => `${t.role === 'user' ? '他' : '她'}：${String(t.content).slice(0, 300)}`).join('\n').slice(0, 12000);
-  return summarize('日记忆', `请总结 ${dateKey} 这一天的对话，提炼他（对方）的重要事实、偏好、情绪变化、关系进展和需要下次自然接上的话题（指代对方一律用'他'）。控制在 120 字内，只输出总结正文，不要客套。`, text);
+  return summarize('日记忆', `请总结 ${dateKey} 这一天的对话，提炼他（对方）的重要事实、偏好、情绪变化、关系进展和需要下次自然接上的话题（指代对方一律用'他'）。禁止把未经对方确认的助手单方宣称或自述当成对方的事实。控制在 120 字内，只输出总结正文，不要客套。`, text);
 }
 
 async function summarizeMemoryList(kind, label, rows) {
