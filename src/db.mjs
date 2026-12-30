@@ -4541,28 +4541,59 @@ export function saveOpenLoop({ companionId, title, dueAt = null, emotionalWeight
   return info.lastInsertRowid;
 }
 
-export function listOpenLoops(companionId, { status = 'open', limit = 50 } = {}) {
+function buildOpenLoopBarrierClause(companionId) {
+  const owner = getDb().prepare('SELECT user_id FROM companions WHERE id = ?').get(companionId);
+  // 撤回表按文本保存用户 ID，与 recordMemoryRevocation 使用相同的转换。
+  const ownerUserId = owner?.user_id == null ? null : String(owner.user_id);
+  const barrier = getMemoryRecallBarrier(companionId, ownerUserId);
+  const args = [ownerUserId, ownerUserId];
+  let sql = `AND NOT EXISTS (
+    SELECT 1 FROM memory_revoked_turns r
+    WHERE r.companion_id = companion_open_loops.companion_id AND (? IS NULL OR r.user_id = ?)
+      AND source_message_id GLOB '[0-9]*' AND source_message_id != ''
+      AND r.turn_id = CAST(source_message_id AS INTEGER))`;
+  // 单条撤回也会更新 revoked_at，只有清空历史才按创建时间隔离无来源约定。
+  const afterClear = '? IS NOT NULL AND julianday(created_at) > julianday(?)';
+  if (barrier.clear_turn_id_cutoff > 0) {
+    sql += ` AND ((source_message_id IS NOT NULL AND source_message_id GLOB '[0-9]*'
+      AND source_message_id != '' AND CAST(source_message_id AS INTEGER) > ?)
+      OR ((source_message_id IS NULL OR source_message_id = '' OR source_message_id NOT GLOB '[0-9]*')
+        AND ${afterClear}))`;
+    args.push(barrier.clear_turn_id_cutoff, barrier.revoked_at, barrier.revoked_at);
+  } else if (barrier.clear_revision > 0) {
+    sql += ` AND (${afterClear})`;
+    args.push(barrier.revoked_at, barrier.revoked_at);
+  }
+  return { sql, args };
+}
+
+export function listOpenLoops(companionId, { status = 'open', limit = 50, loopKinds = null, respectBarrier = false } = {}) {
+  const kinds = Array.isArray(loopKinds) ? loopKinds : [];
+  const filter = kinds.length ? `AND loop_kind IN (${kinds.map(() => '?').join(',')})` : '';
+  const barrier = respectBarrier === true ? buildOpenLoopBarrierClause(companionId) : { sql: '', args: [] };
   const db = getDb();
   return db.prepare(`
     SELECT * FROM companion_open_loops
-    WHERE companion_id = ? AND status = ?
+    WHERE companion_id = ? AND status = ? ${filter} ${barrier.sql}
     ORDER BY emotional_weight DESC, due_at ASC, id DESC
     LIMIT ?
-  `).all(companionId, status, limit);
+  `).all(companionId, status, ...kinds, ...barrier.args, limit);
 }
 
 // 临近到期 / 已到期未 resolve 的 loops（给 proactive 用）
 export function listDueOpenLoops(companionId, { withinHours = 24 } = {}) {
   const db = getDb();
+  const barrier = buildOpenLoopBarrierClause(companionId);
   // due_at 在 +withinHours 内或已过期；按权重排序
   return db.prepare(`
     SELECT * FROM companion_open_loops
     WHERE companion_id = ? AND status = 'open'
       AND due_at IS NOT NULL
       AND datetime(due_at) <= datetime('now', '+' || ? || ' hours')
+      AND loop_kind IN ('appointment', 'user_said') ${barrier.sql}
     ORDER BY emotional_weight DESC, due_at ASC
     LIMIT 5
-  `).all(companionId, withinHours);
+  `).all(companionId, withinHours, ...barrier.args);
 }
 
 export function resolveOpenLoop(loopId, resolvedText = null) {
@@ -4613,14 +4644,46 @@ export function markHerPromiseDelivered(loopId, deliveredText = null) {
   } catch { /* 履约标记失败不致命 */ }
 }
 
+export function expireHerPromise(loopId, reason = 'expired') {
+  return getDb().prepare(`
+    UPDATE companion_open_loops SET status = 'stale', resolved_at = ?, resolved_text = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND loop_kind = 'her_promise' AND status = 'open'
+  `).run(new Date().toISOString(), ('expired:' + reason).slice(0, 200), loopId).changes;
+}
+
+export function recordHerPromiseAttempt(loopId, { reason = 'failed', nowMs = Date.now(), maxAttempts = 3 } = {}) {
+  const db = getDb();
+  return db.transaction(() => {
+    const row = db.prepare("SELECT promise_payload FROM companion_open_loops WHERE id = ? AND loop_kind = 'her_promise' AND status = 'open'").get(loopId);
+    if (!row) return null;
+    let payload = {};
+    try { payload = JSON.parse(row.promise_payload) || {}; } catch {}
+    const previous = Number(payload.makeup_attempts);
+    const attempts = Number.isSafeInteger(previous) && previous > 0 ? previous + 1 : 1;
+    const expired = attempts >= maxAttempts;
+    const backoffMs = [15 * 60_000, 60 * 60_000, 4 * 3600_000][Math.min(attempts - 1, 2)];
+    const nextRetryAt = expired ? null : nowMs + backoffMs;
+    db.prepare('UPDATE companion_open_loops SET promise_payload = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+      .run(JSON.stringify({ ...payload, makeup_attempts: attempts, next_retry_at: nextRetryAt, last_error: reason }), loopId);
+    if (expired) expireHerPromise(loopId, 'max_attempts:' + reason);
+    return expired ? { expired, attempts } : { expired, attempts, nextRetryAt };
+  })();
+}
+
 export function markStaleOpenLoops(companionId = null) {
   const db = getDb();
   const where = companionId ? 'AND companion_id = ?' : '';
   const args = companionId ? [companionId] : [];
-  return db.prepare(`
+  const expired = db.prepare(`
+    UPDATE companion_open_loops SET status = 'stale', updated_at = CURRENT_TIMESTAMP,
+      resolved_at = COALESCE(resolved_at, CURRENT_TIMESTAMP), resolved_text = COALESCE(resolved_text, 'expired:ttl_48h')
+    WHERE status = 'open' AND loop_kind = 'her_promise' ${where}
+      AND datetime(COALESCE(due_at, created_at)) < datetime('now', '-48 hours')
+  `).run(...args).changes;
+  return expired + db.prepare(`
     UPDATE companion_open_loops
     SET status = 'stale', updated_at = CURRENT_TIMESTAMP
-    WHERE status = 'open' ${where}
+    WHERE status = 'open' AND loop_kind IS NOT 'her_promise' ${where}
       AND (
         (due_at IS NOT NULL AND datetime(due_at) < datetime('now', '-7 days'))
         OR (due_at IS NULL AND datetime(created_at) < datetime('now', '-14 days'))
@@ -7761,10 +7824,17 @@ export function queueMissedMessage(companionId, { msgType, content, receivedAt }
     .run(companionId, receivedAt || Date.now(), String(msgType || 'text'), String(content || '').slice(0, 4000));
 }
 
-export function getUnconsumedMissed(companionId, limit = 50) {
+export function getUnconsumedMissed(companionId, limit = 50, { maxAgeMs = null, nowMs = Date.now() } = {}) {
+  const bounded = Number.isFinite(maxAgeMs) && maxAgeMs > 0;
   return getDb()
-    .prepare(`SELECT * FROM companion_missed_messages WHERE companion_id = ? AND consumed = 0 ORDER BY received_at ASC LIMIT ?`)
-    .all(companionId, limit);
+    .prepare(`SELECT * FROM companion_missed_messages WHERE companion_id = ? AND consumed = 0
+      ${bounded ? 'AND received_at >= ?' : ''} ORDER BY received_at ASC LIMIT ?`)
+    .all(companionId, ...(bounded ? [nowMs - maxAgeMs] : []), limit);
+}
+
+export function markMissedConsumedOlderThan(companionId, cutoffTs) {
+  return getDb().prepare(`UPDATE companion_missed_messages SET consumed = 1
+    WHERE companion_id = ? AND consumed = 0 AND received_at < ?`).run(companionId, cutoffTs).changes;
 }
 
 export function markMissedConsumed(companionId) {

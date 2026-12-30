@@ -57,7 +57,7 @@ ${capsule.body}
 }
 
 // ─── 给单个胶囊生成 her_reaction 并标记为已开封 ────────────────────────────
-export async function openOneCapsule(capsule, { accountId = null } = {}) {
+export async function openOneCapsule(capsule, { accountId = null, extract = extractStructuredInfo } = {}) {
   const db = getDb();
   const companion = db.prepare('SELECT * FROM companions WHERE id = ?').get(capsule.companion_id);
   if (!companion) {
@@ -71,10 +71,10 @@ export async function openOneCapsule(capsule, { accountId = null } = {}) {
   const prompt = buildReactionPrompt(companion, capsule, emotion, stage);
 
   try {
-    const raw = await extractStructuredInfo(
+    const raw = await extract(
       '你只输出感想正文，不带任何说明、引号、信头。',
       prompt,
-      { maxTokens: 400, temperature: 0.85, accountId },
+      { maxTokens: 400, temperature: 0.85, accountId, throwOnError: true },
     );
     let reaction = String(raw || '').trim();
     // 去掉模型可能输出的引号/信头/署名
@@ -82,8 +82,9 @@ export async function openOneCapsule(capsule, { accountId = null } = {}) {
       .replace(/^["「『"']+|["」』"']+$/g, '').trim()
       .replace(/^(亲爱的|致|To|Dear)[^\n]{0,20}[:：]?\s*\n/i, '').trim()
       .replace(/\n+(——|—|--)[^\n]{0,30}$/m, '').trim();
-    if (reaction.length < 20) {
-      reaction = '（这段时间想说的话太多，反而一时不知道从哪里讲起。我记得你写下这段话的那天。）';
+    if (!reaction || reaction === '{}' || reaction === '[]' || reaction.length < 20) {
+      log('warn', '[time-capsule] empty_or_short_reaction id=' + capsule.id);
+      return { id: capsule.id, status: 'error', error: 'empty_or_short_reaction' };
     }
     if (reaction.length > 1200) reaction = reaction.slice(0, 1200) + '…';
     markTimeCapsuleOpened(capsule.id, reaction);

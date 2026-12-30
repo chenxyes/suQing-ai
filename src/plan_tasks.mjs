@@ -23,7 +23,7 @@ import {
   cleanupPlanMemories, getAllActiveCompanions, getConversationTurnsBetween,
   saveMemory, summaryMemoryExists, getDb, shanghaiDateKey, shanghaiBoundsForDateKey,
   getRecentSummaries, getRecallableMemories, getMemoryRecallBarrier, writeMemoryEmbedding,
-  saveDailySchedule, getDailySchedule, listOpenLoops,
+  saveDailySchedule, getDailySchedule, listOpenLoops, markMissedConsumedOlderThan,
   listEpisodicMemoriesOlderThan, compactMemories,
   cleanupProcessedMessages,                              // Issue #1 去重表清理
   cleanupAiUsageEvents,                                  // P1-7 成本明细清理
@@ -191,8 +191,11 @@ export function runSleepTick(now) {
               });
           }
           exitSleep(row.companion_id);
-          if (!needsMorning) drainMissed(row.companion_id);
         }
+        if (!needsMorning) {
+          try { drainMissed(row.companion_id); } catch {}
+        }
+        try { markMissedConsumedOlderThan(row.companion_id, nowMs - 24 * 3600_000); } catch {}
         if (row.woken_today || row.awake_override_until) {
           upsertSleepSchedule(row.companion_id, { woken_today: 0, awake_override_until: 0 });
         }
@@ -318,7 +321,7 @@ async function runDailySchedules(dateKey, weekdayLabel, weekdayNum) {
 export function buildScheduleCommitmentsHint(companionId, userId, dateKey, { isWeekend = false } = {}) {
   const lines = [];
   try {
-    const loops = listOpenLoops(companionId, { status: 'open', limit: 20 }) || [];
+    const loops = listOpenLoops(companionId, { status: 'open', limit: 20, loopKinds: ['appointment', 'user_said'], respectBarrier: true }) || [];
     const cutoffKey = addDays(dateKey, -7);
     const relevant = loops.filter(l => {
       if (!l || !l.title) return false;
@@ -983,7 +986,7 @@ async function writeMemoryFile(companionId, kind, key, summary, meta = {}) {
  *   **reply/对话召回调用不传**（他问起的 summary 永放行——digest 剔除绝不挂对话路径，这是
  *   「主动是克制、召回不失忆」铁律的延伸）。分得开就靠这一个三元判断。
  */
-export async function buildLongTermDigest(companionId, userId, { excludeUsedIds = null } = {}) {
+export async function buildLongTermDigest(companionId, userId, { excludeUsedIds = null, onItems = null } = {}) {
   if (!companionId || !userId) return '';
   const blocks = [];
   // 素材冷却闸门：仅 proactive 传 excludeUsedIds(Set) 时剔除近期已用 summary；reply 不传=全保留。
@@ -1005,6 +1008,10 @@ export async function buildLongTermDigest(companionId, userId, { excludeUsedIds 
     blocks.push('【最近每日小结】\n' + daily.map(d => `- ${d.content}`).join('\n'));
   }
 
+  if (typeof onItems === 'function') {
+    const includedItems = [...monthly, ...weekly, ...daily];
+    try { onItems(includedItems); } catch {}
+  }
   return blocks.join('\n\n');
 }
 

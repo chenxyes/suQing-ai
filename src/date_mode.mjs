@@ -506,7 +506,7 @@ export async function settleDateSession(companionId, {
 
   // 1. 核销关联 open_loops
   try {
-    const openLoops = listOpenLoops(companionId, { status: 'open', limit: 30 }) || [];
+    const openLoops = listOpenLoops(companionId, { status: 'open', limit: 30, loopKinds: ['appointment', 'user_said'], respectBarrier: true }) || [];
     for (const loop of openLoops) {
       if (matchesDateLoop(loop.title, session)) {
         resolveOpenLoop(loop.id, `${dateKey} 已一起完成「${session.title}」`);

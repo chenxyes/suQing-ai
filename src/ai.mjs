@@ -472,7 +472,7 @@ async function runReply(personaPrompt, history, userMessage, params, ctx, { tool
 export async function extractStructuredInfo(systemPrompt, userContent, ctx = {}) {
   const { accountId = null, maxTokens = 400, temperature = 0.1, role = 'aux' } = ctx;
   try {
-    const { text, usage } = await chatCompleteWithRetry({
+    const { text, usage } = await (ctx.complete || chatCompleteWithRetry)({
       system: systemPrompt,
       messages: [{ role: 'user', content: userContent }],
       temperature,
@@ -493,6 +493,7 @@ export async function extractStructuredInfo(systemPrompt, userContent, ctx = {})
     }
     return text || '{}';
   } catch (err) {
+    if (ctx?.throwOnError) throw err;
     log('warn', `[ai] extractStructuredInfo 失败: ${JSON.stringify(chatFailureMetadata(err))}`);
     return '{}';
   }
