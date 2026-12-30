@@ -28,7 +28,11 @@ function summaryRange(row) {
   return null;
 }
 
-export function filterRecallableMemoryRows(rows, { hasRevocations = false, recallRevision = hasRevocations ? 1 : 0, turnIdCutoff = 0, clearTurnIdCutoff = 0, revokedTurnIds = null } = {}) {
+export function filterRecallableMemoryRows(rows, {
+  hasRevocations = false, summaryHasRevocations = hasRevocations,
+  recallRevision = hasRevocations ? 1 : 0, summaryRecallRevision = recallRevision,
+  turnIdCutoff = 0, clearTurnIdCutoff = 0, revokedTurnIds = null,
+} = {}) {
   const byId = new Map(rows.map(row => [row.id, row]));
   const memo = new Map();
   const visiting = new Set();
@@ -38,13 +42,13 @@ export function filterRecallableMemoryRows(rows, { hasRevocations = false, recal
     if (visiting.has(row.id)) return false; // invalid provenance cycle
     const sources = memorySourceIds(row.source_memory_ids);
     const summary = isSummary(row);
-    if (sources === false || (sources === null && summary && hasRevocations)) return false;
+    if (sources === false || (sources === null && summary && summaryHasRevocations)) return false;
     if (sources?.length === 0) {
       const range = summary && summaryRange(row);
       if (range) {
         if (range.minTurnId <= Math.max(turnIdCutoff, clearTurnIdCutoff)) return false;
         for (const id of revokedTurnIds || []) if (id >= range.minTurnId && id <= range.maxTurnId) return false;
-      } else if (Number(row.source_recall_revision ?? 0) !== recallRevision) return false;
+      } else if (Number(row.source_recall_revision ?? 0) !== summaryRecallRevision) return false;
     }
     visiting.add(row.id);
     const ok = !sources || sources.every(id => {

@@ -188,7 +188,17 @@ test('legacy migration recovers rescheduled personal once rows exactly once', as
   const triggered = create(id, { ...milestone, title: '在一起一周年 🎉', last_triggered_at: today });
   const future = create(id, { date: tomorrow, last_triggered_at: yesterday });
   const movedToday = create(id, { last_triggered_at: yesterday });
+  // Shanghai 00:30, 07:30, 07:59, 08:00 and 23:30 paired with legacy UTC clocks.
+  const hybrid = ['16:30:00', '23:30:00', '23:59:00', '00:00:00', '15:30:00']
+    .map(time => create(id, { last_triggered_at: yesterday + ' ' + time }));
+  const rescheduled = [movedToday, future, ...hybrid,
+    create(id, { date: tomorrow, last_triggered_at: '2025-12-31 23:59:00' }),
+    create(id, { date: tomorrow, last_triggered_at: '2025-12-31T16:30:00Z' }),
+  ];
+  const midnight = create(id, { last_triggered_at: yesterday + 'T16:30:00Z' });
   const ambiguous = [
+    create(id, { last_triggered_at: today + 'T07:30:00' }),
+    create(id, { last_triggered_at: 'invalid' }),
     create(id, { date: tomorrow, last_triggered_at: tomorrow }),
     create(id, { ...milestone, date: tomorrow, last_triggered_at: yesterday }),
     create(id, { date: tomorrow, last_triggered_at: 'invalid' }),
@@ -209,19 +219,26 @@ test('legacy migration recovers rescheduled personal once rows exactly once', as
       }
       for (const r of [custom, future, overdue]) assert.equal(row(r).enabled, true);
       const due = day => migrated.getDueReminders(id, day).map(r => r.id);
-      assert.deepEqual(due(today), [movedToday.id]);
-      assert.deepEqual(due(tomorrow).sort(), [custom.id, future.id].sort());
+      assert.equal(row(midnight).enabled, false);
+      assert.equal(row(midnight).last_triggered_at, midnight.last_triggered_at);
+      for (const day of [today, tomorrow]) {
+        assert.deepEqual(due(day).sort(), [...rescheduled, custom].filter(r => r.date === day).map(r => r.id).sort());
+      }
       for (const r of ambiguous) {
+        assert.equal(row(r).enabled, true);
         assert.equal(row(r).last_triggered_at, r.last_triggered_at);
         assert.ok(warnings.some(msg => msg.startsWith('[Reminder] future once requires manual review id=' + r.id + ' ')));
       }
-      for (const r of [movedToday, future]) {
+      for (const r of rescheduled) {
         const recovered = row(r);
         assert.equal(recovered.enabled, true);
         assert.equal(recovered.last_triggered_at, null);
         assert.equal(recovered.version, 2);
         if (pass === 2) {
+          assert.equal(migrated.markRemindersTriggered(id, [{ ...recovered, version: 1 }], r.date), 0);
           assert.equal(migrated.markRemindersTriggered(id, [recovered], r.date), 1);
+          assert.match(row(r).last_triggered_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+08:00$/);
+          assert.ok(row(r).last_triggered_at.startsWith(r.date));
           assert.equal(row(r).enabled, false);
           assert.ok(!due(r.date).includes(r.id));
           assert.equal(migrated.markRemindersTriggered(id, [recovered], r.date), 0);

@@ -20,8 +20,8 @@ old.exec(`CREATE TABLE memory_recall_barriers (companion_id INTEGER, user_id TEX
     manual_revision INTEGER, PRIMARY KEY(companion_id,user_id,field));
   INSERT INTO user_profile_evidence VALUES(1,'1','user_name',NULL,4),(1,'1','notes',NULL,2);`);
 old.close();
-const m = await import('../src/db.mjs');
-const db = m.getDb();
+let m = await import('../src/db.mjs');
+let db = m.getDb();
 db.pragma('foreign_keys=OFF');
 process.on("exit",() => { db.close(); rmSync(temp,{recursive:true,force:true}); });
 const { indexMemory } = await import('../src/memory_indexing.mjs');
@@ -72,6 +72,7 @@ await test('old manual visibility is frozen exactly once',async () => {
   db.exec('UPDATE memory_recall_barriers SET revision=5 WHERE companion_id=1');
   const reopened = await import('../src/db.mjs?reopen');
   assert.equal(reopened.getMemoryRecallBarrier(1,1).clear_revision,4);
+  assert.equal(reopened.getMemoryRecallBarrier(1,1).summary_revision,4);
   assert.deepEqual(reopened.getUserProfileForRecall(1,1),{user_name:'小雨'});
   reopened.getDb().close();
 });
@@ -146,6 +147,7 @@ for (const memoryOrigin of ['manual','system_event']) {
       assert.ok(ids().includes(derived));
       if (method === 'patchMemory') m.patchMemory(source,id,{content:'新记录'},{manual:true});
       else m[method](source,id);
+      assert.equal(barrier().summary_revision,0);
       assert.equal(barrier().turn_id_cutoff,0);
       assert.deepEqual(m.getConversationTurnsBetween(id,'2000-01-01','2100-01-01').map(r=>r.id),[t.id]);
       assert.equal(row(derived).recall_blocked,1);
@@ -282,6 +284,7 @@ await test('rebind merges clear counters and copies granular tombstones to the n
   m.rebindWechatAccount({accountId:id,wechatUserId:'next',botId:'bot'+id,botToken:'fixture'});
   const barrier = m.getMemoryRecallBarrier(id,target);
   assert.equal(barrier.revision,7);
+  assert.equal(barrier.summary_revision,7);
   assert.equal(barrier.clear_revision,4);
   assert.equal(barrier.clear_turn_id_cutoff,last.id);
   assert.equal(db.prepare('SELECT turn_id FROM memory_revoked_turns WHERE companion_id=? AND user_id=?').pluck().get(id,String(target)),old.id);
@@ -333,6 +336,62 @@ await test('legacy fact cutoff survives database restart',async () => {
   try {
     assert.equal(reopened.getMemoryRecallBarrier(id,id).turn_id_cutoff,t.id);
     assert.deepEqual(reopened.getRecallableMemories(id,id),[]);
+  } finally {
+    reopened.getDb().close();
+  }
+});
+
+await test('standalone manual changes preserve legacy summary chains across restart', async () => {
+  m = await import('../src/db.mjs?manualFixture');
+  db = m.getDb();
+  db.pragma('foreign_keys=OFF');
+  const { id, turn, save } = scope();
+  const t = turn('我喜欢旅行');
+  const fact = save('旧事实', { memoryOrigin: 'unknown' });
+  const daily = save('日记', { memoryType: 'daily_summary', sourceMemoryIds: [] });
+  const weekly = save('周记', { memoryType: 'weekly_summary', sourceMemoryIds: [daily] });
+  const monthly = save('月记', { memoryType: 'monthly_summary', sourceMemoryIds: [weekly] });
+  const older = save('旧日记', { memoryType: 'daily_summary' });
+  assert.equal(row(daily).origin_metadata, null);
+  assert.equal(row(daily).source_recall_revision, 0);
+  assert.equal(row(older).source_memory_ids, null);
+  const blocked = save('已封锁日记', { memoryType: 'daily_summary', sourceMemoryIds: [] });
+  db.prepare('UPDATE companion_memories SET recall_blocked=1 WHERE id=?').run(blocked);
+  const manual = save('手动笔记', { memoryOrigin: 'manual', memorySubject: 'user' });
+  const derived = save('笔记周记', { memoryType: 'weekly_summary', sourceMemoryIds: [manual] });
+  const kept = [daily, weekly, monthly, older];
+  function check(api, revision) {
+    const barrier = api.getMemoryRecallBarrier(id, id);
+    assert.equal(barrier.revision, revision);
+    assert.equal(barrier.summary_revision, 0);
+    assert.equal(barrier.turn_id_cutoff, 0);
+    for (const key of [...kept, blocked, derived]) {
+      const memory = api.getDb().prepare('SELECT * FROM companion_memories WHERE id=?').get(key);
+      assert.equal(memory.recall_blocked, Number(!kept.includes(key)), memory.content);
+      assert.equal(api.getRecentSummaries(id, id, memory.memory_type).some(r => r.id === key),
+        kept.includes(key), memory.content);
+    }
+  }
+  m.patchMemory(manual, id, { content: '修改笔记' }, { manual: true });
+  check(m, 1);
+  const fresh = { memoryType: 'daily_summary', sourceMemoryIds: [] };
+  assert.equal(save('过期日记', { ...fresh, expectedRecallRevision: 0 }), null);
+  kept.push(save('新日记', { ...fresh, expectedRecallRevision: m.getMemoryRecallBarrier(id, id).revision }));
+  check(m, 1);
+  m.softDeleteMemory(manual, id);
+  check(m, 2);
+  m.deleteMemory(manual, id);
+  check(m, 3);
+  db.close();
+  const reopened = await import('../src/db.mjs?manualRestart');
+  try {
+    check(reopened, 3);
+    reopened.deleteMemory(fact, id);
+    const barrier = reopened.getMemoryRecallBarrier(id, id);
+    assert.equal(barrier.summary_revision, 1);
+    assert.equal(barrier.turn_id_cutoff, t.id);
+    assert.deepEqual(reopened.getRecallableMemories(id, id), []);
+    for (const key of kept) assert.equal(reopened.getDb().prepare('SELECT recall_blocked FROM companion_memories WHERE id=?').pluck().get(key), 1);
   } finally {
     reopened.getDb().close();
   }

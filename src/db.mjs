@@ -5,7 +5,7 @@
  */
 
 import {
-  shanghaiDateKey, addDaysShanghai, addCalendarYearShanghai, isValidCalendarYmd, isLeapYear, parseDbTimestampMs,
+  shanghaiParts, shanghaiDateKey, addDaysShanghai, addCalendarYearShanghai, isValidCalendarYmd, isLeapYear, parseDbTimestampMs,
 } from './utils/time.mjs';
 import Database from 'better-sqlite3';
 import crypto from 'crypto';
@@ -2383,6 +2383,7 @@ function migrateMemoryAdmission() {
     companion_id INTEGER NOT NULL REFERENCES companions(id) ON DELETE CASCADE,
     user_id TEXT NOT NULL,
     revision INTEGER NOT NULL DEFAULT 1,
+    summary_revision INTEGER NOT NULL DEFAULT 0,
     revoked_at TEXT NOT NULL,
     turn_id_cutoff INTEGER NOT NULL DEFAULT 0,
     clear_revision INTEGER NOT NULL DEFAULT 0,
@@ -2394,6 +2395,9 @@ function migrateMemoryAdmission() {
     revoked_at TEXT NOT NULL, PRIMARY KEY (companion_id,user_id,turn_id)
   )`);
   db.transaction(() => {
+    const needSummaryRevision = !db.pragma('table_info(memory_recall_barriers)').some(col => col.name === 'summary_revision');
+    addColIfMissing('memory_recall_barriers', 'summary_revision', 'INTEGER NOT NULL DEFAULT 0');
+    if (needSummaryRevision) db.exec('UPDATE memory_recall_barriers SET summary_revision = revision');
     const snapshot = !db.pragma('table_info(memory_recall_barriers)').some(col => col.name === 'clear_revision');
     addColIfMissing('memory_recall_barriers','clear_revision','INTEGER NOT NULL DEFAULT 0');
     addColIfMissing('memory_recall_barriers','clear_turn_id_cutoff','INTEGER NOT NULL DEFAULT 0');
@@ -2410,6 +2414,10 @@ function migrateMemoryAdmission() {
     BEGIN UPDATE memory_recall_barriers SET clear_turn_id_cutoff=NEW.turn_id_cutoff, clear_revision=NEW.revision
       WHERE companion_id=NEW.companion_id AND user_id=NEW.user_id; END`);
   // Existing restricted rows predate the write hooks. Keep contents, seed conservative recall barriers.
+  db.exec(`CREATE TRIGGER IF NOT EXISTS legacy_memory_summary_barrier AFTER INSERT ON memory_recall_barriers
+    WHEN NEW.revision > 0 AND NEW.summary_revision = 0
+    BEGIN UPDATE memory_recall_barriers SET summary_revision = NEW.revision
+      WHERE companion_id = NEW.companion_id AND user_id = NEW.user_id; END`);
   db.exec(`INSERT OR IGNORE INTO memory_recall_barriers (companion_id, user_id, revision, revoked_at, turn_id_cutoff)
     SELECT m.companion_id, m.user_id, 1, CURRENT_TIMESTAMP,
       COALESCE((SELECT MAX(t.id) FROM companion_conversation_turns t WHERE t.companion_id=m.companion_id), 0)
@@ -4591,9 +4599,9 @@ function companionUserAlias(companionId) {
 // 等却被旧签名静默丢弃(落库错贴 auto/event)，本次起才真正落库。
 export function getMemoryRecallBarrier(companionId, userId) {
   if (userId == null) userId = getDb().prepare('SELECT user_id FROM companions WHERE id=?').get(companionId)?.user_id;
-  if (userId == null) return { revision: 0, clear_revision: 0, revoked_at: null, turn_id_cutoff: 0, clear_turn_id_cutoff: 0 };
-  return getDb().prepare('SELECT revision, clear_revision, revoked_at, turn_id_cutoff, clear_turn_id_cutoff FROM memory_recall_barriers WHERE companion_id=? AND user_id=?')
-    .get(companionId, String(userId)) || { revision: 0, clear_revision: 0, revoked_at: null, turn_id_cutoff: 0, clear_turn_id_cutoff: 0 };
+  if (userId == null) return { revision: 0, summary_revision: 0, clear_revision: 0, revoked_at: null, turn_id_cutoff: 0, clear_turn_id_cutoff: 0 };
+  return getDb().prepare('SELECT revision, summary_revision, clear_revision, revoked_at, turn_id_cutoff, clear_turn_id_cutoff FROM memory_recall_barriers WHERE companion_id=? AND user_id=?')
+    .get(companionId, String(userId)) || { revision: 0, summary_revision: 0, clear_revision: 0, revoked_at: null, turn_id_cutoff: 0, clear_turn_id_cutoff: 0 };
 }
 
 export function getRecallableMemories(companionId, userId) {
@@ -4609,8 +4617,14 @@ function recallOptions(companionId,userId,rows) {
   const barrier = getMemoryRecallBarrier(companionId,userId);
   const revokedTurnIds = getDb().prepare('SELECT turn_id FROM memory_revoked_turns WHERE companion_id=? AND user_id=?')
     .pluck().all(companionId,String(userId));
+  // A persisted block is local to that row. Counting it again would let a
+  // blocked manual derivative invalidate unrelated NULL-provenance summaries.
+  const nonIndependentRestricted = row => !isMemoryRecallable(row.recall_blocked ? { ...row, recall_blocked: 0 } : row)
+    && row.memory_origin !== 'manual' && row.memory_origin !== 'system_event';
   return { hasRevocations: barrier.revision > 0 || rows.some(row => !isMemoryRecallable(row)),
-    recallRevision: barrier.revision, turnIdCutoff: barrier.turn_id_cutoff, clearTurnIdCutoff: barrier.clear_turn_id_cutoff, revokedTurnIds };
+    summaryHasRevocations: barrier.summary_revision > 0 || rows.some(nonIndependentRestricted),
+    recallRevision: barrier.revision, summaryRecallRevision: barrier.summary_revision,
+    turnIdCutoff: barrier.turn_id_cutoff, clearTurnIdCutoff: barrier.clear_turn_id_cutoff, revokedTurnIds };
 }
 
 function recordMemoryRevocation(companionId, userId, options = {}) {
@@ -4631,15 +4645,17 @@ function recordMemoryRevocation(companionId, userId, options = {}) {
     const revoke = db.prepare('INSERT OR IGNORE INTO memory_revoked_turns VALUES (?,?,?,?)');
     for (const id of turns) revoke.run(companionId,owner,id,now);
   }
+  const standaloneIndependent = mode === 'single_item' && !turns.size && independentOrigin;
   const cutoff = clear || (mode === 'single_item' && !turns.size && !independentOrigin)
     ? db.prepare('SELECT COALESCE(MAX(id),0) FROM companion_conversation_turns WHERE companion_id=?').pluck().get(companionId) : 0;
   db.prepare('INSERT OR IGNORE INTO memory_recall_barriers (companion_id,user_id,revision,revoked_at,turn_id_cutoff) VALUES (?,?,0,?,0)')
     .run(companionId,owner,now);
   const merge = options.mergeBarrier;
   db.prepare(`UPDATE memory_recall_barriers SET revision=MAX(revision,?)+1, revoked_at=?,
-    clear_revision=MAX(clear_revision,?)+?, turn_id_cutoff=MAX(turn_id_cutoff,?),
+    summary_revision=MAX(summary_revision,?)+?, clear_revision=MAX(clear_revision,?)+?, turn_id_cutoff=MAX(turn_id_cutoff,?),
     clear_turn_id_cutoff=MAX(clear_turn_id_cutoff,?) WHERE companion_id=? AND user_id=?`)
-    .run(merge?.revision ?? 0, now, merge?.clear_revision ?? 0, Number(clear),
+    .run(merge?.revision ?? 0, now, merge?.summary_revision ?? merge?.revision ?? 0, Number(!standaloneIndependent),
+      merge?.clear_revision ?? 0, Number(clear),
       Math.max(cutoff,merge?.turn_id_cutoff ?? 0), clear ? Math.max(cutoff,merge?.clear_turn_id_cutoff ?? 0) : 0,
       companionId,owner);
   const rows = db.prepare('SELECT * FROM companion_memories WHERE companion_id=? AND user_id=?').all(companionId,userId);
@@ -4680,20 +4696,20 @@ export function saveMemory({ companionId, userId, memoryType, content, importanc
   return db.transaction(() => {
     const owner = db.prepare('SELECT user_id FROM companions WHERE id=?').get(companionId);
     if (expectedRecallRevision != null && owner && String(owner.user_id) !== String(userId)) return null;
-    const revision = getMemoryRecallBarrier(companionId, userId).revision;
-    if (expectedRecallRevision != null && revision !== expectedRecallRevision) return null;
+    const barrier = getMemoryRecallBarrier(companionId, userId);
+    if (expectedRecallRevision != null && barrier.revision !== expectedRecallRevision) return null;
     if (embeddingMeta && !validMemoryVector({...embeddingMeta,vector:embedding},content)) return null;
     const sources = memorySourceIds(sourceMemoryIds);
     if (sources === false) return null;
     if (sources) {
-      if (!sources.length && revision > 0 && expectedRecallRevision == null) return null;
+      if (!sources.length && barrier.revision > 0 && expectedRecallRevision == null) return null;
       const allowed = new Set(getRecallableMemories(companionId,userId).map(row => row.id));
       if (sources.some(id => !allowed.has(id))) return null;
     }
     const isPinned = pinned !== null ? (pinned ? 1 : 0) : (importance >= 7 ? 1 : 0);
     const cols = ['companion_id', 'user_id', 'memory_type', 'content', 'importance', 'pinned', 'keywords', 'embedding', 'source_memory_ids', 'source_recall_revision'];
     const vals = [companionId, userId, memoryType, prepared.content, importance, isPinned, prepared.keywords,
-      embedding && !prepared.changed ? packEmbedding(embedding) : null, sources == null ? null : JSON.stringify(sources), revision];
+      embedding && !prepared.changed ? packEmbedding(embedding) : null, sources == null ? null : JSON.stringify(sources), barrier.summary_revision];
     if (memorySource != null) { cols.push('memory_source'); vals.push(memorySource); }
     if (memoryLayer != null) { cols.push('memory_layer'); vals.push(memoryLayer); }
     if (memoryWeight != null) { cols.push('memory_weight'); vals.push(memoryWeight); }
@@ -4783,7 +4799,7 @@ export function saveGroundedMemories(inputs) {
     for (const [targetId, replacementId] of pending) {
       patchMemory(targetId,companionId,{memory_status:'contradicted',conflict_of:replacementId});
     }
-    const revision = getMemoryRecallBarrier(companionId,userId).revision;
+    const summaryRevision = getMemoryRecallBarrier(companionId,userId).summary_revision;
     for (const result of results) {
       if (!result.memory) continue;
       // Fresh conversation-only assertions were validated before OUR atomic
@@ -4791,7 +4807,7 @@ export function saveGroundedMemories(inputs) {
       // or rows with dependencies invalidated by the corrections above.
       if (result.created && result.memory.source_memory_ids === '[]' && !correctedIds.has(result.memory.id)) {
         db.prepare('UPDATE companion_memories SET source_recall_revision=?,recall_blocked=0 WHERE id=?')
-          .run(revision,result.memory.id);
+          .run(summaryRevision,result.memory.id);
       }
       result.memory = db.prepare('SELECT * FROM companion_memories WHERE id=?').get(result.memory.id);
     }
@@ -6577,7 +6593,8 @@ export function deleteReminder(companionId, reminderId) {
 }
 
 function sameDay(ts, ymd) {
-  return typeof ts === 'string' && ts.slice(0, 10) === ymd;
+  const day = reminderTriggeredDateKey(ts);
+  return day ? day === ymd : (typeof ts === 'string' && ts.slice(0, 10) === ymd);
 }
 
 function isReminderDue(reminder, today = shanghaiDateKey()) {
@@ -6602,9 +6619,14 @@ export function getDueReminders(companionId, today = shanghaiDateKey()) {
 function reminderTriggeredDateKey(raw) {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return isValidCalendarYmd(trimmed) ? trimmed : null;
-  const ms = parseDbTimestampMs(trimmed);
-  return Number.isFinite(ms) ? shanghaiDateKey(new Date(ms)) : null;
+  // Legacy values paired a Shanghai date with a UTC clock.
+  const legacy = /^(\d{4}-\d{2}-\d{2})(?: ([01]\d|2[0-3]):[0-5]\d:[0-5]\d)?$/.exec(trimmed);
+  if (legacy) return isValidCalendarYmd(legacy[1]) ? legacy[1] : null;
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
+    const ms = parseDbTimestampMs(trimmed);
+    return Number.isFinite(ms) ? shanghaiDateKey(new Date(ms)) : null;
+  }
+  return null;
 }
 
 function migrateReminderPush() {
@@ -6614,6 +6636,7 @@ function migrateReminderPush() {
   db.prepare(`UPDATE companion_reminders SET source_kind = 'system_milestone'
     WHERE reminder_type = 'anniversary' AND repeat_rule = 'once' AND source_kind = 'user'
       AND title IN ('认识 100 天 💕', '在一起一周年 🎉')`).run();
+  const ambiguousIds = new Set();
   const resetConfirmation = db.prepare(`UPDATE companion_reminders
     SET last_triggered_at = NULL, version = COALESCE(version, 1) + 1, updated_at = CURRENT_TIMESTAMP
     WHERE id = ? AND repeat_rule = 'once' AND enabled = 1 AND last_triggered_at IS NOT NULL`);
@@ -6622,14 +6645,15 @@ function migrateReminderPush() {
     const triggeredDay = reminderTriggeredDateKey(row.last_triggered_at);
     if (row.source_kind !== 'system_milestone' && triggeredDay && triggeredDay <= todayKey && row.date > triggeredDay) {
       resetConfirmation.run(row.id);
-    } else if (row.date > todayKey) {
+    } else if (row.date > todayKey || !triggeredDay) {
+      ambiguousIds.add(row.id);
       console.warn(`[Reminder] future once requires manual review id=${row.id} date=${row.date} last_triggered_at=${row.last_triggered_at} source_kind=${row.source_kind}`);
     }
   }
   db.prepare(`UPDATE companion_reminders SET enabled = 0
     WHERE repeat_rule = 'once' AND enabled = 1 AND (
       (last_triggered_at IS NOT NULL AND date <= ?) OR (source_kind = 'system_milestone' AND date < ?)
-    )`).run(todayKey, todayKey);
+    ) AND id NOT IN (SELECT value FROM json_each(?))`).run(todayKey, todayKey, JSON.stringify([...ambiguousIds]));
 
   // 防止 ensureRelationshipReminders 在用户删除自动提醒后反复重建。
   addColIfMissing('companions', 'relationship_reminders_seeded', 'INTEGER DEFAULT 0');
@@ -6849,7 +6873,9 @@ export function getVoiceUsageToday(companionId, dateKey) {
 export function markRemindersTriggered(companionId, items, dateKey = shanghaiDateKey()) {
   if (!Array.isArray(items) || !items.length) return 0;
   const db = getDb();
-  const ts = dateKey + ' ' + new Date().toISOString().slice(11, 19);
+  const p = shanghaiParts();
+  const pad2 = n => String(n).padStart(2, '0');
+  const ts = `${dateKey}T${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)}+08:00`;
   const sql = `
     UPDATE companion_reminders
     SET last_triggered_at = ?, enabled = CASE WHEN repeat_rule = 'once' THEN 0 ELSE enabled END,
@@ -7207,7 +7233,7 @@ export function patchMemory(memoryId, companionId, fields, { expectedRecallRevis
         // Explicitly refreshed conversation provenance must match the generation
         // revision. It will advance with this edit, without reviving older rows.
         if (expectedRecallRevision == null) return null;
-        next.source_recall_revision = expectedRecallRevision;
+        next.source_recall_revision = getMemoryRecallBarrier(companionId,previous.user_id).summary_revision;
       }
       const proposed = { ...previous, ...next };
       if (isMemoryRecallable(proposed) && !filterRecallableMemoryRows(candidates.map(row => row.id === memoryId ? proposed : row),
@@ -7227,7 +7253,7 @@ export function patchMemory(memoryId, companionId, fields, { expectedRecallRevis
     if (changedContent || changedSubject || restricted) recordMemoryRevocation(companionId,previous.user_id,{ mode: 'single_item', sourceId: memoryId, preRevokeEvidence: previous.memory_evidence, preRevokeOrigin: previous.memory_origin });
     if (next.source_memory_ids === '[]' && expectedRecallRevision != null) {
       db.prepare('UPDATE companion_memories SET source_recall_revision=? WHERE id=? AND companion_id=?')
-        .run(getMemoryRecallBarrier(companionId,previous.user_id).revision,memoryId,companionId);
+        .run(getMemoryRecallBarrier(companionId,previous.user_id).summary_revision,memoryId,companionId);
     }
     return db.prepare('SELECT * FROM companion_memories WHERE id=? AND companion_id=?').get(memoryId,companionId);
   })();
