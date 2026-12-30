@@ -187,10 +187,12 @@ function getActiveProviderName() {
 }
 
 function getApiKeyForEntry(entry) {
-  return entry ? readSetting(entry.apiKeyEnv) || null : null;
+  if (!entry) return null;
+  return readSetting(entry.apiKeyEnv) || (entry.apiKeyEnv === 'OLLAMA_API_KEY' ? 'ollama' : null);
 }
 function getDynamicBaseURL(entry) {
-  return entry?.baseURLEnv ? readSetting(entry.baseURLEnv) : entry?.baseURL || '';
+  if (!entry?.baseURLEnv) return entry?.baseURL || '';
+  return readSetting(entry.baseURLEnv) || (entry.baseURLEnv === 'OLLAMA_BASE_URL' ? 'http://127.0.0.1:11434/v1' : '');
 }
 function getDynamicModel(entry) {
   return entry?.modelEnv ? readSetting(entry.modelEnv) : entry?.defaultModel || '';
@@ -391,8 +393,7 @@ async function anthropicChat({ system, messages, tools, toolChoice, model, tempe
     body: JSON.stringify({
       model: usedModel,
       max_tokens: max_tokens || 2000,
-      temperature,
-      top_p,
+      ...(temperature !== undefined ? { temperature } : top_p !== undefined ? { top_p } : {}),
       system,
       messages: anthropicMessages(messages),
       ...(tools?.length ? {
@@ -769,6 +770,7 @@ export async function testChatProvider(name) {
   try {
     if (name === 'anthropic') {
       await anthropicChat({
+        model: modelForTimeout,
         system: 'Reply with exactly one word.',
         messages: [{ role: 'user', content: 'Say: ok' }],
         temperature: 0,
@@ -777,6 +779,7 @@ export async function testChatProvider(name) {
       });
     } else if (name === 'gemini') {
       await geminiChat({
+        model: modelForTimeout,
         system: 'Reply with exactly one word.',
         messages: [{ role: 'user', content: 'Say: ok' }],
         temperature: 0,

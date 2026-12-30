@@ -26,7 +26,8 @@ import { isChatFallback } from './chat_response.mjs';
 import {
   recallMemoriesHybrid, touchRecalledMemories, getUserProfileForRecall, getConversationContext,
   getDailySchedule, getRecentSchedules, getPersonaFacts, shanghaiDateKey,
-  saveConversationTurn, getCompanionById, patchCompanion,
+  saveConversationTurn, getCompanionById,
+  markUserConfessed, clearProactiveUnanswered, getActiveCurrentWorks, getActiveLifeStates,
   getCompanionPreferencesForPrompt, listShaping, upsertShaping,
   recordSafetyEvent,
 } from './db.mjs';
@@ -40,7 +41,7 @@ import {
   getFreshActiveDateSession,
 } from './date_mode.mjs';
 import {
-  computeRelationshipStage, syncUpdateCompanionState, detectIntimacyOvereach,
+  canAcceptConfession, syncUpdateCompanionState, detectIntimacyOvereach,
   detectUserConfession, consumePendingCelebration, extractAndSaveMemories,
   extractAndUpdateUserProfile,
 } from './memory.mjs';
@@ -55,7 +56,13 @@ import { randomUUID } from 'node:crypto';
 import { isBehaviorEnabled, prepareBehaviorContext, buildBehaviorPlanningHint, resolveBehaviorPlan } from './behavior_runtime.mjs';
 import { readBehaviorState, observeBehaviorInput, recordBehaviorDelivery } from './behavior_tasks.mjs';
 import { getArcExpressionContext, runArcSignalTick } from './relationship_arc_runtime.mjs';
-import { detectTeaching, buildShapingPromptHint } from './shaping.mjs';
+import { recordUserReplied } from './proactive_engine.mjs';
+import { buildOpenLoopsHint } from './open_loops.mjs';
+import { buildWorksPromptHint } from './current_works.mjs';
+import { getActivePeriodContext, isPeriodHeavyWindow, isPmsActive } from './life_state.mjs';
+import { scrubPersonaLeak, scrubFabricatedIllness, scrubPeriodDisclosure } from './moderation.mjs';
+import { applyPersonaGuard } from './persona_guard.mjs';
+import { detectTeaching, buildShapingConfirmHint, buildShapingPromptHint } from './shaping.mjs';
 import { applyCrisisOverride, userRaisedMemoryTopic } from './relationship_arc.mjs';
 import { detectCrisisLevel, buildCrisisReply, scrubConflictRedline } from './moderation.mjs';
 import { updateEventsFromTurn } from './event_memory.mjs';
@@ -128,6 +135,10 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
     }
   }
 
+  if (!probe) {
+    try { clearProactiveUnanswered(companion.id); } catch {}
+  }
+
   // ── v1.9.0 #1 + v1.9.1: 安全风险检测 + 温度收紧 ──────────────────────────
   let userMsgSafetyLevel = 'none';
   try {
@@ -155,12 +166,17 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
   // ── 召回长期记忆 ───────────────────────────────────────────────────────────
   let memories = [];
   const recentTurns = getConversationContext(companion.id, 10);
-  const crisisLevel = detectCrisisLevel(text, recentTurns.filter(t => t.role === 'user').slice(-3).map(t => t.content || ''));
+  // 旧版正常轮在已送达危机资源后恢复对话；新风险仍按近期信号累积判断。
+  const behaviorOn = isBehaviorEnabled();
+  const recentRiskTurns = !behaviorOn && userMsgSafetyLevel === 'none'
+    ? recentTurns.slice(recentTurns.findLastIndex(t => t.role === 'assistant' && t.content === buildCrisisReply()) + 1)
+    : recentTurns;
+  const crisisLevel = detectCrisisLevel(text, recentRiskTurns.filter(t => t.role === 'user').slice(-3).map(t => t.content || ''));
   const behaviorSafety = crisisLevel !== 'none' ? crisisLevel : userMsgSafetyLevel;
   const grounded = usesGroundedReplies(companion, behaviorSafety);
   const availability = companion.no_pressure && behaviorSafety === 'none' && availabilityWindowForReply(text);
   let queryEmbedding = null;
-  if (companion.memory_enabled) {
+  if (companion.memory_enabled && crisisLevel !== 'high') {
     try { queryEmbedding = await embedTextWithDescriptor(text); }
     catch (e) { log('warn', '[Memory] query embedding unavailable'); }
     memories = recallMemoriesHybrid(companion.id, companion.user_id, text, { queryEmbedding, limit: 7, evidenceOnly: grounded });
@@ -181,7 +197,6 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
   // history：playground 没有 wechat 历史，用 recent conversation turns 拼一份
   const history = recentTurns.slice(-10);
 
-  const behaviorOn = isBehaviorEnabled();
   let arcCtx = behaviorOn ? getArcExpressionContext(companion) : { arcState: 'normal', active: false, directive: '' };
   let behaviorContext = null;
   if (behaviorOn) {
@@ -194,13 +209,15 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
   }
   // v1.8.0 #6: Inner OS 双重思考 —— 生成内心独白后注入 system prompt
   // 失败/跳过都不阻塞主流程
-  const innerRes = await generateInnerMonologue({
+  const innerRes = crisisLevel === 'high' ? null : await generateInnerMonologue({
     companion,
     userText: text,
     history,
     context: { accountId: null, probe, behaviorEnabled: behaviorOn, behaviorPlanningHint: buildBehaviorPlanningHint(behaviorContext) },  // playground 走 web 通道，没有 wechat account
   }).catch(() => null);
-  if (behaviorOn && !probe) arcCtx = runArcSignalTick(companion, { userText: text, inner: innerRes?.struct || null });
+  let periodCtx = null;
+  try { periodCtx = getActivePeriodContext(companion); } catch {}
+  if (behaviorOn && !probe) arcCtx = runArcSignalTick(companion, { userText: text, inner: innerRes?.struct || null, periodContext: periodCtx });
   arcCtx = applyCrisisOverride(arcCtx, crisisLevel);
   const behaviorPlan = resolveBehaviorPlan(behaviorContext, innerRes?.behavior, { arcState: arcCtx.arcState, safetyLevel: behaviorSafety });
 
@@ -210,18 +227,18 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
   const preferences = getCompanionPreferencesForPrompt(companion.id);
   const celebration = probe ? null : consumePendingCelebration(companion.id);
   const stageNow = companion.relationship_stage || '陌生人';
-  const acceptConfession = !probe && !Number(companion.safe_mode) && behaviorSafety === 'none' && !behaviorPlan && !arcCtx.active
-    && !companion.user_confessed_at && detectUserConfession(text);
-  const relationshipEvent = celebration || acceptConfession ? {
-    from: celebration?.from, to: celebration?.to, confession: acceptConfession ? 'accepted' : null,
-  } : null;
-  let shapingHint = '';
-  if (grounded) {
-    if (!probe) {
-      for (const item of detectTeaching(text)) upsertShaping({ companionId: companion.id, ...item, rawMsg: text });
-    }
-    shapingHint = buildShapingPromptHint(listShaping(companion.id), { expressionOnly: true });
+  let confession = null;
+  if (!probe && !Number(companion.safe_mode) && behaviorSafety === 'none' && !behaviorPlan && !arcCtx.active
+      && !companion.user_confessed_at && detectUserConfession(text)) {
+    if (stageNow === '恋人' || stageNow === '深爱') confession = 'established';
+    else confession = canAcceptConfession(companion) ? 'accepted' : 'deferred';
   }
+  const acceptConfession = confession === 'accepted';
+  const relationshipEvent = celebration || confession
+    ? { from: celebration?.from, to: celebration?.to, confession } : null;
+  const _taught = !probe ? detectTeaching(text) : [];
+  for (const item of _taught) upsertShaping({ companionId: companion.id, ...item, rawMsg: text });
+  const shapingHint = buildShapingPromptHint(listShaping(companion.id), { expressionOnly: grounded });
 
   let wardrobeNote = '';
   let wardrobeOutcome = null;
@@ -276,12 +293,19 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
     const longTermDigest = await buildLongTermDigest(companion.id, companion.user_id, { isPro: true });
     const stickerHint = buildStickerPromptHint(!!companion.sticker_reply_enabled && hasStickers());
     const missingLevel = getMissingLevel(emotionState, companion.last_user_reply_at);
-    const emotionHint = Number(companion.safe_mode) ? '' : buildEmotionPromptHint(emotionState, { missingLevel, arcActive: behaviorOn && (arcCtx.active || !!behaviorPlan) });
+    const shapingConfirmHint = buildShapingConfirmHint(_taught);
+    let worksHint = '', openLoopsHint = '';
+    try { worksHint = buildWorksPromptHint(getActiveCurrentWorks(companion.id)); } catch {}
+    try { openLoopsHint = buildOpenLoopsHint(companion.id); } catch {}
+    const emotionHint = Number(companion.safe_mode) ? '' : buildEmotionPromptHint(emotionState, {
+      missingLevel, bodyLowEnergy: isPeriodHeavyWindow(periodCtx), pmsActive: isPmsActive(periodCtx),
+      arcActive: behaviorOn && (arcCtx.active || !!behaviorPlan),
+    });
     let systemPrompt = buildSystemPrompt(companion, {
       memories, userProfile, recentTurns, longTermDigest,
       promptMode: 'reply', userText: text, dailySchedule, recentSchedules, personaFacts, preferences,
-      wardrobeHint, presenceHint, dateModeHint, behaviorPlan,
-    }) + stickerHint + emotionHint;
+      shapingHint, worksHint, openLoopsHint, wardrobeHint, presenceHint, dateModeHint, behaviorPlan,
+    }) + stickerHint + emotionHint + shapingConfirmHint;
     if (availability) systemPrompt += '\n他给了大致有空的时段，接话时保留这个范围，等他确认具体时间。';
 
     // 关系刚升级
@@ -296,6 +320,8 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
     }
 
     if (acceptConfession) systemPrompt += '\n\n【★★ 他向你告白】必须接住。不能拒绝，不能转移话题。多条 || 分段。';
+    if (confession === 'deferred') systemPrompt += '\n认真回应他的心意，但先不答应交往，慢慢了解彼此。';
+    if (confession === 'established') systemPrompt += '\n你们已经在一起了，自然回应他的爱意。';
     if (innerRes?.thought) systemPrompt += buildInnerOsHint(innerRes.thought, { behaviorPlan });
     if (behaviorOn && !behaviorPlan) systemPrompt += arcCtx.directive || '';
     if (inboundPhotoIdentity) systemPrompt += `\n\n${buildInboundPhotoIdentityHint(inboundPhotoIdentity)}`;
@@ -315,44 +341,71 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
       }
     : null;
 
-  const systemPrompt = grounded || (behaviorOn && crisisLevel === 'high') ? null : await buildLegacyWebPrompt();
-  let reply;
-  try {
-    if (!probe) touchRecalledMemories(companion.id, companion.user_id, memories.map(row => row.id));
-    reply = behaviorOn && crisisLevel === 'high' ? buildCrisisReply()
-      : grounded ? (await generateGroundedReply({ companion, userText: text, history,
+  const systemPrompt = grounded || crisisLevel === 'high' ? null : await buildLegacyWebPrompt();
+  async function genReplyOnce() {
+    if (grounded) {
+      const result = await generateGroundedReply({
+        companion, userText: text, history,
         memories, userProfile, behaviorPlan, arcState: arcCtx.arcState, probe, channel: 'web',
         personaFacts, preferences, dailySchedule, shapingHint, wardrobeHint, presenceHint, dateModeHint,
         dateSession: dateOutcome?.activeSession || null, relationshipEvent, photoState, inboundPhotoIdentity,
-      })).reply : await generateReply(systemPrompt, history, text, {
+      });
+      return result.reply;
+    }
+    return generateReply(systemPrompt, history, text, {
       temperature: companion.temperature,
       max_tokens: companion.max_tokens,
       top_p: companion.top_p,
       safetyLevel: userMsgSafetyLevel,  // v1.9.1: high/medium 时收紧温度
     }, { companionId: companion.id, probe });
+  }
+  let reply;
+  try {
+    if (!probe) touchRecalledMemories(companion.id, companion.user_id, memories.map(row => row.id));
+    reply = crisisLevel === 'high' ? buildCrisisReply() : await genReplyOnce();
   } catch (err) {
     log('error', `[Playground] generateReply 失败 companion=${companion.id}: ${err.message}`);
     throw err;
   }
   if (isChatFallback(reply)) {
+    if (!probe) { try { recordUserReplied(companion.id); } catch {} }
+    return fallbackResponse();
+  }
+  if (!probe) { try { recordUserReplied(companion.id); } catch {} }
+  function fallbackResponse() {
     if (!probe) saveConversationTurn(companion.id, 'user', text, companion.chat_mode_active);
     return {
       reply, segments: [{ text: reply, stickers: [] }],
       state: { mood: companion.current_mood, affection_level: companion.affection_level, relationship_stage: companion.relationship_stage },
     };
   }
-  reply = safeOutboundReply(reply);
-  if (behaviorOn) reply = scrubConflictRedline(reply, arcCtx.arcState, probe ? null : companion.id);
-  reply = scrubPhotoImpersonation(reply, companion.id, { allowOwnPhotoRecall: Boolean(inboundPhotoIdentity) });   // #281：playground 无照片链路，同罩
+  function applyOutboundGuards(r) {
+    r = safeOutboundReply(r);
+    r = scrubPersonaLeak(r, companion.name);
+    r = scrubConflictRedline(r, arcCtx.arcState, probe ? null : companion.id);
+    r = scrubPhotoImpersonation(r, companion.id, { allowOwnPhotoRecall: Boolean(inboundPhotoIdentity) });
+    let activeLifeStates;
+    try { activeLifeStates = getActiveLifeStates(companion.id); } catch {}
+    r = scrubFabricatedIllness(r, companion.id, { activeLifeStates });
+    return scrubPeriodDisclosure(r, { affectionLevel: companion.affection_level });
+  }
+  reply = applyOutboundGuards(reply);
+  const guarded = await applyPersonaGuard(reply, { companion, userMsg: text },
+    crisisLevel === 'high' ? null : genReplyOnce);
+  if (guarded.guarded) {
+    reply = guarded.reply;
+    if (isChatFallback(reply)) return fallbackResponse();
+    reply = applyOutboundGuards(reply);
+  }
 
-  reply = await reviewPressureTail(reply, { enabled: !grounded && companion.no_pressure, userText: text, safetyLevel: userMsgSafetyLevel });
+  reply = await reviewPressureTail(reply, { enabled: crisisLevel !== 'high' && !grounded && companion.no_pressure, userText: text, safetyLevel: userMsgSafetyLevel });
   reply = preserveAvailabilityWindow(reply, availability);
 
-  if (acceptConfession) {
-    try {
-      const affection = Math.max(companion.affection_level || 0, 55);
-      patchCompanion(companion.id, { affection_level: affection, relationship_stage: computeRelationshipStage(affection), user_confessed_at: new Date().toISOString() });
-    } catch (e) { log('warn', '[Playground] 表白后处理失败: ' + e.message); }
+  if (!probe && (acceptConfession || confession === 'established')) {
+    try { markUserConfessed(companion.id); } catch {}
+    if (!companion.user_confessed_at) companion.user_confessed_at = new Date().toISOString();
+    // 保留原阶段，交给同步更新统一处理恋人起始时间和里程碑。
+    if (acceptConfession) companion.affection_level = Math.max(companion.affection_level || 0, 55);
   }
 
   // v1.5.2 PR E: assistant reply 后也走情绪更新（mood drift / energy 恢复等），跟 bot.mjs 对齐
@@ -391,7 +444,8 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
     // 后处理（异步，不阻塞响应）：好感度、心情和记忆提取
     (async () => {
       try {
-        syncUpdateCompanionState(companion, text, reply);
+        const fields = syncUpdateCompanionState(companion, text, reply);
+        if (acceptConfession) Object.assign(companion, fields);
         if (companion.memory_enabled) {
           await extractAndSaveMemories(companion.id, companion.user_id, text, reply, { turnIds: memoryTurnIds });
           await extractAndUpdateUserProfile(companion.id, companion.user_id, text, { turnIds: memoryTurnIds });

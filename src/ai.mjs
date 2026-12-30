@@ -1,3 +1,4 @@
+import { ensureStringArray } from './persona_guard.mjs';
 import { shanghaiMessageTime } from './activity_time.mjs';
 /**
  * AI 集成模块（业务层）
@@ -121,10 +122,7 @@ export async function generateImage(prompt, {
  */
 export async function generateAvatarCandidates(companion, n = 4) {
   const c = companion;
-  let personality = '';
-  try {
-    personality = JSON.parse(c.personality_tags || '[]').slice(0, 3).join(', ');
-  } catch {}
+  const personality = ensureStringArray(c.personality_tags).slice(0, 3).join(', ');
 
   const styleSeeds = [
     'Studio Ghibli soft animation style, warm pastel colors',
@@ -202,10 +200,8 @@ export async function generateScenePhoto({ activity, timeSlot, mood }) {
  */
 export async function generatePersonaFacts(companion) {
   const c = companion;
-  let hobbies = '';
-  try { hobbies = JSON.parse(c.hobbies || '[]').join('、'); } catch {}
-  let personality = '';
-  try { personality = JSON.parse(c.personality_tags || '[]').join('、'); } catch {}
+  const hobbies = ensureStringArray(c.hobbies).join('、');
+  const personality = ensureStringArray(c.personality_tags).join('、');
 
   const sys = `你帮一个虚拟角色构造"她的完整人生与世界观"——像真实存在的人那样，她的过去是一个**有因果链**的整体，每个回忆有具体的人名、地点、感官细节，不是一堆孤立标签。
 

@@ -139,10 +139,12 @@ export function syncUpdateCompanionState(companion, userMsg, botReply) {
   const hasConfession = Boolean(companion.confessed_at || companion.user_confessed_at);
   let newStage = rawStage;
   if (stageRank(rawStage) > stageRank(oldStage)) {            // 仅"想升级"时套闸门
-    if (rawStage === '恋人' && !(hasConfession && daysSinceMeet(companion) >= DAYS_TO_LOVER)) {
-      newStage = oldStage;                                   // 没表白 / 认识太短 → 卡住
-    } else if (rawStage === '深爱' && !(daysAsLover(companion) >= DAYS_AS_LOVER_TO_DEEP)) {
-      newStage = oldStage;                                   // 当恋人时间不够 → 卡住
+    if (stageRank(oldStage) < stageRank('恋人') && stageRank(rawStage) >= stageRank('恋人')) {
+      // 先进入恋人并开始计时，即使好感度已经达到深爱。
+      newStage = hasConfession && daysSinceMeet(companion) >= DAYS_TO_LOVER
+        ? '恋人' : stageRank(oldStage) < stageRank('暧昧') ? '暧昧' : oldStage;
+    } else if (oldStage === '恋人' && rawStage === '深爱') {
+      newStage = daysAsLover(companion) >= DAYS_AS_LOVER_TO_DEEP ? '深爱' : '恋人';
     }
   }
   // 非升级（含掉好感的自然降级）按 rawStage，不因新闸门强制降级老用户（存量不动）

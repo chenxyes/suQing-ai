@@ -1516,6 +1516,7 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     }
     if (confession === 'accepted' || confession === 'established') {
       try { markUserConfessed(companion.id); } catch (e) { log('warn', '[Bot] 保存表白状态失败: ' + e.message); }
+      if (!companion.user_confessed_at) companion.user_confessed_at = new Date().toISOString();
     }
     const memoryAssistantTurn = saveConversationTurn(companion.id, 'assistant', reply, companion.chat_mode_active);
     if (behaviorPlan) {
