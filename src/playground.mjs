@@ -430,10 +430,10 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
   // 写入对话历史，让长期记忆系统能继续工作（探针模式零持久化，整段跳过）
   if (!probe) {
     const memoryTurnIds = [];
+    let userTurn;
     try {
-      const userTurn = saveConversationTurn(companion.id, 'user', text, companion.chat_mode_active);
+      userTurn = saveConversationTurn(companion.id, 'user', text, companion.chat_mode_active);
       const assistantTurn = saveConversationTurn(companion.id, 'assistant', reply, companion.chat_mode_active);
-      if (companion.memory_enabled && userTurn) updateEventsFromTurn(companion, userTurn.id, { queryEmbedding });
       memoryTurnIds.push(...[userTurn?.id,assistantTurn?.id].filter(Boolean));
       if (behaviorPlan) recordBehaviorDelivery({ companionId: companion.id, turnKey: randomUUID(), inputStartedAt, plan: behaviorPlan,
         userText: text, deliveredText: reply, channel: 'web' });
@@ -447,8 +447,14 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
         const fields = syncUpdateCompanionState(companion, text, reply);
         if (acceptConfession) Object.assign(companion, fields);
         if (companion.memory_enabled) {
-          await extractAndSaveMemories(companion.id, companion.user_id, text, reply, { turnIds: memoryTurnIds });
-          await extractAndUpdateUserProfile(companion.id, companion.user_id, text, { turnIds: memoryTurnIds });
+          try { await extractAndSaveMemories(companion.id, companion.user_id, text, reply, { turnIds: memoryTurnIds }); }
+          catch (e) { log('warn', '[Memory] extract failed: ' + e.message); }
+          if (userTurn) {
+            try { await updateEventsFromTurn(companion, userTurn.id, { queryEmbedding }); }
+            catch (e) { log('warn', '[OpenLoop] update failed: ' + e.message); }
+          }
+          try { await extractAndUpdateUserProfile(companion.id, companion.user_id, text, { turnIds: memoryTurnIds }); }
+          catch (e) { log('warn', '[UserProfile] extract failed: ' + e.message); }
         }
       } catch (e) {
         log('warn', `[Playground] postProcess 失败: ${e.message}`);

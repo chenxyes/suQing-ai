@@ -260,7 +260,7 @@ export function detectIntimacyOvereach(userMsg) {
 // 阶段升级临时挂起的"庆祝"标记。bot.mjs 检查这个 map 决定要不要在 prompt 里加一句
 // "你们刚刚升级了关系阶段，可以在这条回复里自然地体现这种变化"
 const pendingCelebration = new Map();
-export function consumePendingCelebration(companionId) {
+export function consumePendingCelebration(companionId, { consume = true } = {}) {
   const v = pendingCelebration.get(companionId);
   if (!v) return null;
   // 30 分钟内才有效
@@ -268,7 +268,7 @@ export function consumePendingCelebration(companionId) {
     pendingCelebration.delete(companionId);
     return null;
   }
-  pendingCelebration.delete(companionId);
+  if (consume !== false) pendingCelebration.delete(companionId);
   return v;
 }
 

@@ -70,13 +70,14 @@ const _dampenCache = new Map();
 const DAMPEN_WINDOW_MS = 30 * 60 * 1000;
 const DAMPEN_MAX_ENTRIES = 2000;   // 简单上限防内存爆
 
-function _dampenIfRepeated(companionId, dim, delta) {
+function _dampenIfRepeated(companionId, dim, delta, dryRun = false) {
   if (!Number.isFinite(delta) || delta === 0) return delta;
   const sign = delta > 0 ? '+' : '-';
   const key = `${companionId}:${dim}:${sign}`;
   const now = Date.now();
   let entry = _dampenCache.get(key);
   if (!entry || (now - entry.lastAt) > DAMPEN_WINDOW_MS) {
+    if (dryRun) return delta;
     entry = { lastAt: now, count: 1 };
     _dampenCache.set(key, entry);
     if (_dampenCache.size > DAMPEN_MAX_ENTRIES) {
@@ -86,6 +87,7 @@ function _dampenIfRepeated(companionId, dim, delta) {
     }
     return delta;
   }
+  if (dryRun) entry = { ...entry };
   entry.lastAt = now;
   entry.count += 1;
   // 1st full, 2nd 50%, 3rd 25%, 4th+ 12.5%（最低保留 1 个单位避免完全归零失去手感）
@@ -255,7 +257,7 @@ export function updateEmotionFromUserMessage(companionId, currentState, userText
   for (const dim of dims) {
     if (rawDelta[dim] !== undefined) {
       // v1.5.2 PR D: saturation dampening — 同向同维度 30min 内重复加成衰减
-      const dampened = _dampenIfRepeated(companionId, dim, rawDelta[dim]);
+      const dampened = _dampenIfRepeated(companionId, dim, rawDelta[dim], Boolean(context.dryRun));
       update[dim] = clamp((currentState[dim] ?? DEFAULT_STATE[dim]) + dampened, 0, 100);
     }
   }
@@ -311,7 +313,7 @@ export function updateEmotionFromUserMessage(companionId, currentState, userText
   if (Object.keys(update).length === 0) return currentState;
 
   try {
-    upsertEmotionState(companionId, update);
+    if (!context.dryRun) upsertEmotionState(companionId, update);
     return { ...currentState, ...update };
   } catch (e) {
     log('warn', `[EmotionState] update from user message failed: ${e.message}`);

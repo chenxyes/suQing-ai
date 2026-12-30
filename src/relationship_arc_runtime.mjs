@@ -10,6 +10,7 @@
  * Copyright (c) 2026 溪语 AI Contributors. MIT License.
  */
 
+import { filterForStorage } from './privacy_filter.mjs';
 import { shanghaiParts } from './utils/time.mjs';
 import {
   tickArcOnSignal, tickArcOnTime, composeArcSignal, buildArcToneDirective,
@@ -109,20 +110,56 @@ function _applyResult(companion, r, { stateBefore, openEvent, triggerText = '', 
   }
 }
 
+function evaluateTimeTick(companion, now) {
+  const { arc_state, arc_state_changed_at } = getArcState(companion.id);
+  const openEvent = getOpenRelationshipEvent(companion.id);
+  const neglectStage = getNeglectStage(companion.last_user_reply_at, companion.attachment_style);
+  const interactions = openEvent
+    ? _countInboundSince(companion.wechat_user_id, companion.bot_id, openEvent.created_at)
+    : 1;
+  const r = tickArcOnTime({
+    state: arc_state, stateChangedAt: arc_state_changed_at, style: companion.attachment_style,
+    safeMode: !!Number(companion.safe_mode), openEvent, neglectStage,
+    interactionsSinceEvent: interactions, now,
+  });
+  return { arc_state, arc_state_changed_at, openEvent, r };
+}
+
+function previewEvent(event, op, now, trigger = '') {
+  if (!op) return event;
+  if (op.stale || op.op === 'stale' || op.op === 'resolve') return null;
+  if (op.op === 'create') {
+    const filtered = filterForStorage(trigger.slice(0, 200));
+    return { type: op.type, severity: op.severity, created_at: now.toISOString(),
+      trigger_text: filtered.store ? filtered.text : null, repair_status: 'open' };
+  }
+  if (op.op === 'reopen') {
+    return { ...event, repair_status: 'open', severity: op.severity, reopened: 1,
+      repair_warm: 0, apology_kind: null, repair_from: null, severity_updated_at: now.toISOString() };
+  }
+  return { ...event, ...op.fields };
+}
+
+function stateAfterTimeTick(companion, now, dryRun) {
+  if (!dryRun) {
+    runArcTimeTickOne(companion, now);
+    return { ...getArcState(companion.id), openEvent: getOpenRelationshipEvent(companion.id) };
+  }
+  const { arc_state, arc_state_changed_at, openEvent, r } = evaluateTimeTick(companion, now);
+  const op = r.eventOp;
+  return {
+    arc_state: r.changed ? r.state : arc_state,
+    arc_state_changed_at: r.state !== arc_state ? now.toISOString() : arc_state_changed_at,
+    openEvent: previewEvent(openEvent, op, now),
+    created: op?.op === 'create',
+    archived: op?.stale ? op.type : ['resolve', 'stale'].includes(op?.op) ? openEvent?.type : null,
+  };
+}
+
 /** 单 companion 时间结算（消息到来时 + 30min 批共用）。返回最新 arc_state */
 export function runArcTimeTickOne(companion, now = new Date()) {
   try {
-    const { arc_state, arc_state_changed_at } = getArcState(companion.id);
-    const openEvent = getOpenRelationshipEvent(companion.id);
-    const neglectStage = getNeglectStage(companion.last_user_reply_at, companion.attachment_style);
-    const interactions = openEvent
-      ? _countInboundSince(companion.wechat_user_id, companion.bot_id, openEvent.created_at)
-      : 1;
-    const r = tickArcOnTime({
-      state: arc_state, stateChangedAt: arc_state_changed_at, style: companion.attachment_style,
-      safeMode: !!Number(companion.safe_mode), openEvent, neglectStage,
-      interactionsSinceEvent: interactions, now,
-    });
+    const { arc_state, openEvent, r } = evaluateTimeTick(companion, now);
     _applyResult(companion, r, { stateBefore: arc_state, openEvent, now });
     if (r.changed && r.state !== arc_state) {
       insertArcSignalLog(companion.id, {
@@ -140,14 +177,11 @@ export function runArcTimeTickOne(companion, now = new Date()) {
  * 消息驱动 tick（bot.mjs reply pipeline）。
  * 返回 { arcState, active, directive, voiceConcern, category }——直接拼 prompt。
  */
-export function runArcSignalTick(companion, { userText = '', escalationLevel = 0, inner = null, now = new Date(), periodContext = null } = {}) {
+export function runArcSignalTick(companion, { userText = '', escalationLevel = 0, inner = null, now = new Date(), periodContext = null, dryRun = false, rng = Math.random } = {}) {
   const fallback = { arcState: 'normal', active: false, directive: '', voiceConcern: false, category: 'wound' };
   try {
     // 1) 先时间结算（消除 30min 批的表达空窗：neglect 升级/超时在消息到来时即时入账）
-    runArcTimeTickOne(companion, now);
-
-    const { arc_state, arc_state_changed_at } = getArcState(companion.id);
-    let openEvent = getOpenRelationshipEvent(companion.id);
+    const { arc_state, arc_state_changed_at, openEvent, created, archived } = stateAfterTimeTick(companion, now, dryRun);
 
     // 2) 信号合成（regex 证据 + inner OS 结构化字段）
     let signal = composeArcSignal({
@@ -160,6 +194,7 @@ export function runArcSignalTick(companion, { userText = '', escalationLevel = 0
     }
 
     let result = null;
+    let triggerText = '';
     if (signal) {
       // v1.22 PR-L3：经前 PMS 上下文注入 tick（shadow-first，默认不生效；红线 A：仅经前+wound 入口
       // 影响敏感度判定/shadow，绝不碰 arcCtx.directive）。pmsActive 由本轮 periodContext 派生。
@@ -167,17 +202,18 @@ export function runArcSignalTick(companion, { userText = '', escalationLevel = 0
       result = tickArcOnSignal({
         state: arc_state, stateChangedAt: arc_state_changed_at, style: companion.attachment_style,
         safeMode: !!Number(companion.safe_mode), openEvent, signal,
-        todayEventCount: countTodayRelationshipEvents(companion.id, now),
-        recentArchivedType: arc_state === 'normal_with_scar' ? getLastArchivedEventType(companion.id) : null,
-        now, pmsActive, periodStateId: periodContext?.stateId ?? null,
+        todayEventCount: countTodayRelationshipEvents(companion.id, now) + (created ? 1 : 0),
+        recentArchivedType: arc_state === 'normal_with_scar' ? (archived || getLastArchivedEventType(companion.id)) : null,
+        now, rng, pmsActive, periodStateId: periodContext?.stateId ?? null,
       });
       const isHostile = signal.kind === 'taboo_hit' || signal.kind === 'harsh_words' || signal.kind === 'pressure_spam';
-      _applyResult(companion, result, {
-        stateBefore: arc_state, openEvent, triggerText: isHostile ? userText : '', now,
+      triggerText = isHostile ? userText : '';
+      if (!dryRun) _applyResult(companion, result, {
+        stateBefore: arc_state, openEvent, triggerText, now,
       });
       // debug 面板信号流水：有转移 / 有事件操作 **或有 PMS shadow** 才记（shadow 是观测点，
       // 即便 minor_absorbed 没转移也要落库才能算"M/N 次会改判"的分母，批注②⑥）。
-      if (result.changed || result.eventOp || result.pmsShadow) {
+      if (!dryRun && (result.changed || result.eventOp || result.pmsShadow)) {
         // 道歉信号细分 matched/generic（arc-digest 的道歉判定流水靠它）
         const kindLogged = signal.kind === 'apology'
           ? `apology_${signal.apologyKind === 'generic' ? 'generic' : 'matched'}`
@@ -195,9 +231,9 @@ export function runArcSignalTick(companion, { userText = '', escalationLevel = 0
 
     // 3) 表达上下文（用 tick 后的最新状态）
     const finalState = result?.changed ? result.state : arc_state;
-    openEvent = getOpenRelationshipEvent(companion.id);
+    const finalEvent = dryRun ? previewEvent(openEvent, result?.eventOp, now, triggerText) : getOpenRelationshipEvent(companion.id);
     const voiceConcern = !!result?.voiceConcern;
-    const category = openEvent ? eventCategory(openEvent.type) : 'wound';
+    const category = finalEvent ? eventCategory(finalEvent.type) : 'wound';
     let reunionHint = '';
     if (finalState === 'repairing' && category === 'distance') {
       const ns = getNeglectStage(companion.last_user_reply_at, companion.attachment_style);
@@ -205,7 +241,7 @@ export function runArcSignalTick(companion, { userText = '', escalationLevel = 0
     }
     const directive = buildArcToneDirective(voiceConcern ? 'normal' : finalState, {
       category, voiceConcern, reunionHint,
-      triggerText: openEvent?.trigger_text || '',
+      triggerText: finalEvent?.trigger_text || '',
     });
     // companionId 随 ctx 透传：applyCrisisOverride 的埋点卡口靠它定位，调用方零感知
     return { arcState: finalState, active: !!directive, directive, voiceConcern, category, companionId: companion.id };
