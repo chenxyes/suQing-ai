@@ -7,6 +7,7 @@
 import {
   shanghaiParts, shanghaiDateKey, addDaysShanghai, addCalendarYearShanghai, isValidCalendarYmd, isLeapYear, parseDbTimestampMs,
 } from './utils/time.mjs';
+import { log } from './logger.mjs';
 import Database from 'better-sqlite3';
 import crypto from 'crypto';
 import path from 'node:path';
@@ -85,6 +86,7 @@ export function getDb() {
     migrateRelationshipArc(); // v1.21.0 冲突与和好弧（关系事件状态机）
     migrateCurrentWorks();    // v1.21.4 PR-W1 current_works 档案（她手头在看/在做的事）
     migrateLifeState();       // v1.22 PR-L1 life_state 身体状态档案（生理期/小恙/小伤）
+    migrateCompanionOwnershipAndPlans(db);
   }
   return db;
 }
@@ -1365,7 +1367,110 @@ function parseJsonSafe(s) {
   try { const v = JSON.parse(s || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
 }
 
+// Numeric IDs in users and user_accounts are independent. Only follow proven links.
+function linkedPlanUsers(db, accountId) {
+  return db.prepare(`SELECT id, plan, plan_expires_at FROM users
+    WHERE id IN (SELECT user_id FROM companions WHERE owner_account_id = ?
+      AND COALESCE(ownership_status, 'verified') = 'verified')
+    OR wechat_user_id IN (SELECT wechat_user_id FROM wechat_accounts
+      WHERE account_id = ? AND is_active = 1 AND wechat_user_id IS NOT NULL)
+    ORDER BY id`).all(accountId, accountId);
+}
+
+function migrateCompanionOwnershipAndPlans(db) {
+  db.transaction(() => {
+    const account = db.prepare('SELECT id FROM user_accounts WHERE id = ?');
+    const validOwners = `SELECT DISTINCT wa.account_id FROM wechat_accounts wa
+      JOIN user_accounts ua ON ua.id = wa.account_id WHERE `;
+    const explicit = db.prepare(validOwners + 'wa.is_active = 1 AND wa.companion_id = ?');
+    const byWechat = db.prepare(validOwners + 'wa.is_active = 1 AND wa.wechat_user_id = ?');
+    const historical = db.prepare(validOwners +
+      'wa.is_active = 0 AND (wa.companion_id = ? OR wa.wechat_user_id = ?)');
+    const setOwner = db.prepare('UPDATE companions SET owner_account_id = ?, ownership_status = ? WHERE id = ?');
+    function isolate(c) {
+      setOwner.run(null, 'ambiguous', c.id);
+      log('warn', `[Migration] isolated ambiguous companion_id=${c.id} user_id=${c.user_id}`);
+    }
+
+    const candidates = db.prepare(`SELECT c.id, c.user_id, c.ownership_status, u.wechat_user_id
+      FROM companions c JOIN users u ON u.id = c.user_id
+      WHERE c.owner_account_id IS NULL AND COALESCE(c.ownership_status, 'verified') <> 'ambiguous'`).all();
+    for (const c of candidates) {
+      const identity = c.wechat_user_id || '';
+      const wx = identity && !identity.startsWith('web_account_') ? identity : null;
+      let owners = explicit.all(c.id);
+      if (!owners.length && wx) owners = byWechat.all(wx);
+      if (!owners.length) {
+        const web = /^web_account_(\d+)$/.exec(identity);
+        const owner = web && account.get(Number(web[1]));
+        if (owner) owners = [{ account_id: owner.id }];
+      }
+      if (!owners.length) owners = historical.all(c.id, wx);
+      if (owners.length === 1) setOwner.run(owners[0].account_id, 'verified', c.id);
+      else if (owners.length || account.get(c.user_id)) isolate(c);
+      else if (c.ownership_status !== 'unclaimed') setOwner.run(null, 'unclaimed', c.id);
+    }
+
+    const split = db.prepare(`SELECT c.*, wa.id AS binding_id, wa.wechat_user_id, wa.display_name,
+        wa.avatar_url AS binding_avatar, wa.bot_id AS target_bot, wa.companion_id AS bound_id
+      FROM companions c JOIN users u ON u.id = c.user_id
+      JOIN wechat_accounts wa ON wa.account_id = c.owner_account_id AND wa.is_active = 1
+      WHERE c.owner_account_id IS NOT NULL AND c.ownership_status = 'verified'
+        AND u.wechat_user_id = 'web_account_' || c.owner_account_id
+        AND wa.wechat_user_id IS NOT NULL AND wa.wechat_user_id NOT LIKE 'web_account_%'
+        AND (wa.companion_id = c.id OR (wa.companion_id IS NULL AND c.bot_id = 'web_' || c.owner_account_id))`).all();
+    for (const c of split) {
+      try {
+        createOrMoveWechatUser(db, {
+          wechatUserId: c.wechat_user_id, displayName: c.display_name, avatarUrl: c.binding_avatar,
+          companion: c, targetBotId: c.target_bot,
+        });
+        ensureCompanionBot(db, c.id, c.target_bot);
+        if (!c.bound_id) db.prepare('UPDATE wechat_accounts SET companion_id = ? WHERE id = ?').run(c.id, c.binding_id);
+      } catch (error) {
+        if (error.code !== 'WECHAT_HAS_COMPANION') throw error;
+        isolate(c);
+      }
+    }
+
+    const upgrade = db.prepare("UPDATE user_accounts SET plan = 'pro', plan_expires_at = ? WHERE id = ?");
+    for (const ua of db.prepare('SELECT id, plan, plan_expires_at FROM user_accounts').all()) {
+      let best = ua.plan === 'pro' ? ua : null;
+      for (const user of linkedPlanUsers(db, ua.id)) {
+        if (best && best.plan_expires_at === null) break;
+        if (user.plan !== 'pro') continue;
+        const expiry = parseDbTimestampMs(user.plan_expires_at);
+        const previous = parseDbTimestampMs(best?.plan_expires_at);
+        if (user.plan_expires_at === null ||
+            (Number.isFinite(expiry) && (!Number.isFinite(previous) || expiry > previous))) {
+          best = user;
+        }
+      }
+      if (best && best !== ua) upgrade.run(best.plan_expires_at, ua.id);
+    }
+  })();
+}
+
+export function listAmbiguousCompanions() {
+  return getDb().prepare(`SELECT c.*, u.wechat_user_id FROM companions c JOIN users u ON u.id = c.user_id
+    WHERE c.ownership_status = 'ambiguous' ORDER BY c.id`).all().map(parseCompanionRow);
+}
+
+export function claimAmbiguousCompanion(companionId, accountId) {
+  const db = getDb();
+  return db.transaction(() => {
+    const c = db.prepare("SELECT id FROM companions WHERE id = ? AND ownership_status = 'ambiguous'").get(companionId);
+    if (!c) throw new Error('未找到待认领人设');
+    const account = db.prepare('SELECT id FROM user_accounts WHERE id = ?').get(accountId);
+    if (!account) throw new Error('账号不存在');
+    ensureCompanionOwnedByAccount(c.id, account.id);
+    return getCompanionById(c.id);
+  })();
+}
+
 function migrateUserAccounts() {
+  addColIfMissing('user_accounts', 'plan', "TEXT DEFAULT 'free'");
+  addColIfMissing('user_accounts', 'plan_expires_at', 'DATETIME');
   addColIfMissing('user_accounts', 'birthday', 'TEXT');
   addColIfMissing('user_accounts', 'age_at_registration', 'INTEGER');
   addColIfMissing('user_accounts', 'terms_accepted_at', 'DATETIME');
@@ -2229,6 +2334,9 @@ function migrateWechatAccounts() {
 }
 
 function migrateCompanions() {
+  addColIfMissing('companions', 'owner_account_id', 'INTEGER REFERENCES user_accounts(id)');
+  addColIfMissing('companions', 'ownership_status', "TEXT DEFAULT 'verified'");
+  db.exec('CREATE INDEX IF NOT EXISTS idx_companions_owner_account ON companions(owner_account_id);');
   const cols = [
     // 上轮已有字段 ↓
     ['age',                   'INTEGER DEFAULT 20'],
@@ -3611,31 +3719,32 @@ function getActiveBindingByWechat(db, wechatUserId, botId) {
   `).get(wechatUserId, botId);
 }
 
-export function findCurrentCompanionForAccount(db, accountId, botId) {
-  // v1.9.6 安全修复：绑定流程"找回当前 companion"时，去掉
-  // `wa_by_user.wechat_user_id = u.wechat_user_id` 隐式匹配 —— 该匹配让
-  // "account A 曾绑过 B 的微信号" 在重新绑定时关联到 B 的 companion（越权）。
-  //
-  // 现在只走两条显式安全路径：
-  //   1. wa_by_companion：active 显式 companion 绑定到本账号
-  //   2. c.user_id === accountId：web 直接创建路径
-  // 副作用：纯 wechat 创建、又没有显式 wa.companion_id 绑定行的旧 companion
-  // 重绑时找不回 → 会新建 companion（可接受的 graceful degradation；v1.9.4+
-  // 之后所有新绑定都会写 wa.companion_id）。
-  return db.prepare(`
-    SELECT c.*
-    FROM companions c
-    LEFT JOIN wechat_accounts wa_by_companion
-      ON wa_by_companion.companion_id = c.id
-     AND wa_by_companion.account_id = ?
-     AND wa_by_companion.is_active = 1
-    WHERE wa_by_companion.id IS NOT NULL
-       OR c.user_id = ?
-    ORDER BY
-      CASE WHEN c.bot_id = ? THEN 0 ELSE 1 END,
-      c.updated_at DESC
-    LIMIT 1
-  `).get(accountId, accountId, botId);
+// Never infer web access from a shared WeChat identity.
+const ownershipSql = `
+  FROM companions c
+  LEFT JOIN wechat_accounts wa ON wa.companion_id = c.id
+    AND wa.account_id = @accountId AND wa.is_active = 1
+  WHERE COALESCE(c.ownership_status, 'verified') <> 'ambiguous'
+    AND (c.owner_account_id = @accountId OR wa.id IS NOT NULL
+      OR (c.owner_account_id IS NULL AND COALESCE(c.ownership_status, 'verified') = 'verified'
+          AND c.user_id = @accountId))`;
+
+export function findCurrentCompanionForAccount(db, accountId, botId = null) {
+  return db.prepare(`SELECT c.* ${ownershipSql}
+    ORDER BY wa.id IS NOT NULL DESC, c.owner_account_id IS @accountId DESC,
+      c.bot_id = @botId DESC, c.updated_at DESC LIMIT 1`).get({ accountId, botId });
+}
+
+export function ensureCompanionOwnedByAccount(companionId, accountId, bindingId = null) {
+  const db = getDb();
+  db.transaction(() => {
+    db.prepare("UPDATE companions SET owner_account_id = ?, ownership_status = 'verified' WHERE id = ?")
+      .run(accountId, companionId);
+    if (bindingId != null) {
+      db.prepare('UPDATE wechat_accounts SET companion_id = ? WHERE id = ? AND companion_id IS NULL')
+        .run(companionId, bindingId);
+    }
+  })();
 }
 
 export function ensureCompanionBot(db, companionId, botId) {
@@ -3647,15 +3756,15 @@ export function ensureCompanionBot(db, companionId, botId) {
   `).run(botId, companionId, botId);
 }
 
-function createOrMoveWechatUser(db, { wechatUserId, displayName = null, avatarUrl = null, companion = null }) {
+function createOrMoveWechatUser(db, { wechatUserId, displayName = null, avatarUrl = null, companion = null, targetBotId = null }) {
   let user = db.prepare('SELECT * FROM users WHERE wechat_user_id = ?').get(wechatUserId);
   if (companion) {
     if (user && Number(user.id) !== Number(companion.user_id)) {
       const targetCompanion = db.prepare(`
         SELECT id FROM companions
-        WHERE user_id = ? AND bot_id = ? AND id != ?
+        WHERE user_id = ? AND bot_id IN (?, ?) AND id != ?
         LIMIT 1
-      `).get(user.id, companion.bot_id, companion.id);
+      `).get(user.id, companion.bot_id, targetBotId || companion.bot_id, companion.id);
       if (targetCompanion) {
         const error = new Error('该微信已有历史人设，无法直接重新绑定');
         error.code = 'WECHAT_HAS_COMPANION';
@@ -3806,38 +3915,9 @@ export function deactivateBindingIfNoCompanion(botId) {
   return r.changes > 0;
 }
 
-/**
- * v1.9.4 安全修复：读权限对齐写权限，根除越权读。
- *
- * 之前版本通过 5 路 OR JOIN（含 historical_wa / wechat_user_id 隐式匹配）
- * 让 dashboard 显示给 account A 的 companion 可能实际属于 account B。
- * 写路径 isCompanionOwnedByAccount 已严格，读路径却宽松 →
- * 用户看到别人数据，操作时才被 403 拒绝。
- *
- * 新规则：完全对齐 isCompanionOwnedByAccount —— 只有两条来源：
- *   1. c.user_id === accountId（web 创建路径）
- *   2. 显式 wa.companion_id === c.id（wechat 绑定路径）
- *
- * 如果两条都匹配，**优先返回 wechat 绑定的**（用户当前活跃使用的那个），
- * 否则返回最近更新的。
- */
 export function getCompanionByAccountId(accountId) {
   if (!accountId) return null;
-  const db = getDb();
-  return parseCompanionRow(db.prepare(`
-    SELECT c.*
-    FROM companions c
-    LEFT JOIN wechat_accounts wa
-      ON wa.companion_id = c.id
-     AND wa.account_id = ?
-     AND wa.is_active = 1
-    WHERE c.user_id = ?              -- web 直接创建路径
-       OR wa.id IS NOT NULL          -- 显式 wechat 绑定路径
-    ORDER BY
-      CASE WHEN wa.id IS NOT NULL THEN 0 ELSE 1 END,
-      c.updated_at DESC
-    LIMIT 1
-  `).get(accountId, accountId));
+  return parseCompanionRow(findCurrentCompanionForAccount(getDb(), accountId));
 }
 
 export function deleteCompanionForAccount(accountId, companionId) {
@@ -3855,30 +3935,7 @@ export function deleteCompanionForAccount(accountId, companionId) {
       throw error;
     }
 
-    // v1.9.6 安全修复：删除越权（同 v1.9.4/v1.9.5 漏洞模式，但影响更大 —
-    // 删除会 CASCADE 清掉 memories/聊天记录/profiles）。
-    //
-    // 旧版 owned 检查走 `u.wechat_user_id = wa.wechat_user_id` 隐式 JOIN：
-    // account A 绑了 B 的微信号 + bot_id 匹配 → A 能删 B 的 companion 全部数据。
-    //
-    // 新规则与 isCompanionOwnedByAccount 完全一致（显式两条路径）：
-    //   1. c.user_id === accountId（web 直接创建路径）
-    //   2. 存在 active wechat_accounts 行 wa.companion_id === c.id 且
-    //      wa.account_id === accountId（wechat 显式绑定路径）
-    const owned = db.prepare(`
-      SELECT c.id FROM companions c
-      WHERE c.id = ?
-        AND (
-          c.user_id = ?
-          OR EXISTS (
-            SELECT 1 FROM wechat_accounts wa
-            WHERE wa.companion_id = c.id
-              AND wa.account_id = ?
-              AND wa.is_active = 1
-          )
-        )
-      LIMIT 1
-    `).get(companionId, accountId, accountId);
+    const owned = isCompanionOwnedByAccount(companionId, accountId);
     if (!owned) {
       const error = new Error('无权删除该人设');
       error.code = 'FORBIDDEN';
@@ -3907,7 +3964,15 @@ export function deleteCompanionForAccount(accountId, companionId) {
   return tx();
 }
 
-export function rebindWechatAccount({
+export function rebindWechatAccount(options) {
+  const db = getDb();
+  return db.transaction(() => {
+    const { binding, companionId, staleBotIds, previousBotId } = rebindWechatAccountCore(db, options);
+    return { binding, companionId, staleBotIds, previousBotId };
+  })();
+}
+
+function rebindWechatAccountCore(db, {
   accountId,
   wechatUserId,
   botId,
@@ -3916,48 +3981,56 @@ export function rebindWechatAccount({
   avatarUrl = null,
   loginSessionId = null,
 }) {
-  const db = getDb();
-  const tx = db.transaction(() => {
-    const boundToOther = getActiveBindingByWechat(db, wechatUserId, botId);
-    if (boundToOther?.account_id && Number(boundToOther.account_id) !== Number(accountId)) {
-      const error = new Error('该微信已绑定其他账号');
-      error.code = 'WECHAT_BOUND';
-      throw error;
-    }
+  const boundToOther = getActiveBindingByWechat(db, wechatUserId, botId);
+  if (boundToOther?.account_id && Number(boundToOther.account_id) !== Number(accountId)) {
+    const error = new Error('该微信已绑定其他账号');
+    error.code = 'WECHAT_BOUND';
+    throw error;
+  }
 
-    const currentCompanion = findCurrentCompanionForAccount(db, accountId, botId);
-    let companionId = currentCompanion?.id ?? null;
-    createOrMoveWechatUser(db, { wechatUserId, displayName, avatarUrl, companion: currentCompanion || null });
+  const prevBotIds = db.prepare(`SELECT DISTINCT bot_id FROM wechat_accounts
+    WHERE (account_id = ? OR user_id = ?) AND is_active = 1`).all(accountId, accountId).map(row => row.bot_id);
+  const currentCompanion = findCurrentCompanionForAccount(db, accountId, botId);
+  const companionId = currentCompanion?.id ?? null;
+  createOrMoveWechatUser(db, { wechatUserId, displayName, avatarUrl, companion: currentCompanion || null, targetBotId: botId });
+  if (currentCompanion) {
     ensureCompanionBot(db, companionId, botId);
+    db.prepare(`UPDATE companions SET owner_account_id = ?, ownership_status = 'verified',
+      updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(accountId, companionId);
+  }
 
-    // 防御性兜底：把这个 wechat 用户名下所有 companion 的 bot_id 同步到新 bot
-    // 否则旧 companion 会孤儿化（user 重新绑了新 bot 但人设还挂旧 bot 上，proactive SQL 永远 join 不上）
-    db.prepare(`
-      UPDATE companions
-      SET bot_id = ?, updated_at = CURRENT_TIMESTAMP
-      WHERE user_id IN (SELECT id FROM users WHERE wechat_user_id = ?)
-        AND bot_id <> ?
-    `).run(botId, wechatUserId, botId);
+  // 防御性兜底：把这个 wechat 用户名下所有 companion 的 bot_id 同步到新 bot
+  // 否则旧 companion 会孤儿化（user 重新绑了新 bot 但人设还挂旧 bot 上，proactive SQL 永远 join 不上）
+  db.prepare(`
+    UPDATE companions
+    SET bot_id = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE user_id IN (SELECT id FROM users WHERE wechat_user_id = ?)
+      AND bot_id <> ? AND (owner_account_id IS NULL OR owner_account_id = ?)
+      AND COALESCE(ownership_status, 'verified') <> 'ambiguous'
+  `).run(botId, wechatUserId, botId, accountId);
 
-    const now = new Date().toISOString();
-    db.prepare(`
-      UPDATE wechat_accounts
-      SET is_active = 0, updated_at = ?
-      WHERE account_id = ? AND is_active = 1
-    `).run(now, accountId);
+  const now = new Date().toISOString();
+  db.prepare(`
+    UPDATE wechat_accounts
+    SET is_active = 0, updated_at = ?
+    WHERE (account_id = ? OR user_id = ?) AND is_active = 1
+  `).run(now, accountId, accountId);
 
-    db.prepare(`
-      INSERT INTO wechat_accounts
-        (account_id, user_id, wechat_user_id, bot_id, bot_token, companion_id, display_name, avatar_url, login_session_id, is_active, bound_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-    `).run(accountId, accountId, wechatUserId, botId, botToken, companionId, displayName, avatarUrl, loginSessionId, now, now);
+  db.prepare(`
+    INSERT INTO wechat_accounts
+      (account_id, user_id, wechat_user_id, bot_id, bot_token, companion_id, display_name, avatar_url, login_session_id, is_active, bound_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+  `).run(accountId, accountId, wechatUserId, botId, botToken, companionId, displayName, avatarUrl, loginSessionId, now, now);
 
-    return {
-      binding: db.prepare('SELECT * FROM wechat_accounts WHERE account_id = ? AND is_active = 1 ORDER BY updated_at DESC LIMIT 1').get(accountId),
-      companionId,
-    };
-  });
-  return tx();
+  const active = db.prepare('SELECT 1 FROM wechat_accounts WHERE bot_id = ? AND is_active = 1 LIMIT 1');
+  const staleBotIds = prevBotIds.filter(id => id !== botId && !active.get(id));
+  return {
+    binding: getWechatAccountByAccountId(accountId),
+    companionId,
+    wasRebind: prevBotIds.length > 0,
+    staleBotIds,
+    previousBotId: staleBotIds[0] || null,
+  };
 }
 
 function generatePendingBindCode() {
@@ -3999,9 +4072,8 @@ export function getPendingBindSession(sessionId) {
   return row;
 }
 
-export function consumePendingBindSessionForWechat({ wechatUserId, botId, botToken, bindCode = null, displayName = null, avatarUrl = null }) {
-  const db = getDb();
-  const tx = db.transaction(() => {
+export function consumePendingBindSessionForWechat({ bindCode = null, ...options }) {
+  return consumeBindSession(options, db => {
     db.prepare(`
       UPDATE pending_bind_sessions
       SET status = 'expired'
@@ -4033,62 +4105,44 @@ export function consumePendingBindSessionForWechat({ wechatUserId, botId, botTok
       if (sessions.length !== 1) return null;
       session = sessions[0];
     }
-    if (!session) return null;
-
-    const boundToOther = getActiveBindingByWechat(db, wechatUserId, botId);
-    if (boundToOther?.account_id && Number(boundToOther.account_id) !== Number(session.user_id)) {
-      db.prepare(`
-        UPDATE pending_bind_sessions
-        SET status = 'failed', error_message = ?, consumed_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-      `).run('该微信已绑定其他账号', session.id);
-      return { errorCode: 'WECHAT_BOUND', errorMessage: '该微信已绑定其他账号' };
-    }
-
-    const currentCompanion = findCurrentCompanionForAccount(db, session.user_id, botId);
-    const wasRebind = Boolean(db.prepare(`
-      SELECT id FROM wechat_accounts
-      WHERE account_id = ? AND is_active = 1
-      LIMIT 1
-    `).get(session.user_id));
-    const companionId = currentCompanion?.id ?? null;
-    createOrMoveWechatUser(db, { wechatUserId, displayName, avatarUrl, companion: currentCompanion || null });
-    ensureCompanionBot(db, companionId, botId);
-
-    db.prepare(`
-      UPDATE wechat_accounts
-      SET is_active = 0, updated_at = CURRENT_TIMESTAMP
-      WHERE (account_id = ? OR user_id = ?) AND is_active = 1
-    `).run(session.user_id, session.user_id);
-
-    db.prepare(`
-      INSERT INTO wechat_accounts
-        (account_id, user_id, wechat_user_id, bot_id, bot_token, companion_id, display_name, avatar_url, login_session_id, is_active, bound_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-    `).run(session.user_id, session.user_id, wechatUserId, botId, botToken, companionId, displayName, avatarUrl, session.id);
-
-    db.prepare(`
-      UPDATE pending_bind_sessions
-      SET status = 'success',
-          wechat_user_id = ?,
-          companion_id = ?,
-          consumed_at = CURRENT_TIMESTAMP
-      WHERE id = ? AND status IN ('pending', 'expired')
-    `).run(wechatUserId, companionId, session.id);
-
-    return {
-      session: db.prepare('SELECT * FROM pending_bind_sessions WHERE id = ?').get(session.id),
-      binding: db.prepare('SELECT * FROM wechat_accounts WHERE account_id = ? AND is_active = 1 ORDER BY updated_at DESC LIMIT 1').get(session.user_id),
-      companionId,
-      wasRebind,
-    };
+    return session;
   });
-  const result = tx();
-  if (result?.errorCode) {
-    const error = new Error(result.errorMessage);
-    error.code = result.errorCode;
-    throw error;
-  }
+}
+
+export function consumeQrcodeBindSession({ sessionId, accountId, ...options }) {
+  const { binding, companionId, staleBotIds, previousBotId } = consumeBindSession(options, db => {
+    const session = db.prepare(`SELECT * FROM pending_bind_sessions
+      WHERE id = ? AND user_id = ? AND status = 'pending' AND consumed_at IS NULL
+        AND datetime(expires_at) > datetime('now')`).get(sessionId, accountId);
+    if (!session) throw new Error('pending bind session not found');
+    return session;
+  });
+  return { binding, companionId, staleBotIds, previousBotId };
+}
+
+function consumeBindSession(options, selectSession) {
+  const db = getDb();
+  const result = db.transaction(() => {
+    const session = selectSession(db);
+    if (!session) return null;
+    let bound;
+    try {
+      bound = rebindWechatAccountCore(db, {
+        ...options, accountId: session.user_id, loginSessionId: session.id,
+      });
+    } catch (error) {
+      if (error.code !== 'WECHAT_BOUND') throw error;
+      db.prepare(`UPDATE pending_bind_sessions SET status = 'failed', error_message = ?,
+        consumed_at = CURRENT_TIMESTAMP WHERE id = ?`).run(error.message, session.id);
+      return { error };
+    }
+    db.prepare(`UPDATE pending_bind_sessions SET status = 'success', wechat_user_id = ?,
+      companion_id = ?, consumed_at = CURRENT_TIMESTAMP WHERE id = ?`)
+      .run(options.wechatUserId, bound.companionId, session.id);
+    return { ...bound, session: getPendingBindSession(session.id) };
+  })();
+  // Commit the terminal session state before reporting a binding conflict.
+  if (result?.error) throw result.error;
   return result;
 }
 
@@ -4130,8 +4184,11 @@ export function getProCompanions() {
     SELECT c.*, u.wechat_user_id
     FROM companions c
     JOIN users u ON u.id = c.user_id
-    WHERE u.plan = 'pro'
-      AND (u.plan_expires_at IS NULL OR datetime(u.plan_expires_at) > datetime('now'))
+    LEFT JOIN user_accounts ua ON ua.id = c.owner_account_id
+    WHERE COALESCE(ua.plan, u.plan) = 'pro'
+      AND CASE WHEN ua.id IS NOT NULL
+        THEN ua.plan_expires_at IS NULL OR datetime(ua.plan_expires_at) > datetime('now')
+        ELSE u.plan_expires_at IS NULL OR datetime(u.plan_expires_at) > datetime('now') END
     ORDER BY c.id ASC
   `).all().map(parseCompanionRow);
 }
@@ -4171,6 +4228,14 @@ export function ensureCompanion(wechatUserId, botId) {
 // BILLING_DISABLED 2026-05-26：内测期所有用户视为 Pro
 // 18 岁后恢复时：把 BETA_ALL_PRO 改为 false 即可还原原逻辑
 const BETA_ALL_PRO = true;
+
+export function getAccountPlan(accountId, { ignoreBeta = false } = {}) {
+  if (BETA_ALL_PRO && !ignoreBeta) return { plan: 'pro', plan_expires_at: null, isPro: true, beta: true };
+  const row = getDb().prepare('SELECT plan, plan_expires_at FROM user_accounts WHERE id = ?').get(accountId);
+  const expiry = row?.plan_expires_at ?? null;
+  const isPro = row?.plan === 'pro' && (expiry === null || parseDbTimestampMs(expiry) > Date.now());
+  return { plan: isPro ? 'pro' : 'free', plan_expires_at: expiry, isPro };
+}
 
 export function getUserPlan(userId) {
   if (BETA_ALL_PRO) {
@@ -4245,18 +4310,18 @@ export function createCompanionForAccount(accountId, data = {}, { botId = null }
       throw err;
     }
 
-    // 确保 users 表存在 id = accId 的宿主行，满足 companions.user_id 外键及所有权查询
-    const userRow = db.prepare('SELECT id FROM users WHERE id = ?').get(accId);
-    if (!userRow) {
-      const account = getUserAccountById(accId);
-      const displayName = account?.username || account?.display_name || null;
-      db.prepare(`
-        INSERT INTO users (id, wechat_user_id, display_name)
-        VALUES (?, ?, ?)
-      `).run(accId, `web_account_${accId}`, displayName);
+    const wa = db.prepare(`SELECT * FROM wechat_accounts WHERE account_id = ? AND is_active = 1
+      ORDER BY updated_at DESC LIMIT 1`).get(accId);
+    const identity = wa?.wechat_user_id || `web_account_${accId}`;
+    let host = db.prepare('SELECT id FROM users WHERE wechat_user_id = ?').get(identity);
+    if (!host) {
+      const reuseId = !wa?.wechat_user_id && !db.prepare('SELECT id FROM users WHERE id = ?').get(accId);
+      const name = wa?.display_name || getUserAccountById(accId)?.username || null;
+      const info = db.prepare('INSERT INTO users (id, wechat_user_id, display_name) VALUES (?, ?, ?)')
+        .run(reuseId ? accId : null, identity, name);
+      host = { id: info.lastInsertRowid };
     }
-
-    const effectiveBotId = String(botId || `web_${accId}`);
+    const effectiveBotId = String(botId || (wa?.wechat_user_id && wa.bot_id) || `web_${accId}`);
     const dataWithDefaults = {
       sticker_reply_enabled: 1,
       proactive_daily_target: 4,
@@ -4264,9 +4329,13 @@ export function createCompanionForAccount(accountId, data = {}, { botId = null }
     };
     const fields = buildUpsertFields(dataWithDefaults);
     const info = db.prepare(`
-      INSERT INTO companions (user_id, bot_id${fields.cols.length ? ', ' + fields.cols.join(', ') : ''})
-      VALUES (?, ?${fields.cols.length ? ', ' + fields.placeholders.join(', ') : ''})
-    `).run(accId, effectiveBotId, ...fields.values);
+      INSERT INTO companions (user_id, bot_id, owner_account_id, ownership_status, ${fields.cols.join(', ')})
+      VALUES (?, ?, ?, 'verified', ${fields.placeholders.join(', ')})
+    `).run(host.id, effectiveBotId, accId, ...fields.values);
+    if (wa?.wechat_user_id && !wa.companion_id) {
+      db.prepare('UPDATE wechat_accounts SET companion_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+        .run(info.lastInsertRowid, wa.id);
+    }
     return info.lastInsertRowid;
   });
 
@@ -5135,14 +5204,15 @@ export function getAllActiveCompanions() {
     SELECT
       c.*,
       u.wechat_user_id,
-      u.plan AS user_plan,
-      u.plan_expires_at
+      COALESCE(ua.plan, u.plan) AS user_plan,
+      CASE WHEN ua.id IS NOT NULL THEN ua.plan_expires_at ELSE u.plan_expires_at END AS plan_expires_at
     FROM companions c
     JOIN users u ON u.id = c.user_id
     JOIN wechat_accounts wa
       ON wa.wechat_user_id = u.wechat_user_id
      AND wa.bot_id = c.bot_id
      AND wa.is_active = 1
+    LEFT JOIN user_accounts ua ON ua.id = COALESCE(c.owner_account_id, wa.account_id)
   `).all().map(row => parseCompanionRow(row));
 }
 
@@ -7153,23 +7223,20 @@ export function updateOrderStatus(orderNo, status, rawNotify = null) {
 // 升级用户 plan = 'pro'，按 days 延长。优先沿用已有未过期 plan_expires_at。
 export function grantProToAccount(accountId, days) {
   const db = getDb();
-  const binding = db.prepare(`SELECT user_id FROM wechat_accounts WHERE account_id = ? AND is_active = 1`).get(accountId);
-  const userId = binding?.user_id || accountId;
-  const row = db.prepare(`SELECT plan, plan_expires_at FROM users WHERE id = ?`).get(userId);
-  if (!row) {
-    db.prepare(`INSERT INTO users (id, plan, plan_expires_at) VALUES (?, 'pro', ?)
-                ON CONFLICT(id) DO UPDATE SET plan='pro', plan_expires_at=excluded.plan_expires_at`).run(
-      userId,
-      toSqlTimestamp(new Date(Date.now() + days * 86400_000))
-    );
-    return { userId, plan: 'pro', plan_expires_at: toSqlTimestamp(new Date(Date.now() + days * 86400_000)) };
-  }
-  const now = Date.now();
-  const existing = row.plan_expires_at ? new Date(row.plan_expires_at.replace(' ', 'T') + 'Z').getTime() : 0;
-  const base = (row.plan === 'pro' && existing > now) ? existing : now;
-  const newExpires = toSqlTimestamp(new Date(base + days * 86400_000));
-  db.prepare(`UPDATE users SET plan='pro', plan_expires_at=? WHERE id=?`).run(newExpires, userId);
-  return { userId, plan: 'pro', plan_expires_at: newExpires };
+  return db.transaction(() => {
+    const account = db.prepare('SELECT id, plan, plan_expires_at FROM user_accounts WHERE id = ?').get(accountId);
+    if (!account) throw Object.assign(new Error('账号不存在'), { code: 'NOT_FOUND' });
+    const now = Date.now();
+    const expiry = parseDbTimestampMs(account.plan_expires_at);
+    const base = account.plan === 'pro' && expiry > now ? expiry : now;
+    const newExpires = toSqlTimestamp(new Date(base + days * 86400_000));
+    db.prepare(`UPDATE user_accounts SET plan = 'pro', plan_expires_at = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?`).run(newExpires, account.id);
+    const linked = linkedPlanUsers(db, account.id);
+    const mirror = db.prepare("UPDATE users SET plan = 'pro', plan_expires_at = ? WHERE id = ?");
+    for (const user of linked) mirror.run(newExpires, user.id);
+    return { accountId: account.id, userId: linked[0]?.id ?? null, plan: 'pro', plan_expires_at: newExpires };
+  })();
 }
 
 function toSqlTimestamp(date) {
@@ -7277,39 +7344,10 @@ export function touchMemory(memoryId, companionId) {
   `).run(now, now, memoryId, companionId);
 }
 
-/**
- * v1.9.4 安全修复：companion 所有权检查收紧
- *
- * 之前版本通过 `wa.wechat_user_id IN (SELECT wechat_user_id FROM users WHERE id = c.user_id)`
- * 隐式 JOIN — 只要两个 web account 绑了同一个微信号，就被认为共享 companion
- * 所有权。这导致越权读：account A 注册时手贱选了 account B 的微信号，
- * 立刻能看到 B 的全部 companion 数据（聊天历史 / 记忆 / 日记）。
- *
- * 新规则：所有权仅来自两条**显式**关系：
- *   1. companions.user_id === accountId（web 直接创建路径）
- *   2. wechat_accounts.companion_id === c.id 且 wa.account_id === accountId 且 wa.is_active=1
- *      （wechat 绑定路径，显式 companion 绑定）
- *
- * 不再有"绑了同个微信号 = 共享 companion"的隐式 JOIN。
- */
 export function isCompanionOwnedByAccount(companionId, accountId) {
   if (!companionId || !accountId) return false;
-  const db = getDb();
-  const row = db.prepare(`
-    SELECT 1 FROM companions c
-    WHERE c.id = ?
-      AND (
-        c.user_id = ?
-        OR EXISTS (
-          SELECT 1 FROM wechat_accounts wa
-          WHERE wa.companion_id = c.id
-            AND wa.account_id = ?
-            AND wa.is_active = 1
-        )
-      )
-    LIMIT 1
-  `).get(companionId, accountId, accountId);
-  return !!row;
+  return !!getDb().prepare(`SELECT 1 ${ownershipSql} AND c.id = @companionId LIMIT 1`)
+    .get({ accountId, companionId });
 }
 
 // ─── Emotion State accessors ──────────────────────────────────────────────────

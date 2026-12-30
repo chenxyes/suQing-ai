@@ -196,7 +196,7 @@ import {
   getAccountUsageSummary, getAccountUsageHistory, getGlobalUsageToday,
   bindWechatAccount, rebindWechatAccount, getWechatAccountByAccountId, getCompanionByAccountId,
   createPendingBindSession, getPendingBindSession,
-  findCurrentCompanionForAccount, ensureCompanionBot,
+  findCurrentCompanionForAccount, consumeQrcodeBindSession, ensureCompanionOwnedByAccount,
   deleteCompanionForAccount, deleteCompanionAlbum,
   deletePhotoFingerprintsByKind,
   getMemoriesV2, patchMemory, softDeleteMemory, archiveMemory, isCompanionOwnedByAccount,
@@ -1528,78 +1528,16 @@ async function finalizeBindSession(sessionId) {
     botToken: sess.botToken,
   });
 
-  // 把新账号加进 polling pool
-  if (botPoolHandle?.registerBotAccount) {
-    botPoolHandle.registerBotAccount({
-      token: sess.botToken,
-      botId: sess.botId,
-      userId: sess.userId,
-      baseUrl: sess.baseUrl,
-      accountId: sess.accountId,
-    });
-  }
+  for (const id of result.staleBotIds || []) botPoolHandle?.unregisterBotAccount?.(id);
+  botPoolHandle?.registerBotAccount?.({
+    token: sess.botToken,
+    botId: sess.botId,
+    userId: sess.userId,
+    baseUrl: sess.baseUrl,
+    accountId: sess.accountId,
+  });
   log('info', `[API] bind 完成并已加入 pool session=${sessionId} account=${sess.accountId} bot=${sess.botId.slice(0, 12)}`);
   return result;
-}
-
-// 自己实现一遍 consume 流程（不依赖原来的 consumePendingBindSessionForWechat，因为我们已经从 iLink 拿到 wechatUserId）
-function consumeQrcodeBindSession({ sessionId, accountId, wechatUserId, botId, botToken }) {
-  const db = getDb();
-  const tx = db.transaction(() => {
-    // 找到 pending session
-    const session = db.prepare(`
-      SELECT * FROM pending_bind_sessions
-      WHERE id = ? AND user_id = ?
-    `).get(sessionId, accountId);
-    if (!session) throw new Error('pending bind session not found');
-
-    // v1.10.11 fix: 用 accountId 找当前 companion（对齐 rebindWechatAccount / consumePendingBindSessionForWechat）。
-    // 旧实现按 (wechatUserId, botId) 反查 existingCompanion — 但每次扫码 iLink 都会
-    // 分到新 bot，老 companion 的 bot_id 还是旧的 → 查不到 → wa.companion_id 写 NULL，
-    // companion 与活跃 bot 脱钩，proactive SQL JOIN 不上，主动消息永久静默。
-    const currentCompanion = findCurrentCompanionForAccount(db, accountId, botId);
-    const companionId = currentCompanion?.id ?? null;
-
-    // 同步 users 表
-    db.prepare(`
-      INSERT INTO users (wechat_user_id, last_active)
-      VALUES (?, CURRENT_TIMESTAMP)
-      ON CONFLICT(wechat_user_id) DO UPDATE SET last_active = CURRENT_TIMESTAMP
-    `).run(wechatUserId);
-
-    // 把当前 companion 的 bot_id 同步到新 bot（防御性兜底，避免孤儿化）
-    ensureCompanionBot(db, companionId, botId);
-
-    // 停用该账号下旧的绑定
-    db.prepare(`
-      UPDATE wechat_accounts
-      SET is_active = 0, updated_at = CURRENT_TIMESTAMP
-      WHERE account_id = ? AND is_active = 1
-    `).run(accountId);
-
-    // 创建新绑定记录
-    db.prepare(`
-      INSERT INTO wechat_accounts
-        (account_id, user_id, wechat_user_id, bot_id, bot_token, companion_id, login_session_id, is_active, bound_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-    `).run(accountId, accountId, wechatUserId, botId, botToken, companionId, sessionId);
-
-    // 标记 pending session 成功
-    db.prepare(`
-      UPDATE pending_bind_sessions
-      SET status = 'success',
-          wechat_user_id = ?,
-          companion_id = ?,
-          consumed_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-    `).run(wechatUserId, companionId, sessionId);
-
-    return {
-      companionId,
-      binding: db.prepare('SELECT * FROM wechat_accounts WHERE account_id = ? AND is_active = 1 ORDER BY updated_at DESC LIMIT 1').get(accountId),
-    };
-  });
-  return tx();
 }
 
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
@@ -1682,6 +1620,8 @@ router.post('/auth/wechat-bind', requireAuth, (req, res) => {
         avatarUrl: session?.avatarUrl || null,
         loginSessionId: sessionId || null,
       });
+      for (const id of result.staleBotIds || []) botPoolHandle?.unregisterBotAccount?.(id);
+      botPoolHandle?.registerBotAccount?.({ token: botToken, botId, userId: result.binding.wechat_user_id, accountId });
       if (sessionId) wechatLoginSessions.delete(sessionId);
       log('info', `[API] 微信重新绑定成功 account=${accountId} companion=${result.companionId ?? 'none'}`);
       return res.json({
@@ -1707,6 +1647,9 @@ router.post('/auth/wechat-bind', requireAuth, (req, res) => {
       loginSessionId: sessionId || null,
     });
     let companion = ensureCompanion(binding.wechat_user_id, binding.bot_id);
+    ensureCompanionOwnedByAccount(companion.id, accountId, binding.id);
+    companion = getCompanionById(companion.id);
+    botPoolHandle?.registerBotAccount?.({ token: botToken, botId, userId: binding.wechat_user_id, accountId });
     if (personaConfig && Object.keys(personaConfig).length > 0) {
       companion = updateCompanion(companion.id, personaConfig);
     }
