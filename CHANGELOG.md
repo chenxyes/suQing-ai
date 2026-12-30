@@ -7,12 +7,12 @@
 ## [Unreleased] - 2026-12-29
 
 ### Fixed
-- **Batch 1（Small Steps A、B、C + Closeout）· Bug #0 与提醒生命周期（M1-1、P1-33，`src/db.mjs`、`src/proactive.mjs`）**：为一次性 `once` 提醒引入版本控制，触发进入终态后停用，安全迁移存量历史。`yearly` 遵守起始年并处理闰日回退，日期按真实日历校验，里程碑按上海日期计算。逐条发送提醒，仅在 `version + date` 匹配时确认，失败后退避。`reminder` 和 `lastcall` 不再增加 `proactive_unanswered`，`lastcall` 失败或跳过后冷却 30 分钟。
+- **Batch 1（Small Steps A、B、C + Closeout）· Bug #0 与提醒生命周期（M1-1、P1-33，`src/db.mjs`、`src/proactive.mjs`）**：为一次性 `once` 提醒引入版本控制，触发进入终态后停用，迁移时，已在更早日期触发、后改期至今天或未来的个人 `once` 提醒会清空 `last_triggered_at` 并将 `version` 加一。无法确认是否改期的未来提醒保留触发记录并输出人工复核警告。`yearly` 遵守起始年并处理闰日回退，日期按真实日历校验，里程碑按上海日期计算。逐条发送提醒，仅在 `version + date` 匹配时确认，失败后退避。`reminder` 和 `lastcall` 不再增加 `proactive_unanswered`，`lastcall` 失败或跳过后冷却 30 分钟。
 - **全仓上海统一时钟（P0-9）**：新增并完善 `src/utils/time.mjs`，业务日期、调度、情绪、生理周期、时光胶囊、事件和前端反向日记统一使用 `Asia/Shanghai`。新增时间卫生扫描 `npm run check:time`，接入 `npm run lint` 和 `npm run check:p0`。
 - **睡眠周期、双晚安与叫醒（P0-6 ~ P0-8，`src/plan_tasks.mjs`、`src/utils/time.mjs`）**：`runSleepTick` 先结算过期周期、清零 `woken_today` 和 `awake_override_until`，再滚动到下一睡眠窗口。紧急早安读取队列后才执行 `drainMissed`，保留 5 分钟早安宽限和 2 小时叫醒豁免。跨午夜晚安统一按 `goodnightBelongDateKey` 归日，严格校验 `HH:MM` 并拒绝相等的起止时间，移除空 `upsertEmotionState` 调用。
 - **约会与吃醋（P0-10、P0-11）**：约会最长 12 小时，跨上海自然日后到达或超过 05:00 自动以 `abandoned` 结案。吃醋判断前剥离图片、语音系统包装标签，保留语音转写，移除单字“她”“他”的误触发。
 - **Docker 与离线信件密钥（D-1 ~ D-3、P1-7）**：`Dockerfile` 和 `docker-compose.yml` 显式设置 `TZ=Asia/Shanghai`，Compose 持久化 `./assets/stickers`。`src/auth.mjs` 与 `src/letter.mjs` 共享 `resolveAuthSecret()`。
-- **记忆撤回、准入与手动记忆（P0-1 ~ P0-5）**：`src/db.mjs` 新增 `memory_revoked_turns`、`clear_revision` 和 `clear_turn_id_cutoff`，迁移时一次性保存可见性快照。按证据单条撤回时保留手动画像、其他日期摘要、当天正常对话和历史约定。`src/memory.mjs` 的 `extractAndUpdateUserProfile` 合并 `notes` 时保留原内容并保护手动条目。`src/memory_provenance.mjs` 按分句拦截问句、剥离先导词、放宽紧邻纠错判定，支持仅含 `retract_memory_ids` 的撤回。`runDaily` 跳过纯助手轮次，避免助手内容反向污染记忆。`manual` 和非用户 `system_event` 贯通写入、索引、严格召回与归因，禁止 `system_event + user`。
+- **记忆撤回、准入与手动记忆（P0-1 ~ P0-5）**：`src/db.mjs` 新增 `memory_revoked_turns`、`clear_revision` 和 `clear_turn_id_cutoff`，迁移时一次性保存可见性快照。按证据单条撤回时保留手动画像、其他日期摘要、当天正常对话和历史约定。删除或编辑独立的 `manual` / `system_event` 记忆只撤回原内容及其派生记录，不截断无关对话。撤回无证据的旧事实会推进 `turn_id_cutoff`，阻止召回旧版摘要、范围起点不晚于截止轮次的日摘要及其派生周摘要和月摘要。`src/memory.mjs` 的 `extractAndUpdateUserProfile` 合并 `notes` 时保留原内容并保护手动条目。`src/memory_provenance.mjs` 按分句拦截问句、剥离先导词、仅对带明确纠错前缀且保留原陈述或话题的紧邻纠错放宽判定，支持仅含 `retract_memory_ids` 的撤回。`runDaily` 跳过纯助手轮次，避免助手内容反向污染记忆。`manual` 和非用户 `system_event` 贯通写入、索引、严格召回与归因，禁止 `system_event + user`。
 
 ### Added
 - **微信 24 小时窗口状态（M1-1，`src/api.mjs`、`src/ilink.mjs`、`src/db.mjs`）**：`GET /api/companions/:id/status` 新增 `wechat_window_open`、`wechat_window_expires_at` 和 `proactive_unanswered`。窗口按内存和数据库中较新的时间戳计算，不返回 token。

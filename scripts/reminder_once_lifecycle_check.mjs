@@ -180,19 +180,26 @@ test('sender isolates time context and only normal delivery increments unanswere
   }
 });
 
-test('legacy migration is repeatable and preserves future rows and unanswered', async t => {
+test('legacy migration recovers rescheduled personal once rows exactly once', async t => {
   const id = companion();
   db.bumpProactiveUnanswered(id);
   const milestone = { reminder_type: 'anniversary', title: '认识 100 天 💕' };
   const expired = create(id, { ...milestone, date: yesterday });
   const triggered = create(id, { ...milestone, title: '在一起一周年 🎉', last_triggered_at: today });
   const future = create(id, { date: tomorrow, last_triggered_at: yesterday });
+  const movedToday = create(id, { last_triggered_at: yesterday });
+  const ambiguous = [
+    create(id, { date: tomorrow, last_triggered_at: tomorrow }),
+    create(id, { ...milestone, date: tomorrow, last_triggered_at: yesterday }),
+    create(id, { date: tomorrow, last_triggered_at: 'invalid' }),
+  ];
   const custom = create(id, { date: tomorrow });
   const overdue = create(id, { date: yesterday });
   sql.exec('ALTER TABLE companion_reminders DROP COLUMN version; ALTER TABLE companion_reminders DROP COLUMN source_kind');
   const warnings = [];
   t.mock.method(console, 'warn', msg => warnings.push(msg));
   for (const pass of [1, 2]) {
+    warnings.length = 0;
     const migrated = await import('../src/db.mjs?migration=' + pass);
     const row = r => migrated.getReminderById(id, r.id);
     try {
@@ -201,11 +208,26 @@ test('legacy migration is repeatable and preserves future rows and unanswered', 
         assert.equal(row(r).enabled, false);
       }
       for (const r of [custom, future, overdue]) assert.equal(row(r).enabled, true);
-      assert.equal(row(future).version, 1);
-      assert.equal(migrated.getDueReminders(id, tomorrow).length, 1);
-      assert.equal(migrated.getDueReminders(id).length, 0);
+      const due = day => migrated.getDueReminders(id, day).map(r => r.id);
+      assert.deepEqual(due(today), [movedToday.id]);
+      assert.deepEqual(due(tomorrow).sort(), [custom.id, future.id].sort());
+      for (const r of ambiguous) {
+        assert.equal(row(r).last_triggered_at, r.last_triggered_at);
+        assert.ok(warnings.some(msg => msg.startsWith('[Reminder] future once requires manual review id=' + r.id + ' ')));
+      }
+      for (const r of [movedToday, future]) {
+        const recovered = row(r);
+        assert.equal(recovered.enabled, true);
+        assert.equal(recovered.last_triggered_at, null);
+        assert.equal(recovered.version, 2);
+        if (pass === 2) {
+          assert.equal(migrated.markRemindersTriggered(id, [recovered], r.date), 1);
+          assert.equal(row(r).enabled, false);
+          assert.ok(!due(r.date).includes(r.id));
+          assert.equal(migrated.markRemindersTriggered(id, [recovered], r.date), 0);
+        }
+      }
       assert.equal(unanswered(id), 1);
-      assert.ok(warnings.some(msg => msg.includes('id=' + future.id) && msg.includes(tomorrow)));
     } finally {
       migrated.getDb().close();
     }

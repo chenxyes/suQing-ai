@@ -228,7 +228,7 @@ export function importMemoryTransfer(db, companionId, userId, payload, { trustRe
       .map(row => derivedCandidates.has(row.id) ? { ...row, recall_blocked: 0 } : row);
     const byId = new Map(records.map(row => [row.id, row]));
     const admitted = new Set(filterRecallableMemoryRows(records, {
-      recallRevision: revision, hasRevocations: revision > 0 || records.some(row => !isMemoryRecallable(row)),
+      turnIdCutoff: cutoff, recallRevision: revision, hasRevocations: revision > 0 || records.some(row => !isMemoryRecallable(row)),
     }).map(row => row.id));
     const memo = new Map(), visiting = new Set();
     const proven = (id, subject) => {

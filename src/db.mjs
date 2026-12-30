@@ -4610,11 +4610,12 @@ function recallOptions(companionId,userId,rows) {
   const revokedTurnIds = getDb().prepare('SELECT turn_id FROM memory_revoked_turns WHERE companion_id=? AND user_id=?')
     .pluck().all(companionId,String(userId));
   return { hasRevocations: barrier.revision > 0 || rows.some(row => !isMemoryRecallable(row)),
-    recallRevision: barrier.revision, clearTurnIdCutoff: barrier.clear_turn_id_cutoff, revokedTurnIds };
+    recallRevision: barrier.revision, turnIdCutoff: barrier.turn_id_cutoff, clearTurnIdCutoff: barrier.clear_turn_id_cutoff, revokedTurnIds };
 }
 
 function recordMemoryRevocation(companionId, userId, options = {}) {
-  const { mode, sourceId, sourceIds = [], preRevokeEvidence } = options;
+  const { mode, sourceId, sourceIds = [], preRevokeEvidence, preRevokeOrigin } = options;
+  const independentOrigin = preRevokeOrigin === 'manual' || preRevokeOrigin === 'system_event';
   if (!['single_item','clear_all','reclassify'].includes(mode)) throw new Error('Invalid revocation mode');
   const db = getDb();
   const now = new Date().toISOString();
@@ -4630,7 +4631,7 @@ function recordMemoryRevocation(companionId, userId, options = {}) {
     const revoke = db.prepare('INSERT OR IGNORE INTO memory_revoked_turns VALUES (?,?,?,?)');
     for (const id of turns) revoke.run(companionId,owner,id,now);
   }
-  const cutoff = clear || (mode === 'single_item' && !turns.size)
+  const cutoff = clear || (mode === 'single_item' && !turns.size && !independentOrigin)
     ? db.prepare('SELECT COALESCE(MAX(id),0) FROM companion_conversation_turns WHERE companion_id=?').pluck().get(companionId) : 0;
   db.prepare('INSERT OR IGNORE INTO memory_recall_barriers (companion_id,user_id,revision,revoked_at,turn_id_cutoff) VALUES (?,?,0,?,0)')
     .run(companionId,owner,now);
@@ -5012,10 +5013,10 @@ export function touchRecalledMemories(companionId,userId,ids) {
 export function deleteMemory(memoryId, companionId) {
   const db = getDb();
   return db.transaction(() => {
-    const row = db.prepare('SELECT user_id,memory_evidence FROM companion_memories WHERE id=? AND companion_id=?').get(memoryId,companionId);
+    const row = db.prepare('SELECT user_id, memory_evidence, memory_origin FROM companion_memories WHERE id=? AND companion_id=?').get(memoryId,companionId);
     if (!row) return 0;
     const result = db.prepare('DELETE FROM companion_memories WHERE id=? AND companion_id=?').run(memoryId,companionId);
-    recordMemoryRevocation(companionId,row.user_id,{ mode: 'single_item', sourceId: memoryId, preRevokeEvidence: row.memory_evidence });
+    recordMemoryRevocation(companionId,row.user_id,{ mode: 'single_item', sourceId: memoryId, preRevokeEvidence: row.memory_evidence, preRevokeOrigin: row.memory_origin });
     return result.changes;
   })();
 }
@@ -6598,6 +6599,14 @@ export function getDueReminders(companionId, today = shanghaiDateKey()) {
 // ─── Reminder 主动推送支持 ─────────────────────────────────────────────────────
 // 提醒表早就存在，但此前只查不推、也从不标记 last_triggered_at（导致去重失效）。
 // 这里补上：标记已触发 + 自动登记关系纪念日（认识100天 / 在一起一周年）。
+function reminderTriggeredDateKey(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return isValidCalendarYmd(trimmed) ? trimmed : null;
+  const ms = parseDbTimestampMs(trimmed);
+  return Number.isFinite(ms) ? shanghaiDateKey(new Date(ms)) : null;
+}
+
 function migrateReminderPush() {
   addColIfMissing('companion_reminders', 'version', 'INTEGER NOT NULL DEFAULT 1');
   addColIfMissing('companion_reminders', 'source_kind', "TEXT NOT NULL DEFAULT 'user'");
@@ -6605,14 +6614,22 @@ function migrateReminderPush() {
   db.prepare(`UPDATE companion_reminders SET source_kind = 'system_milestone'
     WHERE reminder_type = 'anniversary' AND repeat_rule = 'once' AND source_kind = 'user'
       AND title IN ('认识 100 天 💕', '在一起一周年 🎉')`).run();
+  const resetConfirmation = db.prepare(`UPDATE companion_reminders
+    SET last_triggered_at = NULL, version = COALESCE(version, 1) + 1, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND repeat_rule = 'once' AND enabled = 1 AND last_triggered_at IS NOT NULL`);
+  for (const row of db.prepare(`SELECT id, date, last_triggered_at, source_kind FROM companion_reminders
+    WHERE repeat_rule = 'once' AND enabled = 1 AND last_triggered_at IS NOT NULL AND date >= ?`).all(todayKey)) {
+    const triggeredDay = reminderTriggeredDateKey(row.last_triggered_at);
+    if (row.source_kind !== 'system_milestone' && triggeredDay && triggeredDay <= todayKey && row.date > triggeredDay) {
+      resetConfirmation.run(row.id);
+    } else if (row.date > todayKey) {
+      console.warn(`[Reminder] future once requires manual review id=${row.id} date=${row.date} last_triggered_at=${row.last_triggered_at} source_kind=${row.source_kind}`);
+    }
+  }
   db.prepare(`UPDATE companion_reminders SET enabled = 0
     WHERE repeat_rule = 'once' AND enabled = 1 AND (
       (last_triggered_at IS NOT NULL AND date <= ?) OR (source_kind = 'system_milestone' AND date < ?)
     )`).run(todayKey, todayKey);
-  for (const row of db.prepare(`SELECT id, date FROM companion_reminders
-    WHERE repeat_rule = 'once' AND last_triggered_at IS NOT NULL AND date > ?`).all(todayKey)) {
-    console.warn(`[Reminder] future once with last_triggered_at id=${row.id} date=${row.date}`);
-  }
 
   // 防止 ensureRelationshipReminders 在用户删除自动提醒后反复重建。
   addColIfMissing('companions', 'relationship_reminders_seeded', 'INTEGER DEFAULT 0');
@@ -7207,7 +7224,7 @@ export function patchMemory(memoryId, companionId, fields, { expectedRecallRevis
     const restricted = isMemoryRecallable(previous) && !isMemoryRecallable({ ...previous,...next });
     db.prepare(`UPDATE companion_memories SET ${Object.keys(next).map(key => key+'=?').join(',')}, updated_at=? WHERE id=? AND companion_id=?`)
       .run(...Object.values(next),new Date().toISOString(),memoryId,companionId);
-    if (changedContent || changedSubject || restricted) recordMemoryRevocation(companionId,previous.user_id,{ mode: 'single_item', sourceId: memoryId, preRevokeEvidence: previous.memory_evidence });
+    if (changedContent || changedSubject || restricted) recordMemoryRevocation(companionId,previous.user_id,{ mode: 'single_item', sourceId: memoryId, preRevokeEvidence: previous.memory_evidence, preRevokeOrigin: previous.memory_origin });
     if (next.source_memory_ids === '[]' && expectedRecallRevision != null) {
       db.prepare('UPDATE companion_memories SET source_recall_revision=? WHERE id=? AND companion_id=?')
         .run(getMemoryRecallBarrier(companionId,previous.user_id).revision,memoryId,companionId);

@@ -82,7 +82,7 @@ for (const method of ['patchMemory','deleteMemory','archiveMemory','softDeleteMe
     m.upsertUserProfile(id,id,{user_name:'小雨'},{manual:true});
     const a = turn('我喜欢烤鱼'), b = turn('我喜欢爬山');
     const target = fact(a);
-    const daily = t => save('日记'+t.id,{memoryType:'daily_summary',sourceMemoryIds:[],
+    const daily = t => save('日记'+t.id,{memoryType:'daily_summary',sourceMemoryIds:[],expectedRecallRevision:barrier().revision,
       originMetadata:{minTurnId:t.id,maxTurnId:t.id}});
     const bad = daily(a), good = daily(b);
     const weekly = source => save('周记'+source,{memoryType:'weekly_summary',sourceMemoryIds:[source]});
@@ -119,16 +119,59 @@ for (const method of ['patchMemory','deleteMemory','archiveMemory','softDeleteMe
     assert.equal(barrier().turn_id_cutoff,b.id);
     assert.equal(barrier().clear_turn_id_cutoff,0);
     assert.ok(followupStillCurrent(id,pending,b.id));
-    assert.ok(ids().includes(monthly) && profile().user_name);
+    assert.equal(profile().user_name,'小雨');
+    for (const key of [good,safe,monthly]) assert.ok(!ids().includes(key));
+    const later = turn('我喜欢滑雪');
+    const fresh = daily(later);
+    assert.ok(fresh && ids().includes(fresh));
     m.softClearMemories(id,id);
     assert.equal(barrier().clear_revision,1);
-    assert.equal(barrier().clear_turn_id_cutoff,b.id);
+    assert.equal(barrier().clear_turn_id_cutoff,later.id);
     assert.equal(profile(),null);
     assert.deepEqual(listReplyEvents(id),[]);
     assert.equal(followupStillCurrent(id,pending,b.id),false);
     assert.deepEqual(ids(),[]);
   });
 }
+
+for (const memoryOrigin of ['manual','system_event']) {
+  for (const method of ['softDeleteMemory','deleteMemory','patchMemory']) {
+    await test(method + ' preserves unrelated history for ' + memoryOrigin, () => {
+      const {id,turn,save,ids,barrier} = scope();
+      const t = turn('我喜欢露营');
+      const daily = save('露营日记',{memoryType:'daily_summary',sourceMemoryIds:[],
+        originMetadata:{minTurnId:t.id,maxTurnId:t.id}});
+      const source = save('原始记录',{memoryOrigin,memorySubject:memoryOrigin === 'manual' ? 'user' : 'companion'});
+      const derived = save('相关周记',{memoryType:'weekly_summary',sourceMemoryIds:[source]});
+      assert.ok(ids().includes(derived));
+      if (method === 'patchMemory') m.patchMemory(source,id,{content:'新记录'},{manual:true});
+      else m[method](source,id);
+      assert.equal(barrier().turn_id_cutoff,0);
+      assert.deepEqual(m.getConversationTurnsBetween(id,'2000-01-01','2100-01-01').map(r=>r.id),[t.id]);
+      assert.equal(row(derived).recall_blocked,1);
+      assert.deepEqual(ids().sort(),method === 'patchMemory' ? [daily,source].sort() : [daily]);
+      if (method === 'patchMemory') assert.equal(row(source).content,'新记录');
+    });
+  }
+}
+
+await test('manual edit revokes original evidence and subsequent deletion preserves other turns', () => {
+  const {id,turn,save,fact,ids,barrier} = scope();
+  const a = turn('我喜欢烤鱼'), b = turn('我喜欢爬山');
+  const source = fact(a).id;
+  const daily = save('爬山日记',{memoryType:'daily_summary',sourceMemoryIds:[],
+    originMetadata:{minTurnId:b.id,maxTurnId:b.id}});
+  m.patchMemory(source,id,{content:'新记录'},{manual:true});
+  assert.equal(row(source).memory_origin,'manual');
+  for (const remove of [false,true]) {
+    if (remove) m.softDeleteMemory(source,id);
+    assert.equal(ids().includes(source),!remove);
+    assert.equal(barrier().turn_id_cutoff,0);
+    assert.deepEqual(db.prepare('SELECT turn_id FROM memory_revoked_turns WHERE companion_id=?').pluck().all(id),[a.id]);
+    assert.deepEqual(m.getConversationTurnsBetween(id,'2000-01-01','2100-01-01').map(r=>r.id),[b.id]);
+    assert.ok(ids().includes(daily));
+  }
+});
 
 await test('notes merge retains exact surviving sources, respects limits and manual entries',async () => {
   const {id,turn,fact,profile} = scope();
@@ -273,4 +316,24 @@ await test('only adjacent cues authorize an affirmative correction of a grounded
   assert.equal(replace('更正，天气很好，'+quote),null);
   assert.ok(replace('更正，'+quote));
   assert.equal(row(original.id).memory_status,'contradicted');
+});
+
+await test('legacy fact cutoff survives database restart',async () => {
+  const {id,turn,save,ids} = scope();
+  const t = turn('我喜欢露营');
+  const daily = save('日记',{memoryType:'daily_summary',sourceMemoryIds:[],
+    originMetadata:{minTurnId:t.id,maxTurnId:t.id}});
+  const weekly = save('周记',{memoryType:'weekly_summary',sourceMemoryIds:[daily]});
+  const monthly = save('月记',{memoryType:'monthly_summary',sourceMemoryIds:[weekly]});
+  assert.deepEqual(ids().sort(),[daily,weekly,monthly].sort());
+  m.deleteMemory(save('无证据'),id);
+  assert.deepEqual(ids(),[]);
+  db.close();
+  const reopened = await import('../src/db.mjs?legacyCutoff');
+  try {
+    assert.equal(reopened.getMemoryRecallBarrier(id,id).turn_id_cutoff,t.id);
+    assert.deepEqual(reopened.getRecallableMemories(id,id),[]);
+  } finally {
+    reopened.getDb().close();
+  }
 });
