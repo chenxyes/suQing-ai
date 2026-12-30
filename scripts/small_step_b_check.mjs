@@ -97,7 +97,7 @@ test('strict partial schedule edits and two-hour wake before tick', () => {
   assert.equal(sleep.setUserSchedule(id, { enabled: true }).awake_override_until, 0);
 });
 
-test('readers preserve morning grace, then tick settles and drains before rolling', () => {
+test('morning grace preserves missed messages until urgent dispatch settles', async () => {
   const id = companion();
   const wake = at('07:20');
   db.upsertSleepSchedule(id, {
@@ -116,6 +116,8 @@ test('readers preserve morning grace, then tick settles and drains before rollin
   assert.equal(row.is_sleeping, 0);
   assert.equal(row.woken_today, 0);
   assert.equal(row.awake_override_until, 0);
+  assert.equal(db.getUnconsumedMissed(id).length, 1);
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(db.getUnconsumedMissed(id).length, 0);
 });
 
@@ -127,11 +129,28 @@ test('already awake or morning sent rolls immediately', () => {
       is_sleeping, woken_today: 1, awake_override_until: at('08:00'),
       goodmorning_sent_for_date: is_sleeping ? '2026-12-29' : null,
     });
+    if (is_sleeping) db.queueMissedMessage(id, { content: 'test', receivedAt: at('02:00') });
     runSleepTick(new Date(at('07:30')));
+    assert.equal(db.getUnconsumedMissed(id).length, 0);
     const row = db.getSleepRow(id);
     assert.equal(row.is_sleeping + row.woken_today + row.awake_override_until, 0);
     assert.equal(row.today_date, '2026-12-29');
   }
+});
+
+test('legacy overnight morning date skips the settled night but keeps tonight', t => {
+  t.mock.method(Math, 'random', () => 0.99);
+  const id = companion();
+  db.upsertSleepSchedule(id, {
+    bed_time: '22:00', wake_time: '07:30', today_date: '2026-12-29',
+    today_bed_at: at('22:00', '2026-12-28'), today_wake_at: at('07:20'),
+    is_sleeping: 1, goodmorning_sent_for_date: '2026-12-29',
+  });
+  runSleepTick(new Date(at('07:25')));
+  const row = db.getSleepRow(id);
+  assert.equal(row.is_sleeping, 0);
+  assert.equal(row.today_bed_at, at('22:45'));
+  assert.equal(row.today_wake_at, at('07:40', '2026-12-30'));
 });
 
 test('date idle, absolute duration, Shanghai cutoff and natural ends', () => {
@@ -169,6 +188,31 @@ test('empty emotion upsert, media length, jealousy and night energy', () => {
   assert.ok(neutral.energy < initial.energy);
   for (const phrase of ['别的女生', '别的男生', '前任', '新欢', '陪别人', '小姐姐']) {
     assert.ok(update(prefix + phrase).possessiveness > initial.possessiveness);
+  }
+});
+
+test('photo descriptions and system hints cannot trigger jealousy', () => {
+  const initial = db.upsertEmotionState(companion());
+  for (const tag of ['你和他的合照', '你本人的参考照/头像', '你的照片']) {
+    const photo = '[他发了一张' + tag + '，画面内容：前任 她]';
+    assert.equal(emotion.stripSystemMediaPrefixes(photo), '');
+    assert.equal(emotion.updateEmotionFromUserMessage(companion(), initial, photo).possessiveness, initial.possessiveness);
+  }
+  assert.equal(emotion.stripSystemMediaPrefixes('[系统提示：他发了一段语音，但内容为空]'), '');
+});
+
+test('voice preserves speech for gratitude, jealousy and message length', () => {
+  const initial = db.upsertEmotionState(companion());
+  for (const voice of [
+    '[他发了一段 ? 秒语音（情绪：开心），内容：谢谢前任]',
+    '[他发了一段 5 秒语音，内容：谢谢前任]',
+    '[他发了一段 5 秒语音（情绪：开心，语气：平和），内容：谢谢前任]',
+  ]) {
+    assert.equal(emotion.stripSystemMediaPrefixes(voice), '谢谢前任');
+    const result = emotion.updateEmotionFromUserMessage(companion(), initial, voice, { shortGapMs: 100 });
+    assert.ok(result.gratitude > initial.gratitude);
+    assert.ok(result.possessiveness > initial.possessiveness);
+    assert.ok(result.patience < initial.patience);
   }
 });
 

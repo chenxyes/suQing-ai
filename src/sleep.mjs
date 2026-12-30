@@ -68,11 +68,12 @@ export function getOrRefreshTodaySchedule(companionId, now = Date.now()) {
   const jitterWakeMs = randMin(-10, 10);
 
   for (const key of [addDaysShanghai(todayKey, -1), todayKey, addDaysShanghai(todayKey, 1)]) {
-    // Never re-roll jitter for a cycle that already ended.
-    if (row.today_wake_at && key === row.today_date) continue;
     const bed = shanghaiTimestampForHHMM(row.bed_time, key);
     let wake = shanghaiTimestampForHHMM(row.wake_time, key);
     if (wake <= bed) wake += 24 * 3600_000;
+    // Legacy overnight rows used the morning date, which also names tonight's bed.
+    const sameCycle = key === row.today_date && bed < row.today_wake_at;
+    if (row.today_wake_at && (sameCycle || wake <= row.today_wake_at + 2 * 3600_000)) continue;
     const bedAt = bed + jitterBedMs;
     const wakeAt = Math.max(bedAt + 60_000, wake + jitterWakeMs);
     if (now < wakeAt) {

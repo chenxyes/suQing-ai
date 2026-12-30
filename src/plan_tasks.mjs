@@ -184,10 +184,14 @@ export function runSleepTick(now) {
         if (row.is_sleeping) {
           if (needsMorning) {
             dispatchUrgentMorning(row.companion_id)
-              .catch(e => log('warn', '[Sleep] urgent morning failed: ' + e.message));
+              .catch(e => log('warn', '[Sleep] urgent morning failed: ' + e.message))
+              .finally(() => {
+                // The sender reads missed messages after awaiting the digest.
+                try { drainMissed(row.companion_id); } catch {}
+              });
           }
           exitSleep(row.companion_id);
-          drainMissed(row.companion_id);
+          if (!needsMorning) drainMissed(row.companion_id);
         }
         if (row.woken_today || row.awake_override_until) {
           upsertSleepSchedule(row.companion_id, { woken_today: 0, awake_override_until: 0 });

@@ -128,9 +128,12 @@ const JOKE_EXEMPT      = ['开玩笑', '逗你', '闹着玩', '骗你的啦', '�
 
 export function stripSystemMediaPrefixes(text) {
   return String(text ?? '')
-    .replace(/\[他发了一张(?:图片|照片)[^\]]*\]/g, '')
-    .replace(/\[他发了一段\s*\d+\s*秒语音[^\]]*\]/g, '')
+    .replace(/\[他发了一张[^\]]*\]/g, '')
+    .replace(/\[他发了一段\s*(?:\d+|\?)\s*秒语音(?:（[^\]）]*）)?(?:，内容：([^\]]*))?\]/g,
+      (_m, transcript) => transcript ? ' ' + transcript + ' ' : '')
+    .replace(/\[系统提示：[^\]]*\]/g, '')
     .replace(/\[(?:图片|语音|照片|视频|表情)\]/g, '')
+    .replace(/\s+/g, ' ')
     .trim();
 }
 
