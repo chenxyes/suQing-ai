@@ -239,10 +239,6 @@ const PUBLIC_DIR = path.resolve(__dirname, '../public');
 function ok(res, data, code = 200)            { return res.status(code).json({ ok: true, data }); }
 function err(res, msg, code = 400, extra = {}) { return res.status(code).json({ ok: false, error: msg, ...extra }); }
 function intId(s) { const n = Number(s); return Number.isInteger(n) && n > 0 ? n : null; }
-function localYmd(date = new Date()) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-}
-
 function authOk(res, message, code = 200) { return res.status(code).json({ success: true, message }); }
 function authErr(res, message, code = 400, extra = {}) { return res.status(code).json({ success: false, message, ...extra }); }
 function noStore(res) { res.set('Cache-Control', 'no-store'); return res; }
@@ -5408,12 +5404,12 @@ router.get('/companions/:id/reminders', requireAuth, (req, res) => {
 router.get('/companions/:id/reminders/due', requireAuth, (req, res) => {
   const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
   const c  = requireOwnedCompanion(req, res, id); if (!c) return;
-  const today = typeof req.query.date === 'string' ? req.query.date.trim() : undefined;
-  if (today !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(today)) return err(res, 'date 必须是 YYYY-MM-DD');
+  const today = typeof req.query.date === 'string' ? req.query.date.trim() : shanghaiDateKey();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(today)) return err(res, 'date 必须是 YYYY-MM-DD');
   const reminders = getDueReminders(id, today);
   return ok(res, {
     companion_id: id,
-    date: today || localYmd(),
+    date: today,
     total: reminders.length,
     reminders,
   });

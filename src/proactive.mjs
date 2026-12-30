@@ -165,7 +165,27 @@ export function startProactiveScheduler() {
   }, TICK_MS);
 }
 
+const _reminderBackoffUntil = new Map();
+
+async function dispatchDueReminder(companion, account, dateKey) {
+  const key = r => `${companion.id}:${r.id}:${r.version ?? 1}`;
+  const reminder = getDueReminders(companion.id, dateKey).find(r => !_reminderBackoffUntil.has(key(r)));
+  if (!reminder) return;
+
+  const result = await sendProactiveMessageGuarded(companion, 'reminder', account, { reminders: [reminder] });
+  if (result === 'sent' || result === 'partial') {
+    const { id, date, version } = reminder;
+    const changes = markRemindersTriggered(companion.id, [{ id, date, version: version ?? 1 }], dateKey);
+    if (!changes) log('warn', `[Proactive] stale reminder confirmation ${key(reminder)} date=${date}`);
+  } else if (['skipped', 'failed', 'safety', 'arc_skip'].includes(result)) {
+    _reminderBackoffUntil.set(key(reminder), Date.now() + 15 * 60_000);
+  }
+}
+
 async function tick(now = new Date()) {
+  for (const [key, until] of _reminderBackoffUntil) {
+    if (until <= now.getTime()) _reminderBackoffUntil.delete(key);
+  }
   const dateKey = formatDateKey(now);
   const minuteNow = currentMinute(now);
   const isWeekendDay = isWeekend(now);
@@ -209,11 +229,7 @@ async function tick(now = new Date()) {
         // 发完即标记 last_triggered_at，保证当天只发一次、且不再作为后续消息的上下文重复出现。
         try {
           ensureRelationshipReminders(companion); // 懒初始化关系里程碑（仅一次）
-          const dueReminders = getDueReminders(companion.id, dateKey);
-          if (dueReminders.length > 0) {
-            const result = await sendProactiveMessageGuarded(companion, 'reminder', account, { reminders: dueReminders });
-            if (result === 'sent' || result === 'partial') markRemindersTriggered(companion.id, dueReminders.map(r => r.id), dateKey);
-          }
+          await dispatchDueReminder(companion, account, dateKey);
         } catch (e) {
           log('warn', `[Proactive] reminder 推送异常 companion=${companion.id}: ${e.message}`);
         }
@@ -746,7 +762,7 @@ async function sendProactiveMessage(companion, kind, account, opts = {}) {
   if (opts.behaviorTask) return sendRequestedFollowup(companion, ctx, opts.behaviorTask);
 
   const userProfile = getUserProfileForRecall(companion.user_id, companion.id);
-  const timeContext = buildTimeContext(userProfile, getDueReminders(companion.id, formatDateKey()));
+  const timeContext = buildTimeContext(userProfile, kind === 'reminder' ? (opts.reminders || []) : []);
   const recentTurns = getConversationContext(companion.id, 10);
   // v1.21.3 素材冷却：N 天内主动消息引用过的记忆不再进候选（看不到就说不出）。
   // reminder（纪念日/节日）豁免——每年说生日快乐不算复读。fail-open：账本读失败=不冷却。
@@ -872,7 +888,7 @@ async function sendProactiveMessage(companion, kind, account, opts = {}) {
   const pmReserved = pmStage === '陌生人' || pmStage === '朋友';
   const userMessage = effectiveKind === 'reminder'
     ? `今天是一个对你们来说特别的日子：${reminderTitles || '一个值得纪念的日子'}。
-你要主动给他发一条温暖、走心的祝福消息：
+只发一条简短、温暖、走心的祝福消息，不要用 || 拆分：
 - 自然地点出这个日子，表达你的心意，符合你的人设和你们当前的关系
 - 不要喊口号、不要太用力、不要像贺卡模板
 - 可以带一点你此刻的小情绪（开心 / 感慨 / 害羞）
@@ -1235,7 +1251,9 @@ async function deliverProactiveText(companion, ctx, { reply, kind, effectiveKind
   // Record proactive sent for engine backoff tracking
   try { recordProactiveSent(companion.id); } catch {}
   // v1.16.x: 未回连发计数 +1（读空气刹车）——用户回消息时由 bot.mjs 清零
-  try { bumpProactiveUnanswered(companion.id); } catch {}
+  if (effectiveKind !== 'reminder' && effectiveKind !== 'lastcall') {
+    try { bumpProactiveUnanswered(companion.id); } catch {}
+  }
 
   // 首次主动消息成就（静默）
   try { tryAchievement(companion.id, 'first_proactive_message'); } catch {}

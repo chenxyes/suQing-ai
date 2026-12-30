@@ -4,6 +4,9 @@
  * Copyright (c) 2026 溪语 AI Contributors. MIT License.
  */
 
+import {
+  shanghaiDateKey, addDaysShanghai, addCalendarYearShanghai, isValidCalendarYmd, isLeapYear, parseDbTimestampMs,
+} from './utils/time.mjs';
 import Database from 'better-sqlite3';
 import crypto from 'crypto';
 import path from 'node:path';
@@ -6392,11 +6395,19 @@ function buildReminderFields(data, { partial = false } = {}) {
   }
 
   if (!partial || data.date !== undefined) {
-    const date = String(data.date || '').trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    const date = data.date;
+    if (!isValidCalendarYmd(date)) {
       throw Object.assign(new Error('date 必须是 YYYY-MM-DD'), { code: 'VALIDATION' });
     }
     fields.date = date;
+  }
+
+  if (!partial || data.source_kind !== undefined) {
+    const source = data.source_kind === undefined ? 'user' : data.source_kind;
+    if (!['user', 'system_milestone'].includes(source)) {
+      throw Object.assign(new Error('source_kind 必须是 user/system_milestone'), { code: 'VALIDATION' });
+    }
+    fields.source_kind = source;
   }
 
   if (!partial || data.repeat_rule !== undefined) {
@@ -6465,10 +6476,19 @@ export function updateReminder(companionId, reminderId, data) {
   const fields = buildReminderFields(data, { partial: true });
   if (Object.keys(fields).length === 0) return existing;
 
-  const sets = Object.keys(fields).map(k => `${k} = ?`).join(', ');
+  const rescheduled = fields.date !== undefined && fields.date !== existing.date;
+  const reenabled = fields.enabled === 1 && !existing.enabled
+    && (fields.repeat_rule ?? existing.repeat_rule) === 'once'
+    && (fields.date ?? existing.date) >= shanghaiDateKey();
+  if ((rescheduled || reenabled) && data.last_triggered_at === undefined) fields.last_triggered_at = null;
+
+  const sets = Object.keys(fields).map(k => k + ' = ?');
+  const changed = ['title', 'reminder_type', 'date', 'repeat_rule', 'message_template', 'enabled']
+    .some(k => k in fields && fields[k] !== (k === 'enabled' ? Number(existing.enabled) : existing[k]));
+  if (changed) sets.push('version = COALESCE(version, 1) + 1');
   db.prepare(`
     UPDATE companion_reminders
-    SET ${sets}, updated_at = CURRENT_TIMESTAMP
+    SET ${sets.join(', ')}, updated_at = CURRENT_TIMESTAMP
     WHERE companion_id = ? AND id = ?
   `).run(...Object.values(fields), companionId, reminderId);
   return getReminderById(companionId, reminderId);
@@ -6483,25 +6503,22 @@ export function deleteReminder(companionId, reminderId) {
   return info.changes;
 }
 
-function localDateString(date = new Date()) {
-  const yyyy = date.getFullYear();
-  const mm = String(date.getMonth() + 1).padStart(2, '0');
-  const dd = String(date.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
-}
-
 function sameDay(ts, ymd) {
   return typeof ts === 'string' && ts.slice(0, 10) === ymd;
 }
 
-function isReminderDue(reminder, today) {
-  if (!reminder.enabled) return false;
-  if (sameDay(reminder.last_triggered_at, today)) return false;
-  if (reminder.repeat_rule === 'yearly') return reminder.date.slice(5) === today.slice(5);
-  return reminder.date <= today;
+function isReminderDue(reminder, today = shanghaiDateKey()) {
+  if (!reminder?.enabled || sameDay(reminder.last_triggered_at, today)) return false;
+  if (reminder.repeat_rule === 'yearly') {
+    if (today < reminder.date) return false;
+    const md = reminder.date.slice(5);
+    if (md === '02-29' && !isLeapYear(Number(today.slice(0, 4)))) return today.slice(5) === '02-28';
+    return md === today.slice(5);
+  }
+  return !reminder.last_triggered_at && reminder.date === today;
 }
 
-export function getDueReminders(companionId, today = localDateString()) {
+export function getDueReminders(companionId, today = shanghaiDateKey()) {
   const list = getReminders(companionId, 300);
   return list.filter(r => isReminderDue(r, today));
 }
@@ -6510,6 +6527,21 @@ export function getDueReminders(companionId, today = localDateString()) {
 // 提醒表早就存在，但此前只查不推、也从不标记 last_triggered_at（导致去重失效）。
 // 这里补上：标记已触发 + 自动登记关系纪念日（认识100天 / 在一起一周年）。
 function migrateReminderPush() {
+  addColIfMissing('companion_reminders', 'version', 'INTEGER NOT NULL DEFAULT 1');
+  addColIfMissing('companion_reminders', 'source_kind', "TEXT NOT NULL DEFAULT 'user'");
+  const todayKey = shanghaiDateKey();
+  db.prepare(`UPDATE companion_reminders SET source_kind = 'system_milestone'
+    WHERE reminder_type = 'anniversary' AND repeat_rule = 'once' AND source_kind = 'user'
+      AND title IN ('认识 100 天 💕', '在一起一周年 🎉')`).run();
+  db.prepare(`UPDATE companion_reminders SET enabled = 0
+    WHERE repeat_rule = 'once' AND enabled = 1 AND (
+      (last_triggered_at IS NOT NULL AND date <= ?) OR (source_kind = 'system_milestone' AND date < ?)
+    )`).run(todayKey, todayKey);
+  for (const row of db.prepare(`SELECT id, date FROM companion_reminders
+    WHERE repeat_rule = 'once' AND last_triggered_at IS NOT NULL AND date > ?`).all(todayKey)) {
+    console.warn(`[Reminder] future once with last_triggered_at id=${row.id} date=${row.date}`);
+  }
+
   // 防止 ensureRelationshipReminders 在用户删除自动提醒后反复重建。
   addColIfMissing('companions', 'relationship_reminders_seeded', 'INTEGER DEFAULT 0');
 }
@@ -6713,24 +6745,29 @@ export function getVoiceUsageToday(companionId, dateKey) {
   return row || { char_count: 0, send_count: 0 };
 }
 
-export function markRemindersTriggered(companionId, ids, dateKey) {
-  if (!Array.isArray(ids) || ids.length === 0) return 0;
+export function markRemindersTriggered(companionId, items, dateKey = shanghaiDateKey()) {
+  if (!Array.isArray(items) || !items.length) return 0;
   const db = getDb();
-  // 用 dateKey 对齐时间戳，保证 isReminderDue 的 sameDay(last_triggered_at, today) 命中。
-  const ts = `${dateKey} ${new Date().toISOString().slice(11, 19)}`;
-  const stmt = db.prepare(`
+  const ts = dateKey + ' ' + new Date().toISOString().slice(11, 19);
+  const sql = `
     UPDATE companion_reminders
-    SET last_triggered_at = ?, updated_at = CURRENT_TIMESTAMP
-    WHERE companion_id = ? AND id = ?
-  `);
-  const tx = db.transaction(arr => { for (const id of arr) stmt.run(ts, companionId, id); });
-  tx(ids);
-  return ids.length;
-}
-
-function fmtYmd(d) {
-  const p = n => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    SET last_triggered_at = ?, enabled = CASE WHEN repeat_rule = 'once' THEN 0 ELSE enabled END,
+        version = COALESCE(version, 1) + 1, updated_at = CURRENT_TIMESTAMP
+    WHERE companion_id = ? AND id = ? AND enabled = 1
+      AND ((repeat_rule = 'once' AND last_triggered_at IS NULL)
+        OR (repeat_rule = 'yearly' AND (last_triggered_at IS NULL OR substr(last_triggered_at, 1, 10) != ?)))`;
+  const guarded = db.prepare(sql + ' AND date = ? AND COALESCE(version, 1) = ?');
+  const legacy = db.prepare(sql);
+  return db.transaction(() => {
+    let changes = 0;
+    for (const item of items) {
+      const info = typeof item === 'number'
+        ? legacy.run(ts, companionId, item, dateKey)
+        : guarded.run(ts, companionId, item.id, dateKey, item.date, item.version);
+      changes += info.changes;
+    }
+    return changes;
+  })();
 }
 
 // 第一次见到某个 companion 时，自动登记两条关系里程碑提醒（用户可在提醒页编辑/删除/关闭）。
@@ -6740,23 +6777,20 @@ export function ensureRelationshipReminders(companion) {
   const db = getDb();
   const markSeeded = () => db.prepare('UPDATE companions SET relationship_reminders_seeded = 1 WHERE id = ?').run(companion.id);
 
-  const raw = companion.created_at;
-  if (!raw) { markSeeded(); return false; }
-  const created = new Date(String(raw).replace(' ', 'T') + (String(raw).includes('Z') ? '' : 'Z'));
-  if (isNaN(created.getTime())) { markSeeded(); return false; }
-
-  const day100 = new Date(created.getTime() + 100 * 86400_000);
-  const year1  = new Date(created.getTime() + 365 * 86400_000);
+  const createdMs = parseDbTimestampMs(companion.created_at);
+  if (!Number.isFinite(createdMs)) { markSeeded(); return false; }
+  const createdKey = shanghaiDateKey(new Date(createdMs));
+  const todayKey = shanghaiDateKey();
+  const day100 = addDaysShanghai(createdKey, 100);
+  const year1 = addCalendarYearShanghai(createdKey);
   const rows = [
-    { title: '认识 100 天 💕', reminder_type: 'anniversary', date: fmtYmd(day100), repeat_rule: 'once', message_template: '今天是我们认识 100 天的日子～' },
-    { title: '在一起一周年 🎉', reminder_type: 'anniversary', date: fmtYmd(year1),  repeat_rule: 'once', message_template: '今天是我们认识满一年的纪念日～' },
+    { title: '认识 100 天 💕', reminder_type: 'anniversary', date: day100, repeat_rule: 'once', message_template: '今天是我们认识 100 天的日子～' },
+    { title: '在一起一周年 🎉', reminder_type: 'anniversary', date: year1,  repeat_rule: 'once', message_template: '今天是我们认识满一年的纪念日～' },
   ];
-  const ins = db.prepare(`
-    INSERT INTO companion_reminders (companion_id, title, reminder_type, date, repeat_rule, message_template, enabled)
-    VALUES (?, ?, ?, ?, ?, ?, 1)
-  `);
   const tx = db.transaction(() => {
-    for (const r of rows) ins.run(companion.id, r.title, r.reminder_type, r.date, r.repeat_rule, r.message_template);
+    for (const row of rows) {
+      if (row.date >= todayKey) createReminder(companion.id, { ...row, source_kind: 'system_milestone' });
+    }
     markSeeded();
   });
   tx();
@@ -6937,15 +6971,7 @@ export function shanghaiDayBounds(date = new Date()) {
   return { dateKey, startSql: toSqlTimestamp(start), endSql: toSqlTimestamp(end) };
 }
 
-export function shanghaiDateKey(date = new Date()) {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(date).filter(p => p.type !== 'literal').map(p => [p.type, p.value]));
-  return `${parts.year}-${parts.month}-${parts.day}`;
-}
+export { shanghaiDateKey };
 
 export function shanghaiBoundsForDateKey(dateKey) {
   const [year, month, day] = dateKey.split('-').map(Number);
