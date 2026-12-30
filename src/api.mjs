@@ -75,7 +75,7 @@ import {
 import { rateLimit } from './ratelimit.mjs';
 import {
   getIlinkStatusSnapshot, getBotQrcode, getQrcodeStatus, DEFAULT_BASE_URL,
-  getWechatConfigStatus,
+  getWechatConfigStatus, getContextTokenWindowStatus,
 } from './ilink.mjs';
 import { getEmailMode } from './email.mjs';
 import { buildSystemPrompt } from './companion.mjs';
@@ -183,7 +183,7 @@ import {
   createWardrobeOutfitSet, listWardrobeOutfitSets, updateWardrobeOutfitSet, deleteWardrobeOutfitSet, wearWardrobeOutfitSet,
   getReminders, createReminder, updateReminder, deleteReminder, getDueReminders,
   getUserProfile, getUserProfileForRecall, upsertUserProfile, softClearMemories,
-  getDb, // BILLING_DISABLED: 保留 db helper 以便 18 岁后恢复
+  getBotContextForCompanion, getDb, // BILLING_DISABLED: 保留 db helper 以便 18 岁后恢复
   getLastVerificationSend, countVerificationSendsSince, saveVerificationCode,
   getVerificationCode, deleteVerificationCode, bumpVerificationAttempt,
   createUserAccount, getUserAccountByUsername, getUserAccountByEmail,
@@ -3296,6 +3296,14 @@ router.get('/companions/:id/status', requireAuth, (req, res) => {
   const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
   const c  = requireOwnedCompanion(req, res, id); if (!c) return;
   const db = getDb();
+  const ctx = getBotContextForCompanion(id);
+  const botId = ctx?.botId || c.bot_id;
+  // getCompanionById 只读取 companions，微信 ID 在绑定记录或 users 中。
+  c.wechat_user_id = ctx?.wechatUserId || c.wechat_user_id ||
+    db.prepare('SELECT wechat_user_id FROM users WHERE id = ?').get(c.user_id)?.wechat_user_id;
+  const win = (botId && c.wechat_user_id)
+    ? getContextTokenWindowStatus(botId, c.wechat_user_id)
+    : { open: false, expiresAt: null };
   const memCount = db.prepare('SELECT COUNT(*) as n FROM companion_memories WHERE companion_id = ?').get(id)?.n ?? 0;
   return ok(res, {
     name:               c.name,
@@ -3307,6 +3315,9 @@ router.get('/companions/:id/status', requireAuth, (req, res) => {
     chat_mode_active:   c.chat_mode_active,
     memory_enabled:     c.memory_enabled,
     memory_count:       memCount,
+    wechat_window_open: win.open,
+    wechat_window_expires_at: win.expiresAt,
+    proactive_unanswered: Number(c.proactive_unanswered || 0),
     intimacy_level:     c.intimacy_level,
     updated_at:         c.updated_at,
   });
@@ -3392,7 +3403,7 @@ router.post('/companions/:id/sleep/wake', requireAuth, async (req, res) => {
     (async () => {
       try {
         const { generateReply } = await import('./ai.mjs');
-        const { getCompanionById, getBotContextForCompanion, saveConversationTurn } = await import('./db.mjs');
+        const { getCompanionById, saveConversationTurn } = await import('./db.mjs');
         const { sendTextMessage } = await import('./ilink.mjs');
         const comp = getCompanionById(id);
         if (!comp || !comp.wechat_user_id) return;

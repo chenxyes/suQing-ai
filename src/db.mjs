@@ -6727,6 +6727,18 @@ export function persistContextToken(botId, userId, token) {
   `).run(botId, userId, token, Date.now());
 }
 
+export function getPersistedContextTokenStatus(botId, userId, maxAgeMs = 24 * 60 * 60 * 1000) {
+  const closed = { open: false, updatedAt: null, expiresAt: null };
+  if (!botId || !userId) return closed;
+  const row = getDb().prepare(
+    'SELECT updated_at FROM ilink_context_tokens WHERE bot_id = ? AND user_id = ?'
+  ).get(botId, userId);
+  if (!Number.isFinite(row?.updated_at)) return closed;
+  const expiresMs = row.updated_at + maxAgeMs;
+  const open = Date.now() - row.updated_at <= maxAgeMs;
+  return { open, updatedAt: row.updated_at, expiresAt: new Date(expiresMs).toISOString() };
+}
+
 export function loadPersistedContextToken(botId, userId, maxAgeMs = 24 * 60 * 60 * 1000) {
   if (!botId || !userId) return null;
   const db = getDb();

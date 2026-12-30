@@ -18,7 +18,7 @@ import { fileURLToPath } from 'url';
 import fetch from 'node-fetch';
 import { log } from './logger.mjs';
 import { uploadFile } from './media.mjs';
-import { persistContextToken, loadPersistedContextToken } from './db.mjs';
+import { persistContextToken, loadPersistedContextToken, getPersistedContextTokenStatus } from './db.mjs';
 
 const PLUGIN_VERSION = '2.4.4';
 const ILINK_APP_ID = 'bot';
@@ -45,6 +45,17 @@ export function rememberContextToken(botId, userId, token) {
   // 失败静默，不阻塞热路径。
   try { persistContextToken(botId, userId, token); } catch { /* DB 不可用时降级到纯内存 */ }
 }
+export function getContextTokenWindowStatus(botId, userId, maxAgeMs = 24 * 60 * 60 * 1000) {
+  let latestAt = lastContextTokenByPair.get(ctxPairKey(botId, userId))?.at;
+  try {
+    const { updatedAt } = getPersistedContextTokenStatus(botId, userId, maxAgeMs);
+    if (Number.isFinite(updatedAt) && (!Number.isFinite(latestAt) || updatedAt > latestAt)) latestAt = updatedAt;
+  } catch { /* DB 不可用时仍可显示内存中的窗口 */ }
+  const open = Number.isFinite(latestAt) && Date.now() - latestAt <= maxAgeMs;
+  const expiresAt = Number.isFinite(latestAt) ? new Date(latestAt + maxAgeMs).toISOString() : null;
+  return { open, expiresAt };
+}
+
 export function recallContextToken(botId, userId, maxAgeMs = 24 * 60 * 60 * 1000) {
   const entry = lastContextTokenByPair.get(ctxPairKey(botId, userId));
   if (entry && (Date.now() - entry.at) <= maxAgeMs) return entry.token;

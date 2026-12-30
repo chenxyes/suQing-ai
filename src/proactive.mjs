@@ -148,7 +148,7 @@ const LASTCALL_MIN_H = 21;
 const LASTCALL_MAX_H = 23.5;
 export function shouldSendWindowLastCall(companion, now = new Date()) {
   if (!companion?.last_user_reply_at) return false;           // 从没聊过，没有窗口可关
-  const ts = new Date(String(companion.last_user_reply_at).replace(' ', 'T')).getTime();
+  const ts = parseDbTimestampMs(companion.last_user_reply_at);
   if (!Number.isFinite(ts)) return false;
   const idleH = (now.getTime() - ts) / 3_600_000;
   if (idleH < LASTCALL_MIN_H || idleH > LASTCALL_MAX_H) return false;  // 不在"窗口将关"区间
@@ -167,6 +167,27 @@ export function startProactiveScheduler() {
 }
 
 const _reminderBackoffUntil = new Map();
+const _lastcallBackoffUntil = new Map();
+
+async function dispatchWindowLastCall(companion, account, now = new Date()) {
+  if ((_lastcallBackoffUntil.get(companion.id) || 0) > now.getTime()) return 'backoff';
+  if (!shouldSendWindowLastCall(companion, now)) return 'not_due';
+  let result;
+  try {
+    result = await sendProactiveMessageGuarded(companion, 'lastcall', account);
+    if (result === 'sent' || result === 'partial') {
+      markWindowLastCallSent(companion.id);
+      _lastcallBackoffUntil.delete(companion.id);
+      log('info', `[Proactive] ★ 窗口将关·临门一脚 companion=${companion.id}`);
+      return result;
+    }
+  } catch (e) {
+    result = 'failed';
+    log('warn', `[Proactive] lastcall 异常 companion=${companion.id}: ${e?.message || e}`);
+  }
+  _lastcallBackoffUntil.set(companion.id, now.getTime() + 30 * 60_000);
+  return result;
+}
 
 async function dispatchDueReminder(companion, account, dateKey) {
   const key = r => `${companion.id}:${r.id}:${r.version ?? 1}`;
@@ -185,6 +206,9 @@ async function dispatchDueReminder(companion, account, dateKey) {
 }
 
 async function tick(now = new Date()) {
+  for (const [id, until] of _lastcallBackoffUntil) {
+    if (until <= now.getTime()) _lastcallBackoffUntil.delete(id);
+  }
   for (const [key, until] of _reminderBackoffUntil) {
     if (until <= now.getTime()) _reminderBackoffUntil.delete(key);
   }
@@ -239,17 +263,7 @@ async function tick(now = new Date()) {
         // ── 窗口将关·临门一脚 ──────────────────────────────────────────────
         // 独立于随机日程的事件触发：token 窗口将关前(idle 21-23.5h)发最后一次轻量搭话拉回用户。
         // 走 guarded（安全门 + 硬间隔），每离开周期一次。受白天 window 限制（深夜不打扰）。
-        try {
-          if (shouldSendWindowLastCall(companion, now)) {
-            const r = await sendProactiveMessageGuarded(companion, 'lastcall', account);
-            if (r === 'sent' || r === 'partial') {
-              markWindowLastCallSent(companion.id);
-              log('info', `[Proactive] ★ 窗口将关·临门一脚 companion=${companion.id}`);
-            }
-          }
-        } catch (e) {
-          log('warn', `[Proactive] lastcall 异常 companion=${companion.id}: ${e.message}`);
-        }
+        await dispatchWindowLastCall(companion, account, now);
 
         // v1.21.5 (PR-B item 3) 照片承诺改期履约：到点的 her_promise → 补拍补发"喏 补给你的"。
         // 把"说了不做"的事故弧收成真人感弧。一 tick 最多补一个；失败留 open 下 tick 重试。
