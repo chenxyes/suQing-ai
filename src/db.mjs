@@ -45,6 +45,7 @@ export function getDb() {
     migratePollState();
     migrateUserAccounts();
     initAiUsageTable();
+    addColIfMissing('companion_sleep_schedule', 'awake_override_until', 'INTEGER NOT NULL DEFAULT 0');
     migrateCompanionMemoriesV2();
     migrateDailyScheduleV2();
     migrateConfessionFields();
@@ -1461,6 +1462,7 @@ function initAiUsageTable() {
       today_wake_at INTEGER,                            -- 今天的起床时刻 ts(ms)
       is_sleeping INTEGER NOT NULL DEFAULT 0,
       sleep_started_at INTEGER,
+      awake_override_until INTEGER NOT NULL DEFAULT 0,
       woken_today INTEGER NOT NULL DEFAULT 0,
       last_woken_at INTEGER,
       goodnight_sent_for_date TEXT,                     -- 今晚是否已发睡前晚安
@@ -7185,7 +7187,7 @@ export function getEmotionState(companionId) {
   return db.prepare('SELECT * FROM companion_emotion_state WHERE companion_id = ?').get(companionId) || null;
 }
 
-export function upsertEmotionState(companionId, fields) {
+export function upsertEmotionState(companionId, fields = {}) {
   const db  = getDb();
   const now = new Date().toISOString();
   const existing = db.prepare('SELECT companion_id FROM companion_emotion_state WHERE companion_id = ?').get(companionId);
@@ -7195,6 +7197,7 @@ export function upsertEmotionState(companionId, fields) {
       VALUES (?, ?)
     `).run(companionId, now);
   }
+  if (!fields || Object.keys(fields).length === 0) return getEmotionState(companionId);
   const sets = Object.keys(fields).map(k => `${k} = ?`).join(', ');
   db.prepare(`UPDATE companion_emotion_state SET ${sets}, updated_at = ? WHERE companion_id = ?`)
     .run(...Object.values(fields), now, companionId);
@@ -7562,7 +7565,7 @@ export function upsertSleepSchedule(companionId, fields = {}) {
     'learn_state', 'observed_samples_json',
     'today_date', 'today_bed_at', 'today_wake_at',
     'is_sleeping', 'sleep_started_at',
-    'woken_today', 'last_woken_at',
+    'woken_today', 'last_woken_at', 'awake_override_until',
     'goodnight_sent_for_date', 'goodmorning_sent_for_date',
   ];
   const keys = Object.keys(fields).filter(k => allowed.includes(k));

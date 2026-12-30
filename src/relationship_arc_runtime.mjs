@@ -10,6 +10,7 @@
  * Copyright (c) 2026 溪语 AI Contributors. MIT License.
  */
 
+import { shanghaiParts } from './utils/time.mjs';
 import {
   tickArcOnSignal, tickArcOnTime, composeArcSignal, buildArcToneDirective,
   eventCategory, } from './relationship_arc.mjs';
@@ -54,7 +55,8 @@ function _countInboundSince(wechatUserId, botId, sinceIso) {
 function _archiveToMemory(companion, openEvent, resolvedKind, now = new Date()) {
   try {
     if (!openEvent) return;
-    const dateStr = `${now.getMonth() + 1}月${now.getDate()}日`;
+    const p = shanghaiParts(now);
+    const dateStr = `${p.month}月${p.day}日`;
     const causeMap = {
       taboo_hit: '他提到了她很在意的事', harsh_words: '他说了让她难受的话',
       pressure_spam: '他反复催促施压', neglect: '他很久没理她',

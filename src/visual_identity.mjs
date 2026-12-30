@@ -5,6 +5,7 @@
  * and it should avoid raw chat history, private user data, or emotion scores.
  */
 
+import { shanghaiParts } from './utils/time.mjs';
 import path from 'node:path';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, unlinkSync, readdirSync } from 'node:fs';
 import { generateImage } from './ai.mjs';
@@ -251,15 +252,9 @@ export function saveGeneratedPhoto(companionId, localPath) {
   if (!companionId || !localPath || !existsSync(localPath)) return null;
   const { generatedDir } = ensureDirs(companionId);
   const d = new Date();
-  const stamp = [
-    d.getFullYear(),
-    String(d.getMonth() + 1).padStart(2, '0'),
-    String(d.getDate()).padStart(2, '0'),
-  ].join('') + '-' + [
-    String(d.getHours()).padStart(2, '0'),
-    String(d.getMinutes()).padStart(2, '0'),
-    String(d.getSeconds()).padStart(2, '0'),
-  ].join('');
+  const p = shanghaiParts(d);
+  const stamp = p.dateKey.replaceAll('-', '') + '-' +
+    [p.hour, p.minute, p.second].map(n => String(n).padStart(2, '0')).join('');
   const suffix = Math.random().toString(36).slice(2, 6);
   const ext = path.extname(localPath) || '.webp';
   const dest = path.join(generatedDir, `${stamp}-${suffix}${ext}`);

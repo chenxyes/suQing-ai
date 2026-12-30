@@ -14,7 +14,7 @@
  */
 
 import crypto from 'node:crypto';
-import { readFileSync, existsSync } from 'node:fs';
+import { resolveAuthSecret } from './auth.mjs';
 import { log } from './logger.mjs';
 import { extractStructuredInfo } from './ai.mjs';
 import { getEmotionStateWithDefaults, getMissingLevel, getMissingLabel } from './emotion_state.mjs';
@@ -23,25 +23,10 @@ import { computeRelationshipStage } from './memory.mjs';
 // ─── HMAC Key 派生 ────────────────────────────────────────────────────────
 // 用 AUTH_SECRET 作为根密钥派生一个 letter 专用 key（避免直接用根密钥）
 function getLetterSigningKey() {
-  // 与 auth.mjs::getSecret() 同一来源；这里独立读避免循环 import
-  const root = process.env.AUTH_SECRET && process.env.AUTH_SECRET.length >= 32
-    ? process.env.AUTH_SECRET
-    : null;
+  const root = resolveAuthSecret({ createIfMissing: false });
   if (root) {
     return crypto.createHmac('sha256', root).update('xiyu-offline-letter-v1').digest();
   }
-  // 兜底：从 .auth-secret 文件读（同 auth.mjs 逻辑，但不重复落盘）
-  // v1.x 修：原来用 require() 在 ESM 里抛 "require is not defined" 被 catch 吞掉，
-  // 导致存在的 .auth-secret 也读不到、离线留言永远签名失败。改 ESM import。
-  try {
-    const SECRET_FILE = '.auth-secret';
-    if (existsSync(SECRET_FILE)) {
-      const s = readFileSync(SECRET_FILE, 'utf-8').trim();
-      if (s.length >= 32) {
-        return crypto.createHmac('sha256', s).update('xiyu-offline-letter-v1').digest();
-      }
-    }
-  } catch { /* ignore */ }
   throw new Error('[letter] AUTH_SECRET 未配置且 .auth-secret 缺失，无法签名');
 }
 

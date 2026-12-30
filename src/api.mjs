@@ -1,3 +1,4 @@
+import { shanghaiParts } from './utils/time.mjs';
 import { isChatFallback } from './chat_response.mjs';
 import { CUSTOM_CAPABILITIES, readProviderSetting, customProviderStatus, saveCustomProviderConfig, testCustomProvider } from './providers/custom.mjs';
 /**
@@ -3375,12 +3376,11 @@ router.post('/companions/:id/sleep/wake', requireAuth, async (req, res) => {
     try {
       const baseAnnoy = 8;
       const extra = Math.min(20, (r.woken_today - 1) * 4);  // 同天多次叫醒线性升级
-      upsertEmotionState(id, {});  // 触发 ensureRow
       const { getEmotionState } = await import('./db.mjs');
       const es = getEmotionState(id) || {};
       upsertEmotionState(id, {
         annoyance: Math.min(100, (es.annoyance || 0) + baseAnnoy + extra),
-        patience:  Math.max(0,   (es.patience  || 60) - 3 - extra),
+        patience:  Math.max(0,   (es.patience  ?? 60) - 3 - extra),
         mood: 'tired',
       });
     } catch (e) {
@@ -3683,7 +3683,7 @@ router.post('/companions/:id/age-attestation', requireAuth, (req, res) => {
   const c  = requireOwnedCompanion(req, res, id); if (!c) return;
   const birthYear = parseInt(req.body?.birth_year, 10);
   const confirmed = req.body?.confirm_adult === true;
-  const nowYear = new Date().getFullYear();
+  const nowYear = shanghaiParts().year;
   if (!Number.isFinite(birthYear) || birthYear < nowYear - 120 || birthYear > nowYear) {
     return err(res, '请填写真实出生年份');
   }

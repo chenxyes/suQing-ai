@@ -1,3 +1,4 @@
+import { shanghaiMinuteOfDay } from '../src/utils/time.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -14,6 +15,7 @@ for (const collisionRetry of [false, true]) {
   const inFlight = new Set();
   const recentText = '刚看完一本很有意思的书';
   const context = {
+    shanghaiMinuteOfDay,
     console, Date, Math, Set, process,
     _proactiveInFlight: inFlight, PROACTIVE_HARD_GAP_SECONDS: 0,
     isChatFallback,

@@ -17,6 +17,7 @@
     "doctor": "node scripts/doctor.mjs",
     "lint": "eslint src scripts index.mjs",
     "check:p0": "node scripts/p0_regression_check.mjs",
+    "check:time": "node scripts/check_time_hygiene.mjs",
     "check:imports": "node scripts/import_smoke.mjs",
     "scan:ai-taste": "node scripts/ai_taste_scan.mjs",
     "check:field-drift": "node scripts/check_summary_field_drift.mjs",

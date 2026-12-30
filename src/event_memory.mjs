@@ -1,4 +1,5 @@
 // Reconcile dated plans with attributable user turns. Summaries are search hints, never evidence.
+import { parseDbTimestampMs } from './utils/time.mjs';
 import { embedTextWithDescriptor, extractStructuredInfo } from './ai.mjs';
 import {
   getDb,
@@ -33,6 +34,11 @@ function eventRows(companionId, barrier) {
     ORDER BY id DESC LIMIT 160`,
     )
     .all(companionId, barrier.turn_id_cutoff, barrier.turn_id_cutoff, barrier.revoked_at);
+}
+
+export function eventDateKey(timestamp) {
+  const ms = parseDbTimestampMs(timestamp);
+  return Number.isFinite(ms) && Math.abs(ms) <= 8.64e15 ? shanghaiDateKey(ms) : null;
 }
 
 export function listReplyEvents(companionId) {
@@ -183,7 +189,7 @@ async function reconcile(c, lastId, candidate, deps) {
   const { turns, memories } = selectEvidence(c, candidate, history, query, vector);
   const payload = {
     mode: candidate ? 'followup' : 'inbound',
-    today: candidate ? shanghaiDateKey() : shanghaiDateKey(new Date(latest.created_at.replace(' ', 'T') + 'Z')),
+    today: candidate ? shanghaiDateKey() : eventDateKey(latest.created_at) ?? shanghaiDateKey(),
     target: candidate?.id,
     events: events.map(({ id, title, status, due_at, created_at }) => ({
       id,
@@ -301,7 +307,7 @@ async function reconcile(c, lastId, candidate, deps) {
         const today = shanghaiDateKey();
         confirmed =
           event.due_at?.slice(0, 10) >= today ||
-          shanghaiDateKey(new Date(turn.created_at.replace(' ', 'T') + 'Z')) === today;
+          eventDateKey(turn.created_at) === today;
       }
     }
     if (!create.length || eventRows(c.id, barrier).some((e) => e.id > (snapshot[0]?.id || 0))) return;

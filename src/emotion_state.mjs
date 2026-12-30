@@ -18,6 +18,7 @@
  * Copyright (c) 2026 溪语 AI Contributors. MIT License.
  */
 
+import { shanghaiHour } from './utils/time.mjs';
 import { log } from './logger.mjs';
 import {
   getEmotionState, upsertEmotionState,
@@ -115,7 +116,7 @@ const COLD_WORDS       = ['随便', '无所谓', '不想聊', '无聊', '算了'
 const PRAISE_WORDS     = ['好看', '可爱', '漂亮', '喜欢你', '心动', '暖', '甜', '贴心'];
 const APOLOGY_WORDS    = ['对不起', '不好意思', '抱歉', '我错了', 'sorry', '道歉'];
 const WORRY_WORDS      = ['担心', '难过', '伤心', '哭', '委屈', '崩溃', '心痛', '绝望'];
-const JEALOUS_TRIGGERS = ['她', '他', '其他女', '前任', '前女友', '前男友', '暧昧', '喜欢别人'];
+const JEALOUS_TRIGGERS = ['别的女生', '别的男生', '其他女', '其他男', '前任', '前女友', '前男友', '暧昧', '喜欢别人', '陪别人', '新欢', '小哥哥', '小姐姐'];
 const NIGHT_ENERGY_WORDS = ['晚安', '睡觉', '困了', '要睡了', '好累'];
 // v1.6 新维度触发词
 const EXCITEMENT_WORDS = ['礼物', '惊喜', '好消息', '太棒了', '哇', '中奖', '升职', '通过了', '答应'];
@@ -125,13 +126,21 @@ const NAGGING_WORDS    = ['？？', '在吗在吗', '快回', '怎么不回', '�
 const BETRAYAL_WORDS   = ['说话不算数', '食言', '反悔', '放鸽子', '放你鸽子', '爽约', '我骗你', '骗你的', '耍你', '懒得理你', '关我什么事', '与你无关', '说好的呢', '答应了又', '言而无信'];
 const JOKE_EXEMPT      = ['开玩笑', '逗你', '闹着玩', '骗你的啦', '哈哈', '嘻嘻', '嘿嘿'];  // 玩笑语境豁免
 
+export function stripSystemMediaPrefixes(text) {
+  return String(text ?? '')
+    .replace(/\[他发了一张(?:图片|照片)[^\]]*\]/g, '')
+    .replace(/\[他发了一段\s*\d+\s*秒语音[^\]]*\]/g, '')
+    .replace(/\[(?:图片|语音|照片|视频|表情)\]/g, '')
+    .trim();
+}
+
 /**
  * Update emotion dimensions based on user message content + context.
  * Returns delta object { trust, dependency, ... } to apply.
  */
 function computeDelta(userText = '', context = {}) {
   const delta = {};
-  const text  = userText.toLowerCase();
+  const text  = stripSystemMediaPrefixes(userText).toLowerCase();
 
   if (GRATITUDE_WORDS.some(w => text.includes(w))) {
     delta.trust      = 3;
@@ -196,12 +205,12 @@ function computeDelta(userText = '', context = {}) {
     delta.annoyance = (delta.annoyance || 0) + 3;
   }
   // patience：长消息 = 用户认真 → patience 不变；短促消息 + 短间隔（caller 应传 context.shortGapMs）会降
-  if (context.shortGapMs != null && context.shortGapMs < 30_000 && userText.length < 6) {
+  if (context.shortGapMs != null && context.shortGapMs < 30_000 && text.length < 6) {
     delta.patience = (delta.patience || 0) - 3;
   }
 
   // Long message → engagement boost
-  if (userText.length > 100) {
+  if (text.length > 100) {
     delta.trust      = (delta.trust      || 0) + 1;
     delta.dependency = (delta.dependency || 0) + 1;
     delta.patience   = (delta.patience   || 0) + 2;  // 用户认真打字 → 她也耐心
@@ -214,7 +223,7 @@ function computeDelta(userText = '', context = {}) {
   }
 
   // Time-of-day energy
-  const hour = new Date().getHours();
+  const hour = shanghaiHour(context.now || new Date());
   if (hour >= 22 || hour < 7) {
     delta.energy = Math.min((delta.energy || 0), -5);
   }

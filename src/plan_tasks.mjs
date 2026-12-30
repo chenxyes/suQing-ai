@@ -16,6 +16,7 @@
  * Copyright (c) 2026 溪语 AI Contributors. MIT License.
  */
 
+import { goodnightBelongDateKey, shanghaiParts } from './utils/time.mjs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -51,6 +52,7 @@ import {
   getOrRefreshTodaySchedule,
   enterSleep,
   exitSleep,
+  drainMissed, upsertSleepSchedule,
   tryLockSchedule,
 } from './sleep.mjs';
 import { dispatchUrgentGoodnight, dispatchUrgentMorning } from './proactive.mjs';
@@ -61,7 +63,6 @@ import { runDailyMorningOotdTick } from './wardrobe_stylist.mjs';
 import { buildWeekendWardrobeBoomerangHint, normalizePresenceMode } from './date_mode.mjs';
 import { refreshLiveWeatherQuietly } from './utils/weather.mjs';
 
-const TZ = 'Asia/Shanghai';
 const TICK_MS = 60_000;
 const ran = new Set();
 
@@ -79,7 +80,9 @@ export function startPlanTasks() {
 
 async function tick(now = new Date()) {
   refreshLiveWeatherQuietly({ now });
-  const parts = shanghaiParts(now);
+  const clock = shanghaiParts(now);
+  const weekday = new Date(clock.dateKey + 'T00:00:00Z').getUTCDay();
+  const parts = { ...clock, weekday, weekdayLabel: '周' + '日一二三四五六'[weekday] };
   // 00:15 — 先生成昨日日总结，供 00:30 今日日程读取最近约定与上下文
   await runOnce(parts, 'daily-summary', parts.hour === 0 && parts.minute === 15, () => runDaily(parts.dateKey));
   // 00:30 — 为每个 companion 生成今日日程（消费 open_loops 今日约定 + 昨日日总结）
@@ -143,7 +146,7 @@ async function tick(now = new Date()) {
 
   // v1.10.0 sleep tick：每分钟跑（轻量，no LLM）
   try {
-    runSleepTick(now, parts);
+    runSleepTick(now);
   } catch (e) {
     log('warn', `[Sleep] tick failed: ${e.message}`);
   }
@@ -167,22 +170,39 @@ async function tick(now = new Date()) {
 }
 
 // ─── v1.10.0 sleep ─────────────────────────────────────────────────────────
-function runSleepTick(now) {
+export function runSleepTick(now) {
+  const todayKey = shanghaiDateKey(now);
+  const parts = shanghaiParts(now);
   const nowMs = now.getTime();
   const rows = listSleepEnabled();
   for (const row of rows) {
     try {
-      // 重算今日 bed/wake（若已是今天则不动）
+      if (row.today_wake_at && nowMs >= row.today_wake_at) {
+        const needsMorning = row.goodmorning_sent_for_date !== todayKey;
+        // Keep the old wake timestamp visible to proactive morning for five minutes.
+        if (row.is_sleeping && needsMorning && nowMs < row.today_wake_at + 5 * 60_000) continue;
+        if (row.is_sleeping) {
+          if (needsMorning) {
+            dispatchUrgentMorning(row.companion_id)
+              .catch(e => log('warn', '[Sleep] urgent morning failed: ' + e.message));
+          }
+          exitSleep(row.companion_id);
+          drainMissed(row.companion_id);
+        }
+        if (row.woken_today || row.awake_override_until) {
+          upsertSleepSchedule(row.companion_id, { woken_today: 0, awake_override_until: 0 });
+        }
+      }
       const fresh = getOrRefreshTodaySchedule(row.companion_id, nowMs);
       // 0) 到点入睡：now 进入睡眠窗口且还没睡 → enterSleep。睡前晚安由 proactive goodnight
       //    先发（约 bed 前），这里才真正开始拦截，中间留出挽留窗口。
-      if (!fresh.is_sleeping && fresh.today_bed_at && fresh.today_wake_at
+      if (!fresh.is_sleeping && !(Number(fresh.awake_override_until || 0) > nowMs)
+          && fresh.today_bed_at && fresh.today_wake_at
           && nowMs >= fresh.today_bed_at && nowMs < fresh.today_wake_at) {
         // v1.10.24 兜底：proactive 在 23:59 没发出晚安（服务重启 / schedule 跨午夜
         // 等情况）就直接进了 bed_at → 用户感知"没说晚安就睡了"。先 fire-and-forget
         // 紧急补发，再 enterSleep，体感"她说了晚安后入睡"。
-        const todayKey = shanghaiDateKey(now);
-        if (fresh.goodnight_sent_for_date !== todayKey) {
+        if (fresh.goodnight_sent_for_date !== goodnightBelongDateKey(now)) {
           dispatchUrgentGoodnight(row.companion_id)
             .then(r => log('info', `[Sleep] urgent goodnight companion=${row.companion_id} result=${r}`))
             .catch(e => log('warn', `[Sleep] urgent goodnight failed companion=${row.companion_id}: ${e.message}`));
@@ -190,24 +210,7 @@ function runSleepTick(now) {
         enterSleep(row.companion_id, nowMs);
         log('info', `[Sleep] enterSleep at bed_at companion=${row.companion_id}`);
       }
-      // 1) 起床兜底：今天 wake 已过 + 还标记 is_sleeping → 强制 exit
-      //    （proactive morning kind 通常已经 exitSleep；这里救场 proactive 失败/disabled 的情况）
-      if (fresh.is_sleeping && fresh.today_wake_at && nowMs >= fresh.today_wake_at + 5 * 60_000) {
-        // v1.10.29 兜底（对称 goodnight v1.10.24）：proactive morning 没在
-        // [wake-15, wake+120] 内匹配第一条 normal 时不会被抬出，用户起床收不到早安。
-        // 进入 fallback exitSleep 前先 fire-and-forget 紧急补发 morning；
-        // morning hook 自己会 exitSleep + drainMissed + 标 goodmorning_sent_for_date。
-        const todayKey = shanghaiDateKey(now);
-        if (fresh.goodmorning_sent_for_date !== todayKey) {
-          dispatchUrgentMorning(row.companion_id)
-            .then(r => log('info', `[Sleep] urgent morning companion=${row.companion_id} result=${r}`))
-            .catch(e => log('warn', `[Sleep] urgent morning failed companion=${row.companion_id}: ${e.message}`));
-        }
-        exitSleep(row.companion_id);
-        log('info', `[Sleep] fallback exitSleep companion=${row.companion_id} (no morning sent within 5min of wake)`);
-      }
-      // 2) 学习固化：每天 03:40 cron 时尝试（避开高峰）
-      if (now.getHours() === 3 && now.getMinutes() === 40) {
+      if (parts.hour === 3 && parts.minute === 40) {
         tryLockSchedule(row.companion_id, nowMs);
       }
     } catch (e) {
@@ -1010,26 +1013,6 @@ function getSummaryMemoriesInRange(companionId, userId, memoryType, startKey, en
       && String(row.content || '').slice(0, 10) <= endKey)
     .sort((a, b) => String(a.content).localeCompare(String(b.content)))
     .slice(0, limit);
-}
-
-function shanghaiParts(date) {
-  const raw = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
-    timeZone: TZ,
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    weekday: 'short', hour: '2-digit', minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(date).filter(p => p.type !== 'literal').map(p => [p.type, p.value]));
-  const weekdayMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
-  const weekdayLabels = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-  const wd = weekdayMap[raw.weekday];
-  return {
-    dateKey: `${raw.year}-${raw.month}-${raw.day}`,
-    day: Number(raw.day),
-    hour: Number(raw.hour),
-    minute: Number(raw.minute),
-    weekday: wd,
-    weekdayLabel: weekdayLabels[wd],
-  };
 }
 
 function addDays(dateKey, delta) {

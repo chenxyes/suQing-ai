@@ -1,3 +1,4 @@
+import { goodnightBelongDateKey, parseDbTimestampMs, shanghaiHour, shanghaiMinuteOfDay } from './utils/time.mjs';
 import { usesGroundedReplies, generateGroundedReply } from './reply_pipeline.mjs';
 /**
  * 
@@ -68,7 +69,7 @@ import { bumpProactiveHealth, recordTickHeartbeat } from './proactive_health.mjs
 import { getArcProactivePolicy, getArcExpressionContext, buildOliveBranchHint, markOliveBranchSent } from './relationship_arc_runtime.mjs';
 import { tryAchievement } from './achievements.mjs';
 import {
-  getSleepRow, getOrRefreshTodaySchedule, exitSleep,
+  getSleepRow, readSleepWindow, exitSleep,
   drainMissed, upsertSleepSchedule,
 } from './sleep.mjs';
 
@@ -331,12 +332,7 @@ async function tick(now = new Date()) {
 //   3. reminder/confession 等"特殊事件"放宽到 5 分钟（不能因 normal 节流而错过纪念日祝福）
 // v1.19.6 hotfix: 晚安标记的归属日（纯函数，smoke 可回归）。
 // 凌晨 <05:00 发出的晚安属于"昨晚"——否则跨午夜发送会吃掉当晚的晚安。
-export function goodnightBelongDateKey(now = new Date()) {
-  const shHour = (now.getUTCHours() + 8) % 24;
-  return shHour < 5
-    ? shanghaiDateKey(new Date(now.getTime() - 24 * 3600_000))
-    : shanghaiDateKey(now);
-}
+export { goodnightBelongDateKey };
 
 // v1.19.5: morning 是否该降级为 normal（纯函数，smoke 可确定性回归）。
 // 两种"刚醒"穿帮都降级（配额照用，文案不再装刚醒）：
@@ -348,10 +344,9 @@ export function shouldDemoteMorning({ goodmorningSentForDate, todayKey, lastUser
   const alreadySent = !!todayKey && goodmorningSentForDate === todayKey;
   let talkedThisMorning = false;
   if (lastUserReplyAt) {
-    const raw = String(lastUserReplyAt);
-    const ts = new Date(raw.replace(' ', 'T') + (raw.includes('Z') || raw.includes('+') ? '' : 'Z')).getTime();
+    const ts = parseDbTimestampMs(lastUserReplyAt);
     if (Number.isFinite(ts)) {
-      const shHour = (new Date(ts).getUTCHours() + 8) % 24;
+      const shHour = shanghaiHour(ts);
       talkedThisMorning = shanghaiDateKey(new Date(ts)) === todayKey && shHour >= 5;
     }
   }
@@ -391,7 +386,7 @@ async function sendProactiveMessageGuarded(companion, kind, account, opts = {}) 
   // 再发条普通消息反而像诈尸。返回非节流状态，tick 会标 item.sent 作废本条配额。
   if (kind === 'goodnight') {
     try {
-      if (getSleepRow(companion.id)?.goodnight_sent_for_date === shanghaiDateKey()) {
+      if (getSleepRow(companion.id)?.goodnight_sent_for_date === goodnightBelongDateKey()) {
         log('info', `[Proactive] 今晚晚安已发过 → 跳过重复 goodnight companion=${companion.id}`);
         return 'dup';
       }
@@ -551,15 +546,11 @@ function ensureTodaySchedule(companionId, dateKey, minuteNow, startMinute, endMi
   let baselineGoodnight = GOODNIGHT_MINUTE;
   let useSleepBase = false;
   try {
-    const slpRow = getOrRefreshTodaySchedule(companionId);
+    const slpRow = readSleepWindow(companionId);
     if (slpRow && slpRow.enabled && slpRow.today_bed_at && slpRow.today_wake_at) {
       // 把 today_bed_at / today_wake_at 转换为当天的"分钟数"
-      const minOfDay = ts => {
-        const d = new Date(ts + 8 * 3600_000);
-        return d.getUTCHours() * 60 + d.getUTCMinutes();
-      };
-      const bedMin  = minOfDay(slpRow.today_bed_at);
-      const wakeMin = minOfDay(slpRow.today_wake_at);
+      const bedMin  = shanghaiMinuteOfDay(slpRow.today_bed_at);
+      const wakeMin = shanghaiMinuteOfDay(slpRow.today_wake_at);
       // 把基准设为 sleep 表的值；后续不再叠加 ±30 抖（sleep 已经抖过了）
       baselineMorning   = wakeMin;
       // v1.10.1 fix: bedMin < wakeMin 说明入睡在凌晨（跨午夜，如 01:30 睡 / 09:00 起）。
@@ -834,7 +825,7 @@ async function sendProactiveMessage(companion, kind, account, opts = {}) {
   const aff = companion.affection_level || 0;
   // v1.12.1：AI 主动表白只在深夜 22:30 之后——这个点人感情最敏感、最像真人鼓起勇气说出口的时刻
   // v1.20 安全收尾：安全模式（疑似未成年）绝不主动告白
-  const _nowMin = ((new Date().getUTCHours() + 8) % 24) * 60 + new Date().getUTCMinutes();
+  const _nowMin = shanghaiMinuteOfDay();
   if (kind === 'normal'
       && !Number(companion.safe_mode)
       && _arcExpr.arcState === 'normal'      // v1.21: 闹别扭/冷战/修复期绝不主动表白

@@ -26,11 +26,13 @@ services:
     env_file:
       - .env
     environment:
+      - TZ=Asia/Shanghai
       # 容器内固定路径，覆盖 .env 里可能的相对路径
       - DB_PATH=/app/data/bot.db
       - API_PORT=3000
     volumes:
       - ./data:/app/data
+      - ./assets/stickers:/app/assets/stickers
       # 可选：如果你跑过 `npm run ilink:login` 生成了凭据文件，挂进去
       - ./.weixin-credentials.json:/app/.weixin-credentials.json:ro
       # 可选：用户上传的头像、场景照等

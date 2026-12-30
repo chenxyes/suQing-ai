@@ -12,6 +12,7 @@
  * Copyright (c) 2026 溪语 AI Contributors. MIT License.
  */
 
+import { parseDbTimestampMs, shanghaiDateKey } from './utils/time.mjs';
 import { log } from './logger.mjs';
 import {
   getDb,
@@ -23,10 +24,14 @@ import { getEmotionStateWithDefaults } from './emotion_state.mjs';
 import { computeRelationshipStage } from './memory.mjs';
 
 // ─── 构造"她解封时的感想" prompt ─────────────────────────────────────────
-function buildReactionPrompt(companion, capsule, emotion, stage) {
-  const createdHuman = new Date(capsule.created_at * 1000).toISOString().slice(0, 10);
-  const elapsedDays = Math.floor((Date.now() / 1000 - capsule.created_at) / 86400);
-  const elapsedHint = elapsedDays >= 365 ? `${Math.floor(elapsedDays / 365)} 年`
+export function buildReactionPrompt(companion, capsule, emotion, stage) {
+  const raw = capsule.created_at;
+  const epoch = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw;
+  const createdMs = Number.isFinite(epoch) && Math.abs(epoch) < 1e11 ? epoch * 1000 : parseDbTimestampMs(epoch);
+  const createdHuman = Number.isFinite(createdMs) ? shanghaiDateKey(createdMs) : '某天';
+  const elapsedDays = Math.floor((Date.now() - createdMs) / 86400000);
+  const elapsedHint = !Number.isFinite(elapsedDays) ? '一段时间'
+                    : elapsedDays >= 365 ? `${Math.floor(elapsedDays / 365)} 年`
                     : elapsedDays >= 30 ? `${Math.floor(elapsedDays / 30)} 个月`
                     : elapsedDays >= 7 ? `${Math.floor(elapsedDays / 7)} 周`
                     : `${elapsedDays} 天`;

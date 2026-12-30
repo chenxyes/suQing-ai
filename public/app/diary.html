@@ -233,14 +233,12 @@ async function loadRelationalDiary(reset) {
   loadMoreBtn.classList.add('hidden');  // 反向日记一次性加载
 
   // 顶部加一个"重新生成今天的"按钮
-  const todayKey = (() => {
-    const d = new Date();
-    return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
-  })();
-  const yesterdayKey = (() => {
-    const d = new Date(); d.setDate(d.getDate() - 1);
-    return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
-  })();
+  const dayFormatter = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  });
+  const nowMs = Date.now();
+  const todayKey = dayFormatter.format(nowMs);
+  const yesterdayKey = dayFormatter.format(nowMs - 86400000);
   const headerCard = document.createElement('div');
   headerCard.className = 'bg-sakura-soft/40 rounded-2xl p-4 text-[13px] mb-3';
   headerCard.innerHTML = `

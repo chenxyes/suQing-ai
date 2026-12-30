@@ -11,6 +11,7 @@
 // （refreshLifeState 搭 00:30 日程批便车，不新增定时器）。fail-open，绝不阻断主链路。
 // ════════════════════════════════════════════════════════════════════════════
 
+import { shanghaiDayNumber, parseDbTimestampMs } from './utils/time.mjs';
 import { log } from './logger.mjs';
 import { getActiveLifeStates, setLifeStatePhase, resolveLifeState, insertLifeState } from './db.mjs';
 
@@ -77,7 +78,7 @@ export function periodCycleFor(companionId) {
 /** 今天在周期里的 dayIndex + 是否在 period 窗口（pms 前导 + 经期）+ 当前 phase。 */
 export function periodWindowToday(companionId, nowMs = Date.now()) {
   const { cycleLength, phaseOffset } = periodCycleFor(companionId);
-  const daysSinceEpoch = Math.floor(nowMs / 86400000);
+  const daysSinceEpoch = shanghaiDayNumber(nowMs);
   const dayIndex = (((daysSinceEpoch + phaseOffset) % cycleLength) + cycleLength) % cycleLength;
   const windowLen = PERIOD_PMS_DAYS + PERIOD_DURATION_DAYS;
   const active = dayIndex < windowLen;
@@ -97,7 +98,7 @@ export function phaseForElapsed(kind, startedAtMs, expectedEndMs, nowMs) {
   const cfg = LIFE_KIND_CONFIG[kind];
   if (!cfg) return null;
   if (kind === 'period') {
-    const dayInWindow = Math.floor((nowMs - startedAtMs) / 86400000);
+    const dayInWindow = shanghaiDayNumber(nowMs) - shanghaiDayNumber(startedAtMs);
     if (dayInWindow < PERIOD_PMS_DAYS) return 'premenstrual';
     if (dayInWindow < PERIOD_PMS_DAYS + PERIOD_DURATION_DAYS - 1) return 'menstrual';
     return 'recovering';
@@ -129,8 +130,8 @@ export function getActivePeriodContext(companion, nowMs = Date.now()) {
   if (!p) return null;
   // 双保险：若该 companion 现在已不符成年门控（safe_mode 后开/改龄），即便存档案也不让 period 影响情绪。
   const safeModeBlocked = (companion && typeof companion === 'object') ? !isPeriodAllowed(companion) : false;
-  const startedMs = Date.parse(p.started_at);
-  const phaseDayIndex = Number.isFinite(startedMs) ? Math.floor((nowMs - startedMs) / 86400000) : 0;
+  const startedMs = parseDbTimestampMs(p.started_at);
+  const phaseDayIndex = Number.isFinite(startedMs) ? shanghaiDayNumber(nowMs) - shanghaiDayNumber(startedMs) : 0;
   const dayIndex = periodWindowToday(companionId, nowMs).dayIndex;
   const heavyWindow = !safeModeBlocked && p.phase === 'menstrual'
     && (phaseDayIndex - PERIOD_PMS_DAYS) >= 0 && (phaseDayIndex - PERIOD_PMS_DAYS) < PERIOD_HEAVY_DAYS;
@@ -156,8 +157,8 @@ export function tickLifeState(states, nowMs = Date.now()) {
   const resolve = [];
   for (const s of (Array.isArray(states) ? states : [])) {
     if (!s || s.status !== 'active') continue;
-    const startedMs = Date.parse(s.started_at);
-    const endMs = s.expected_end_at ? Date.parse(s.expected_end_at) : NaN;
+    const startedMs = parseDbTimestampMs(s.started_at);
+    const endMs = s.expected_end_at ? parseDbTimestampMs(s.expected_end_at) : NaN;
     // 到点结束：康复基线是常态（健康才是默认，§2.2）——period 的 next_onset 续期 = L2。
     if (Number.isFinite(endMs) && nowMs >= endMs) { resolve.push(s.id); continue; }
     if (Number.isFinite(startedMs) && Number.isFinite(endMs)) {

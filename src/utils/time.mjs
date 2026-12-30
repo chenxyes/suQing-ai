@@ -50,3 +50,32 @@ export function parseDbTimestampMs(raw) {
   if (!isValidCalendarYmd(value.slice(0, 10))) return NaN;
   return Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value) ? value : value + 'Z');
 }
+
+export function shanghaiMinuteOfDay(date = new Date()) {
+  const p = shanghaiParts(date);
+  return p.hour * 60 + p.minute;
+}
+
+export function shanghaiHour(date = new Date()) {
+  return shanghaiParts(date).hour;
+}
+
+export function goodnightBelongDateKey(date = new Date()) {
+  const p = shanghaiParts(date);
+  return p.hour < 5 ? addDaysShanghai(p.dateKey, -1) : p.dateKey;
+}
+
+export function shanghaiTimestampForHHMM(hhmm, dateKey) {
+  if (typeof hhmm !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(hhmm) || !isValidCalendarYmd(dateKey)) {
+    throw new RangeError('Expected HH:MM and YYYY-MM-DD');
+  }
+  const [year, month, day] = dateKey.split('-').map(Number);
+  const [hour, minute] = hhmm.split(':').map(Number);
+  // Date.UTC maps years 0..99 to 1900..1999.
+  if (year < 100) return Date.parse(dateKey + 'T' + hhmm + ':00+08:00');
+  return Date.UTC(year, month - 1, day, hour, minute, 0) - 8 * 3600_000;
+}
+
+export function shanghaiDayNumber(date = new Date()) {
+  return Math.floor(Date.parse(shanghaiDateKey(date) + 'T00:00:00Z') / 86400000);
+}

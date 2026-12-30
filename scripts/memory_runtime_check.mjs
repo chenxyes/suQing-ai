@@ -1,3 +1,4 @@
+import { shanghaiMinuteOfDay } from '../src/utils/time.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import vm from 'node:vm';
@@ -65,6 +66,7 @@ async function execute(kind, f, { probe = false, provider = 'ok', crisis = 'none
   cooled = [], windowOpen = true, throwBeforeGeneration = false, source = sections[kind] } = {}) {
   const events = [], generated = [], prompts = [], query = '周末骑车';
   const sandbox = {
+    shanghaiMinuteOfDay,
     ...behavior, usesGroundedReplies, availabilityWindowForReply,
     console, Set, Date, companion: f.companion, userText: query, text: query, probe,
     ctx: {}, msg: { fromUser: 'synthetic-runtime' }, botId: 'fixture', userParts: null,
