@@ -29,7 +29,7 @@ const unanswered = id => sql.prepare('SELECT proactive_unanswered AS n FROM comp
 
 test('Shanghai midnight, leap years and timestamp formats', () => {
   const ms = Date.parse('2024-02-28T16:00:00Z');
-  for (const raw of [ms, '2024-02-28 16:00:00', '2024-02-28T16:00:00Z', '2024-02-29T00:00:00+08:00']) {
+  for (const raw of [ms, '2024-02-28 16:00:00', '2024-02-28T16:00:00Z', '2024-02-29T00:00:00+08:00', '2024-02-29T00:00:00+0800']) {
     assert.equal(parseDbTimestampMs(raw), ms);
   }
   for (const raw of [null, {}, Infinity, 'bad']) assert.ok(Number.isNaN(parseDbTimestampMs(raw)));
@@ -44,6 +44,14 @@ test('Shanghai midnight, leap years and timestamp formats', () => {
     assert.throws(() => create(1, { date }), { code: 'VALIDATION' });
   }
   assert.throws(() => create(1, { source_kind: 'other' }), { code: 'VALIDATION' });
+});
+
+test('trim padded dates before calendar validation on create and update', () => {
+  const id = companion();
+  const row = create(id, { date: ' 2026-12-30 ' });
+  assert.equal(row.date, '2026-12-30');
+  assert.equal(db.updateReminder(id, row.id, { date: ' 2026-12-31 ' }).date, '2026-12-31');
+  assert.throws(() => create(id, { date: ' 2026-02-31 ' }), { code: 'VALIDATION' });
 });
 
 test('milestones use Shanghai creation date, skip past dates and tag system rows', () => {
@@ -120,8 +128,10 @@ test('one dispatch, per-version backoff, no throttle penalty and partial confirm
   const second = create(id);
   const first = create(id);
   const attempts = [];
-  const outcomes = ['throttled', 'inflight', 'failed', 'partial', 'sent'];
+  let nowMs = 1_000;
+  const outcomes = ['throttled', 'inflight', 'failed', 'partial', 'failed', 'sent'];
   const run = vm.runInNewContext(section('const _reminderBackoffUntil', 'async function tick(') + 'dispatchDueReminder', {
+    Date: { now: () => nowMs },
     getDueReminders: db.getDueReminders, markRemindersTriggered: db.markRemindersTriggered,
     sendProactiveMessageGuarded(c, kind, account, opts) {
       assert.equal(kind, 'reminder');
@@ -133,6 +143,12 @@ test('one dispatch, per-version backoff, no throttle penalty and partial confirm
   for (let i = 0; i < 4; i++) await run({ id }, {}, today);
   assert.deepEqual(attempts, [first.id, first.id, first.id, second.id]);
   assert.deepEqual(db.getDueReminders(id), [first]);
+  nowMs += 15 * 60_000 - 1;
+  await run({ id }, {}, today);
+  assert.equal(attempts.length, 4);
+  nowMs++;
+  await run({ id }, {}, today);
+  assert.equal(attempts[4], first.id, 'direct dispatch retries exactly at expiry without tick cleanup');
   db.updateReminder(id, first.id, { title: 'new version' });
   await run({ id }, {}, today);
   assert.equal(db.getDueReminders(id).length, 0);

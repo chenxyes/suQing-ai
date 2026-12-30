@@ -6395,7 +6395,7 @@ function buildReminderFields(data, { partial = false } = {}) {
   }
 
   if (!partial || data.date !== undefined) {
-    const date = data.date;
+    const date = typeof data.date === 'string' ? data.date.trim() : data.date;
     if (!isValidCalendarYmd(date)) {
       throw Object.assign(new Error('date 必须是 YYYY-MM-DD'), { code: 'VALIDATION' });
     }

@@ -169,7 +169,8 @@ const _reminderBackoffUntil = new Map();
 
 async function dispatchDueReminder(companion, account, dateKey) {
   const key = r => `${companion.id}:${r.id}:${r.version ?? 1}`;
-  const reminder = getDueReminders(companion.id, dateKey).find(r => !_reminderBackoffUntil.has(key(r)));
+  const nowMs = Date.now();
+  const reminder = getDueReminders(companion.id, dateKey).find(r => (_reminderBackoffUntil.get(key(r)) || 0) <= nowMs);
   if (!reminder) return;
 
   const result = await sendProactiveMessageGuarded(companion, 'reminder', account, { reminders: [reminder] });
