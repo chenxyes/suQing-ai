@@ -5158,11 +5158,28 @@ export function touchRecalledMemories(companionId,userId,ids) {
   })();
 }
 
+function cleanupEventGraphForMemories(db, companionId, memoryIds = null) {
+  if (memoryIds === null) {
+    db.prepare('DELETE FROM memory_relations WHERE companion_id = ?').run(companionId);
+    db.prepare('DELETE FROM memory_entities WHERE companion_id = ?').run(companionId);
+    return;
+  }
+  if (!memoryIds.length) return;
+  const placeholders = memoryIds.map(() => '?').join(',');
+  db.prepare(`DELETE FROM memory_relations WHERE companion_id = ? AND evidence_memory_id IN (${placeholders})`)
+    .run(companionId, ...memoryIds);
+  db.prepare(`DELETE FROM memory_entities WHERE companion_id = ? AND id NOT IN (
+    SELECT source_entity_id FROM memory_relations WHERE companion_id = ?
+    UNION SELECT target_entity_id FROM memory_relations WHERE companion_id = ?
+  )`).run(companionId, companionId, companionId);
+}
+
 export function deleteMemory(memoryId, companionId) {
   const db = getDb();
   return db.transaction(() => {
     const row = db.prepare('SELECT user_id, memory_evidence, memory_origin FROM companion_memories WHERE id=? AND companion_id=?').get(memoryId,companionId);
     if (!row) return 0;
+    cleanupEventGraphForMemories(db, companionId, [memoryId]);
     const result = db.prepare('DELETE FROM companion_memories WHERE id=? AND companion_id=?').run(memoryId,companionId);
     recordMemoryRevocation(companionId,row.user_id,{ mode: 'single_item', sourceId: memoryId, preRevokeEvidence: row.memory_evidence, preRevokeOrigin: row.memory_origin });
     return result.changes;
@@ -5174,6 +5191,7 @@ export function clearMemories(companionId, userId) {
     const result = getDb().prepare('DELETE FROM companion_memories WHERE companion_id=? AND user_id=?').run(companionId,userId);
     // An explicit clear also cancels generation that has not saved its first row.
     if (result.changes || getDb().prepare('SELECT 1 FROM companions WHERE id=? AND user_id=?').get(companionId,userId)) {
+      cleanupEventGraphForMemories(getDb(), companionId);
       recordMemoryRevocation(companionId,userId,{ mode: 'clear_all' });
     }
     return result.changes;
@@ -5186,6 +5204,7 @@ export function softClearMemories(companionId,userId) {
       WHERE companion_id=? AND user_id=? AND COALESCE(memory_status,'active')!='deleted'`)
       .run(new Date().toISOString(),companionId,userId);
     if (result.changes || getDb().prepare('SELECT 1 FROM companions WHERE id=? AND user_id=?').get(companionId,userId)) {
+      cleanupEventGraphForMemories(getDb(), companionId);
       recordMemoryRevocation(companionId,userId,{ mode: 'clear_all' });
     }
     return result.changes;
@@ -7385,7 +7404,11 @@ export function patchMemory(memoryId, companionId, fields, { expectedRecallRevis
       db.prepare('UPDATE companion_memories SET source_recall_revision=? WHERE id=? AND companion_id=?')
         .run(getMemoryRecallBarrier(companionId,previous.user_id).summary_revision,memoryId,companionId);
     }
-    return db.prepare('SELECT * FROM companion_memories WHERE id=? AND companion_id=?').get(memoryId,companionId);
+    const updated = db.prepare('SELECT * FROM companion_memories WHERE id=? AND companion_id=?').get(memoryId,companionId);
+    if (!isMemoryRecallable(updated) || updated.sensitive_flag || updated.do_not_mention || updated.memory_status !== 'active') {
+      cleanupEventGraphForMemories(db, companionId, [memoryId]);
+    }
+    return updated;
   })();
 }
 

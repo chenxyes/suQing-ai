@@ -42,14 +42,17 @@ function _getTaboos(companionId) {
 }
 
 /** 事件后用户入站消息轮数（hurt 自然消化 / 伤了又晾 判定用）。取不到给 1（中性：两边都不触发） */
-function _countInboundSince(wechatUserId, botId, sinceIso) {
-  if (!wechatUserId || !botId || !sinceIso) return 1;
+function _countInboundSince(companionId, wechatUserId, botId, sinceIso) {
+  if ((!companionId && !wechatUserId) || !sinceIso) return 1;
+  const sinceSql = String(sinceIso).replace(' ', 'T');
   try {
-    const r = getDb().prepare(`
-      SELECT COUNT(*) AS n FROM wechat_messages
-      WHERE from_user = ? AND direction = 'in' AND datetime(created_at) > datetime(?)
-    `).get(wechatUserId, String(sinceIso).replace(' ', 'T'));
-    return r?.n ?? 1;
+    const wxCount = wechatUserId ? getDb().prepare(`SELECT COUNT(*) AS n FROM wechat_messages
+      WHERE from_user = ? AND direction = 'in' AND datetime(created_at) > datetime(?)`)
+      .get(wechatUserId, sinceSql).n : 0;
+    const turnCount = companionId ? getDb().prepare(`SELECT COUNT(*) AS n FROM companion_conversation_turns
+      WHERE companion_id = ? AND role = 'user' AND COALESCE(synthetic, 0) = 0
+        AND datetime(created_at) > datetime(?)`).get(companionId, sinceSql).n : 0;
+    return Math.max(wxCount, turnCount);
   } catch { return 1; }
 }
 
@@ -115,7 +118,7 @@ function evaluateTimeTick(companion, now) {
   const openEvent = getOpenRelationshipEvent(companion.id);
   const neglectStage = getNeglectStage(companion.last_user_reply_at, companion.attachment_style);
   const interactions = openEvent
-    ? _countInboundSince(companion.wechat_user_id, companion.bot_id, openEvent.created_at)
+    ? _countInboundSince(companion.id, companion.wechat_user_id, companion.bot_id, openEvent.created_at)
     : 1;
   const r = tickArcOnTime({
     state: arc_state, stateChangedAt: arc_state_changed_at, style: companion.attachment_style,
@@ -322,18 +325,25 @@ export function buildOliveBranchHint(arcState, category) {
 
 /**
  * 时间批：搭 plan_tasks 30 分钟批的便车（与 runEmotionRecalcBatch 同节奏，不新增定时器）。
- * 只跑活跃绑定的 companion（与情绪批同口径）。
+ * 覆盖活跃微信绑定、网页账号和仍有未结束关系弧的角色。
  */
 export function runArcTimeTickBatch() {
   let updated = 0, skipped = 0, errors = 0, total = 0;
   try {
-    const rows = getDb().prepare(`
+    // 当前 schema 的账号归属在 companions，兼容另有 users.account_id 的数据库。
+    const db = getDb();
+    const hasUserAccount = db.pragma('table_info(users)').some(column => column.name === 'account_id');
+    const rows = db.prepare(`
       SELECT c.id, c.user_id, c.bot_id, c.last_user_reply_at, c.attachment_style, c.safe_mode,
-             c.arc_state, u.wechat_user_id
+             c.arc_state, COALESCE(wa.wechat_user_id, u.wechat_user_id) AS wechat_user_id
       FROM companions c
-      JOIN users u ON u.id = c.user_id
-      JOIN wechat_accounts wa ON wa.wechat_user_id = u.wechat_user_id AND wa.bot_id = c.bot_id
-      WHERE wa.is_active = 1
+      LEFT JOIN users u ON u.id = c.user_id
+      LEFT JOIN wechat_accounts wa ON wa.wechat_user_id = u.wechat_user_id AND wa.bot_id = c.bot_id
+        AND wa.is_active = 1
+      WHERE wa.is_active = 1 OR c.owner_account_id IS NOT NULL
+        ${hasUserAccount ? "OR u.account_id IS NOT NULL" : ""}
+        OR COALESCE(c.arc_state, 'normal') != 'normal'
+      GROUP BY c.id
     `).all();
     total = rows.length;
     for (const row of rows) {

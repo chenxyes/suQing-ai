@@ -581,7 +581,7 @@ function redactSecretPatterns(text) {
 function companionSummary(companion) {
   if (!companion) return null;
   const db = getDb();
-  const memoryCount = db.prepare('SELECT COUNT(*) as n FROM companion_memories WHERE companion_id = ?').get(companion.id)?.n ?? 0;
+  const memoryCount = db.prepare("SELECT COUNT(*) as n FROM companion_memories WHERE companion_id = ? AND COALESCE(memory_status, 'active') = 'active'").get(companion.id)?.n ?? 0;
   return {
     id: companion.id,
     name: fallbackText(companion.name, '溪语'),
@@ -3247,7 +3247,7 @@ router.get('/companions/:id/status', requireAuth, (req, res) => {
   const win = (botId && c.wechat_user_id)
     ? getContextTokenWindowStatus(botId, c.wechat_user_id)
     : { open: false, expiresAt: null };
-  const memCount = db.prepare('SELECT COUNT(*) as n FROM companion_memories WHERE companion_id = ?').get(id)?.n ?? 0;
+  const memCount = db.prepare("SELECT COUNT(*) as n FROM companion_memories WHERE companion_id = ? AND COALESCE(memory_status, 'active') = 'active'").get(id)?.n ?? 0;
   return ok(res, {
     name:               c.name,
     current_mood:       c.current_mood,

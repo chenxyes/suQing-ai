@@ -33,9 +33,8 @@ const BLOCK_PATTERNS = [
   /(?:token|secret|api[_-]?key)\s*[:：=]\s*[a-zA-Z0-9_-]{16,}/i,
   // 验证码句式
   /(?:验证码|captcha|otp)\s*(?:是|为|[:：=])\s*\d{4,8}/i,
-  // 自伤方法寻求 / 未成年+性（继承自 memory_v2 原清单）
+  // 自伤方法寻求（继承自 memory_v2 原清单）
   /(?:想自杀|去死|了结生命|结束生命).*(?:方法|怎么|如何|用什么)/,
-  /(?:未成年|小学生|初中生|高中生|\d{1,2}岁).*(?:性|裸|色情)/,
 ];
 
 // 身份证 GB11643 末位校验（避免把 18 位订单号误杀）
@@ -75,13 +74,20 @@ function containsValidCard(text) {
   return false;
 }
 
-/**
- * false = 该文本含绝不入库级敏感信息，调用方应整条放弃存储。
- */
+function containsMinorSexualContent(text) {
+  if (!/(?:色情|裸照|裸体|全裸|半裸|露点|约炮|做爱|性交|性爱|性行为|性器官|性侵|猥亵|情色|黄色网站|黄片|涩图|色图|成人视频|黄图)/.test(text)) return false;
+  if (/(?:未成年|小学生|初中生|高中生|幼女|幼童|儿童|少男|少女)/.test(text)) return true;
+  for (const m of text.matchAll(/(?<!\d)(\d{1,2})\s*岁/g)) {
+    if (Number(m[1]) < 18) return true;
+  }
+  return false;
+}
+
+/** false = 该文本含绝不入库级敏感信息，调用方应整条放弃存储。 */
 export function shouldStoreMemory(text) {
   const t = String(text || '');
   if (!t) return true;
-  if (BLOCK_PATTERNS.some(re => re.test(t))) return false;
+  if (containsMinorSexualContent(t) || BLOCK_PATTERNS.some(re => re.test(t))) return false;
   if (containsValidId(t)) return false;
   if (containsValidCard(t)) return false;
   return true;

@@ -35,13 +35,18 @@ function safeMetadataText(value) {
   try { return JSON.stringify(safeMetadata(parse(value))); }
   catch { return privateText(String(value)) ? JSON.stringify({ redacted: true }) : String(value); }
 }
+function sanitizeExportText(text, fallback = '[已脱敏:敏感内容]') {
+  const filtered = filterForStorage(text);
+  return filtered.store ? filtered.text : fallback;
+}
+
 function safeEvidenceText(value) {
   if (value == null) return null;
   try {
     const items = parse(value);
     if (!Array.isArray(items)) return safeMetadataText(value);
     return JSON.stringify(items.map(item => item && typeof item === 'object'
-      ? { turn_id: item.turn_id, ...(['user', 'assistant'].includes(item.role) ? { role: item.role } : {}), quote: item.quote }
+      ? { turn_id: item.turn_id, ...(['user', 'assistant'].includes(item.role) ? { role: item.role } : {}), quote: typeof item.quote === 'string' ? sanitizeExportText(item.quote) : item.quote }
       : null));
   } catch { return safeMetadataText(value); }
 }
@@ -96,7 +101,11 @@ export function readMemoryTransfer(db, companionId) {
     for (;;) {
       const batch = turnPage.all(companionId, after);
       if (!batch.length) break;
-      turns.push(...batch);
+      for (const turn of batch) {
+        turn.content = sanitizeExportText(turn.content);
+        if (turn.topic != null) turn.topic = sanitizeExportText(turn.topic);
+        turns.push(turn);
+      }
       after = batch.at(-1).id;
     }
   }

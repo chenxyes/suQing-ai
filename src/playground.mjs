@@ -238,6 +238,7 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
     ? { from: celebration?.from, to: celebration?.to, confession } : null;
   const _taught = !probe ? detectTeaching(text) : [];
   for (const item of _taught) upsertShaping({ companionId: companion.id, ...item, rawMsg: text });
+  const shapingConfirmHint = _taught.length ? buildShapingConfirmHint(_taught) : '';
   const shapingHint = buildShapingPromptHint(listShaping(companion.id), { expressionOnly: grounded });
 
   let wardrobeNote = '';
@@ -293,7 +294,6 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
     const longTermDigest = await buildLongTermDigest(companion.id, companion.user_id, { isPro: true });
     const stickerHint = buildStickerPromptHint(!!companion.sticker_reply_enabled && hasStickers());
     const missingLevel = getMissingLevel(emotionState, companion.last_user_reply_at);
-    const shapingConfirmHint = buildShapingConfirmHint(_taught);
     let worksHint = '', openLoopsHint = '';
     try { worksHint = buildWorksPromptHint(getActiveCurrentWorks(companion.id)); } catch {}
     try { openLoopsHint = buildOpenLoopsHint(companion.id); } catch {}
@@ -347,7 +347,9 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
       const result = await generateGroundedReply({
         companion, userText: text, history,
         memories, userProfile, behaviorPlan, arcState: arcCtx.arcState, probe, channel: 'web',
-        personaFacts, preferences, dailySchedule, shapingHint, wardrobeHint, presenceHint, dateModeHint,
+        personaFacts, preferences, dailySchedule,
+        shapingHint: [shapingConfirmHint, shapingHint].filter(Boolean).join("\n"),
+        wardrobeHint, presenceHint, dateModeHint,
         dateSession: dateOutcome?.activeSession || null, relationshipEvent, photoState, inboundPhotoIdentity,
       });
       return result.reply;

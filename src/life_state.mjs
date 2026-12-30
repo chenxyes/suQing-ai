@@ -11,7 +11,7 @@
 // （refreshLifeState 搭 00:30 日程批便车，不新增定时器）。fail-open，绝不阻断主链路。
 // ════════════════════════════════════════════════════════════════════════════
 
-import { shanghaiDayNumber, parseDbTimestampMs } from './utils/time.mjs';
+import { shanghaiDateKey, shanghaiTimestampForHHMM, shanghaiDayNumber, parseDbTimestampMs } from './utils/time.mjs';
 import { log } from './logger.mjs';
 import { getActiveLifeStates, setLifeStatePhase, resolveLifeState, insertLifeState } from './db.mjs';
 
@@ -160,7 +160,11 @@ export function tickLifeState(states, nowMs = Date.now()) {
     const startedMs = parseDbTimestampMs(s.started_at);
     const endMs = s.expected_end_at ? parseDbTimestampMs(s.expected_end_at) : NaN;
     // 到点结束：康复基线是常态（健康才是默认，§2.2）——period 的 next_onset 续期 = L2。
-    if (Number.isFinite(endMs) && nowMs >= endMs) { resolve.push(s.id); continue; }
+    if (Number.isFinite(endMs) && (nowMs >= endMs ||
+        (s.kind === 'period' && shanghaiDayNumber(nowMs) >= shanghaiDayNumber(endMs)))) {
+      resolve.push(s.id);
+      continue;
+    }
     if (Number.isFinite(startedMs) && Number.isFinite(endMs)) {
       const want = phaseForElapsed(s.kind, startedMs, endMs, nowMs);
       if (want && want !== s.phase) advance.push({ id: s.id, phase: want });
@@ -186,7 +190,8 @@ export function refreshLifeState(companion, nowMs = Date.now()) {
       if (win.active) {
         const existing = getActiveLifeStates(companionId);
         if (!existing.some(s => s.kind === 'period')) {
-          const startMs = nowMs - win.dayIndex * 86400000;     // 锚到窗口起点（premenstrual day0），漏跑也对
+          const todayStartMs = shanghaiTimestampForHHMM('00:00', shanghaiDateKey(nowMs));
+          const startMs = todayStartMs - win.dayIndex * 86400000;
           const endMs = startMs + win.windowLen * 86400000;
           insertLifeState(companionId, { kind: 'period', phase: win.phase, startedAt: _iso(startMs), expectedEndAt: _iso(endMs) });
           onset = 1;
