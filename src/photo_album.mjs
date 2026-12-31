@@ -1,14 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import path from 'node:path';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import sharp from 'sharp';
 import {
   createAlbumPhotoJob, supersedeActiveAlbumJobsAndCreate, getActiveGeneratingAlbumJob,
   markAlbumPhotoReady, markAlbumPhotoFailed, markInterruptedAlbumJobsUnknown, getAlbumPhotoById,
   getActiveWechatBinding, createPhotoDelivery, updatePhotoDeliveryStatus, markHerPromiseDelivered,
   hasAcceptedDelivery, insertPhotoLog, saveMessage, markPhotoSent,
+  listAlbumFileAndR2Index, findAlbumPhotoByLegacyKey, upsertLegacyAlbumPhoto, deleteAlbumPhotoById,
+  getDeletedLegacyPhotoNames, backfillLegacyAlbumPhotoR2, hasAnyAlbumPhotoByR2Key,
+  listPhotoLogs,
 } from './db.mjs';
-import { deleteAsset, readAssetBuffer } from './storage.mjs';
+import { deleteAsset, isR2Configured, mimeFromFilename, mirrorBufferToR2Quietly, readAssetBuffer } from './storage.mjs';
 import { uploadFile } from './media.mjs';
 import { sendMessageItemDetailed } from './ilink.mjs';
 import { log } from './logger.mjs';
@@ -263,4 +267,414 @@ async function executeJob(photo, { generate, onProgress, ctx, contextToken, deps
       })
     : null;
   return { photo: ready, result, delivery };
+}
+
+const LEGACY_IMAGE_EXT_RE = /\.(png|jpe?g|webp)$/i;
+const LEGACY_NO_FACE_SHOT_MODES = new Set(['SCENERY', 'ACTIVITY_POV']);
+const LEGACY_NO_FACE_CATEGORIES = new Set(['sky', 'food', 'trophy', 'thought_of_you', 'activity_pov']);
+
+export function classifyAlbumCategory(row) {
+  if (String(row?.request_id || '').startsWith('legacy:')) return 'legacy';
+  if (['wardrobe_tryon', 'today_ootd', 'delivery_unbox'].includes(row?.kind)) return 'wardrobe';
+  if (row?.kind === 'scenery') return 'scenery';
+  if (row?.kind === 'date_photo') return 'date';
+  return 'selfie';
+}
+
+export function resolveVisualRootsForCompanion(companionId) {
+  const cid = String(companionId || '').trim();
+  if (!/^\d+$/.test(cid)) return [];
+  const roots = [
+    path.resolve(process.env.PHOTO_VISUAL_IDENTITY_DIR || path.join(process.cwd(), 'data', 'companion_visuals'), cid),
+    path.resolve(process.cwd(), 'data', 'companion_visuals', cid),
+  ];
+  if (process.env.XIYU_DATA_DIR) {
+    roots.push(path.resolve(process.env.XIYU_DATA_DIR, 'companion_visuals', cid));
+  }
+  return [...new Set(roots)];
+}
+
+export function isSafeCompanionFilePath(companionId, filePath) {
+  if (!filePath || typeof filePath !== 'string') return false;
+  const roots = resolveVisualRootsForCompanion(companionId);
+  if (!roots.length) return false;
+  const resolved = path.resolve(filePath);
+  return roots.some(root => resolved.startsWith(root + path.sep));
+}
+
+export function resolveSafeAlbumFilePath(companionId, filePath) {
+  if (!isSafeCompanionFilePath(companionId, filePath)) return null;
+  const resolved = path.resolve(filePath);
+  try {
+    return statSync(resolved).isFile() ? resolved : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function readAlbumPhotoBuffer(photo, deps = {}) {
+  if (!photo) return null;
+  const safePath = resolveSafeAlbumFilePath(photo.companion_id, photo.file_path);
+  if (safePath) {
+    try {
+      const buffer = await readFile(safePath);
+      if (buffer?.length) {
+        return {
+          buffer,
+          contentType: mimeFromFilename(safePath),
+          fileName: path.basename(safePath),
+        };
+      }
+    } catch (e) {
+      if (e.code && e.code !== 'ENOENT') throw e;
+    }
+  }
+  if (!photo.r2_key) return null;
+  try {
+    const asset = await (deps.readAssetBuffer || readAssetBuffer)('r2://' + photo.r2_key);
+    if (!asset?.buffer?.length) return null;
+    return {
+      buffer: asset.buffer,
+      contentType: asset.contentType || mimeFromFilename(photo.r2_key),
+      fileName: path.basename(photo.r2_key),
+    };
+  } catch (e) {
+    if (e.message === 'R2 GET HTTP 404') return null;
+    throw e;
+  }
+}
+
+export const ALBUM_BATCH_DELETE_MAX = 100;
+const isIncompleteCleanupStatus = status => status === 'failed' || status === 'skipped_unconfigured' || status === 'skipped_unsafe';
+
+export async function deleteAlbumPhotoWithAssets(companionId, photoId, deps = {}) {
+  const result = (deps.deleteAlbumPhotoById || deleteAlbumPhotoById)(companionId, photoId);
+  if (!result) return null;
+
+  const delAsset = deps.deleteAsset || deleteAsset;
+  const fileExistsFn = deps.existsSync || existsSync;
+  const r2ConfiguredFn = deps.isR2Configured || isR2Configured;
+
+  let deletedLocal = false;
+  let localStatus = 'none';
+  if (result.photo.file_path) {
+    if (result.sharedLocal) {
+      localStatus = 'preserved_shared';
+    } else if (!result.localPathToDelete || !isSafeCompanionFilePath(companionId, result.localPathToDelete)) {
+      localStatus = 'skipped_unsafe';
+    } else if (!fileExistsFn(result.localPathToDelete)) {
+      localStatus = 'not_found';
+    } else {
+      try {
+        deletedLocal = Boolean(await delAsset(result.localPathToDelete));
+        localStatus = deletedLocal ? 'deleted' : 'failed';
+      } catch (e) {
+        deletedLocal = false;
+        localStatus = 'failed';
+        log('warn', `[Album] local asset delete failed photo=${result.photo.id}: ${e.message}`);
+      }
+      if (localStatus === 'failed') {
+        log('warn', `[Album] local asset delete returned false photo=${result.photo.id}`);
+      }
+    }
+  }
+
+  let deletedR2 = false;
+  let r2Status = 'none';
+  const cleanR2Key = String(result.r2KeyToDelete || '').replace(/^\/+/, '');
+  if (result.photo.r2_key) {
+    if (result.sharedR2) {
+      r2Status = 'preserved_shared';
+    } else if (!cleanR2Key || !cleanR2Key.startsWith(`companions/${companionId}/`)) {
+      r2Status = 'skipped_unsafe';
+    } else if (!r2ConfiguredFn()) {
+      r2Status = 'skipped_unconfigured';
+    } else {
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          if (await delAsset('r2://' + cleanR2Key)) {
+            deletedR2 = true;
+            break;
+          }
+        } catch (e) {
+          log('warn', `[Album] r2 delete attempt ${attempt}/2 failed photo=${result.photo.id}: ${e.message}`);
+        }
+      }
+      r2Status = deletedR2 ? 'deleted' : 'failed';
+    }
+  }
+
+  return {
+    deleted: true,
+    photoId: result.photo.id,
+    deletedLocal,
+    deletedR2,
+    localStatus,
+    r2Status,
+    cleanupPartial: isIncompleteCleanupStatus(localStatus) || isIncompleteCleanupStatus(r2Status),
+  };
+}
+
+export async function deleteAlbumPhotosBatchWithAssets(companionId, photoIds = [], deps = {}) {
+  const uniqueIds = [...new Set((Array.isArray(photoIds) ? photoIds : [])
+    .map(id => (typeof id === 'string' ? id.trim() : ''))
+    .filter(Boolean))];
+  if (uniqueIds.length > ALBUM_BATCH_DELETE_MAX) {
+    throw Object.assign(new Error(`单次最多批量删除 ${ALBUM_BATCH_DELETE_MAX} 张照片`), {
+      statusCode: 400,
+      code: 'BATCH_LIMIT_EXCEEDED',
+    });
+  }
+
+  const deletedIds = [];
+  let failedLocalCount = 0;
+  let failedR2Count = 0;
+  let preservedSharedCount = 0;
+  for (const photoId of uniqueIds) {
+    const out = await deleteAlbumPhotoWithAssets(companionId, photoId, deps);
+    if (!out?.deleted) continue;
+    deletedIds.push(out.photoId);
+    if (isIncompleteCleanupStatus(out.localStatus)) failedLocalCount++;
+    if (isIncompleteCleanupStatus(out.r2Status)) failedR2Count++;
+    if (out.localStatus === 'preserved_shared' || out.r2Status === 'preserved_shared') {
+      preservedSharedCount++;
+    }
+  }
+  return {
+    deletedCount: deletedIds.length,
+    deletedIds,
+    failedLocalCount,
+    failedR2Count,
+    preservedSharedCount,
+    cleanupPartial: failedLocalCount > 0 || failedR2Count > 0,
+  };
+}
+
+export function parseLegacyFilenameTimestamp(fileName, fallbackMs = Date.now()) {
+  const base = path.basename(String(fileName || ''));
+  const m = base.match(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/);
+  if (!m) return fallbackMs;
+  const ms = Date.parse(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}+08:00`);
+  return Number.isFinite(ms) ? ms : fallbackMs;
+}
+
+export function scanLegacyGeneratedPhotos(companionId) {
+  const roots = resolveVisualRootsForCompanion(companionId);
+  const primaryRoot = roots[0];
+  const generatedDir = primaryRoot ? path.join(primaryRoot, 'generated') : null;
+  const deletedLegacy = getDeletedLegacyPhotoNames(companionId);
+  const files = [];
+
+  if (generatedDir) {
+    let entries;
+    try { entries = readdirSync(generatedDir); } catch { entries = []; }
+    for (const fileName of entries) {
+      if (!LEGACY_IMAGE_EXT_RE.test(fileName)) continue;
+      if (deletedLegacy.has(fileName)) continue;
+      const fullPath = path.join(generatedDir, fileName);
+      let st;
+      try { st = statSync(fullPath); } catch { st = null; }
+      if (!st?.isFile()) continue;
+      files.push({
+        fileName,
+        filePath: fullPath,
+        createdAt: parseLegacyFilenameTimestamp(fileName, Math.trunc(st.mtimeMs || Date.now())),
+        size: st.size,
+      });
+    }
+  }
+
+  files.sort((a, b) => a.createdAt - b.createdAt || a.fileName.localeCompare(b.fileName));
+  const indexRows = listAlbumFileAndR2Index(companionId);
+  const byRequestId = new Map();
+  const byFilePath = new Map();
+  for (const row of indexRows) {
+    if (row.request_id) byRequestId.set(row.request_id, row);
+    if (row.file_path) byFilePath.set(path.resolve(row.file_path), row);
+  }
+
+  let unimportedCount = 0;
+  let missingR2Count = 0;
+  for (const f of files) {
+    const existing = byRequestId.get(`legacy:${f.fileName}`) || byFilePath.get(path.resolve(f.filePath));
+    if (!existing) {
+      unimportedCount++;
+      missingR2Count++;
+    } else if (!existing.r2_key) {
+      missingR2Count++;
+    }
+  }
+
+  return {
+    dir: generatedDir,
+    totalFiles: files.length,
+    unimportedCount,
+    missingR2Count,
+    files,
+  };
+}
+
+function buildLegacyLogMatcher(companionId) {
+  const rows = listPhotoLogs(companionId, { limit: 1000 });
+  const byFile = new Map();
+  const dated = [];
+  for (const row of rows) {
+    if (row?.file) byFile.set(path.basename(String(row.file)), row);
+    const ts = row?.created_at ? Date.parse(row.created_at) : NaN;
+    if (Number.isFinite(ts)) dated.push({ row, ts });
+  }
+  return (fileName, createdAt) => {
+    const base = path.basename(String(fileName || ''));
+    if (byFile.has(base)) return byFile.get(base);
+    let best = null;
+    let bestDiff = 15_001;
+    for (const entry of dated) {
+      const diff = Math.abs(entry.ts - createdAt);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        best = entry.row;
+      }
+    }
+    return best;
+  };
+}
+
+export async function importLegacyGeneratedPhotos(companionId, { uploadToR2 = true, deps = {} } = {}) {
+  const scan = scanLegacyGeneratedPhotos(companionId);
+  const r2Enabled = Boolean(uploadToR2 && (deps.isR2Configured || isR2Configured)());
+  const findLog = buildLegacyLogMatcher(companionId);
+  const findExisting = deps.findAlbumPhotoByLegacyKey || findAlbumPhotoByLegacyKey;
+  const mirrorFn = deps.mirrorBufferToR2Quietly || mirrorBufferToR2Quietly;
+  const upsertFn = deps.upsertLegacyAlbumPhoto || upsertLegacyAlbumPhoto;
+  const backfillFn = deps.backfillLegacyAlbumPhotoR2 || backfillLegacyAlbumPhotoR2;
+  const hasR2RefFn = deps.hasAnyAlbumPhotoByR2Key || hasAnyAlbumPhotoByR2Key;
+  const delAsset = deps.deleteAsset || deleteAsset;
+  const getDeletedNamesFn = deps.getDeletedLegacyPhotoNames || getDeletedLegacyPhotoNames;
+  const fileExistsFn = deps.existsSync || existsSync;
+
+  async function cleanupOrphanUploadedR2(key) {
+    if (!key) return;
+    if (hasR2RefFn(companionId, key)) return;
+    await delAsset('r2://' + key).catch(() => false);
+  }
+
+  let imported = 0;
+  let backfilled = 0;
+  let skipped = 0;
+  let failed = 0;
+  let r2Uploaded = 0;
+
+  for (const file of scan.files) {
+    if (getDeletedNamesFn(companionId).has(file.fileName)) {
+      skipped++;
+      continue;
+    }
+
+    const existing = findExisting(companionId, `legacy:${file.fileName}`, file.filePath);
+    if (existing && (existing.r2_key || !r2Enabled)) {
+      skipped++;
+      continue;
+    }
+
+    try {
+      const buffer = await readFile(file.filePath);
+      const meta = await sharp(buffer).metadata();
+      const swapped = meta?.orientation >= 5 && meta?.orientation <= 8;
+      const width = swapped ? (meta.height || null) : (meta.width || null);
+      const height = swapped ? (meta.width || null) : (meta.height || null);
+
+      const logRow = findLog(file.fileName, file.createdAt);
+      const shotMode = logRow?.shot_mode ? String(logRow.shot_mode) : null;
+      const logCategory = logRow?.category ? String(logRow.category).toLowerCase() : '';
+      const isScenery = LEGACY_NO_FACE_SHOT_MODES.has(String(shotMode || '').toUpperCase())
+        || LEGACY_NO_FACE_CATEGORIES.has(logCategory);
+      const kind = isScenery ? 'scenery' : 'selfie';
+      let aspect = logRow?.aspect || null;
+      if (!aspect && width && height) {
+        aspect = width > height ? '4:3' : width === height ? '1:1' : '3:4';
+      }
+
+      let uploadedKey = null;
+      let uploadedPublicUrl = null;
+      if (r2Enabled) {
+        const key = `companions/${companionId}/album/legacy_${file.fileName}`;
+        const mirrored = await mirrorFn(key, buffer, mimeFromFilename(file.fileName));
+        if (mirrored?.key) {
+          uploadedKey = mirrored.key;
+          uploadedPublicUrl = mirrored.publicUrl || null;
+        }
+      }
+
+      if (existing) {
+        if (!uploadedKey) {
+          skipped++;
+          continue;
+        }
+        const updated = backfillFn({
+          companionId,
+          photoId: existing.id,
+          r2Key: uploadedKey,
+          publicUrl: uploadedPublicUrl,
+          width,
+          height,
+          aspect,
+          shotMode,
+        });
+        if (updated) {
+          backfilled++;
+          r2Uploaded++;
+        } else {
+          await cleanupOrphanUploadedR2(uploadedKey);
+          skipped++;
+        }
+        continue;
+      }
+
+      if (getDeletedNamesFn(companionId).has(file.fileName) || !fileExistsFn(file.filePath)) {
+        await cleanupOrphanUploadedR2(uploadedKey);
+        skipped++;
+        continue;
+      }
+
+      const saved = upsertFn({
+        companionId,
+        fileName: file.fileName,
+        filePath: file.filePath,
+        kind,
+        r2Key: uploadedKey,
+        publicUrl: uploadedPublicUrl,
+        width,
+        height,
+        aspect,
+        shotMode,
+        activity: isScenery ? '早期随拍风景' : '早期日常留影',
+        createdAt: file.createdAt,
+      });
+
+      if (saved.status === 'imported') {
+        imported++;
+        if (uploadedKey) r2Uploaded++;
+      } else if (saved.status === 'backfilled') {
+        backfilled++;
+        if (uploadedKey) r2Uploaded++;
+      } else {
+        if (uploadedKey && saved.photo?.r2_key !== uploadedKey) {
+          await cleanupOrphanUploadedR2(uploadedKey);
+        }
+        skipped++;
+      }
+    } catch (e) {
+      failed++;
+      log('warn', `[Album] legacy import failed file=${file.fileName}: ${e.message}`);
+    }
+  }
+
+  return {
+    scanned: scan.totalFiles,
+    imported,
+    backfilled,
+    skipped,
+    failed,
+    r2Uploaded,
+  };
 }
