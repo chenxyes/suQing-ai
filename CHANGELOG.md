@@ -4,6 +4,13 @@
 
 ---
 
+## [Unreleased] - 2026-12-31
+
+### Added
+- **苏晴网页相册（Phase 2，`public/app/album.{html,css,js}`、`public/app/dashboard.html`、`public/app/wardrobe.html`、`src/db.mjs`、`src/photo_album.mjs`、`src/api.mjs`、`scripts/photo_album_phase2_check.mjs`、`.github/workflows/ci.yml`）**：新增 Mac 相册风格时间轴瀑布流页面与 6 分类筛选（全部/自拍/穿搭试穿/风景/约会合影/早期旧照）、全屏灯箱与元数据抽屉、原图下载（含 R2 回源）、单删与自动分批批量删除（事务化保护衣橱共享源图与指纹级联清理、区分清理状态与 R2 失败重试、已删旧照墓碑防复活）、以及一键纳管早期旧照并补传 Cloudflare R2（补传并发删图防复活与孤儿对象清理）；新增离线回归 `scripts/photo_album_phase2_check.mjs` 并接入 CI。
+
+---
+
 ## [Unreleased] - 2026-12-29
 
 ### Fixed
