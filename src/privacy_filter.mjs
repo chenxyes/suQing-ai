@@ -33,9 +33,8 @@ const BLOCK_PATTERNS = [
   /(?:token|secret|api[_-]?key)\s*[:：=]\s*[a-zA-Z0-9_-]{16,}/i,
   // 验证码句式
   /(?:验证码|captcha|otp)\s*(?:是|为|[:：=])\s*\d{4,8}/i,
-  // 自伤方法寻求 / 未成年+性（继承自 memory_v2 原清单）
+  // 自伤方法寻求（继承自 memory_v2 原清单）
   /(?:想自杀|去死|了结生命|结束生命).*(?:方法|怎么|如何|用什么)/,
-  /(?:未成年|小学生|初中生|高中生|\d{1,2}岁).*(?:性|裸|色情)/,
 ];
 
 // 身份证 GB11643 末位校验（避免把 18 位订单号误杀）
@@ -75,13 +74,20 @@ function containsValidCard(text) {
   return false;
 }
 
-/**
- * false = 该文本含绝不入库级敏感信息，调用方应整条放弃存储。
- */
+function containsMinorSexualContent(text) {
+  if (!/(?:色情|裸照|裸体|全裸|半裸|露点|约炮|做爱|性交|性爱|性行为|性器官|性侵|猥亵|情色|黄色网站|黄片|涩图|色图|成人视频|黄图)/.test(text)) return false;
+  if (/(?:未成年|小学生|初中生|高中生|幼女|幼童|儿童|少男|少女)/.test(text)) return true;
+  for (const m of text.matchAll(/(?<!\d)(\d{1,2})\s*岁/g)) {
+    if (Number(m[1]) < 18) return true;
+  }
+  return false;
+}
+
+/** false = 该文本含绝不入库级敏感信息，调用方应整条放弃存储。 */
 export function shouldStoreMemory(text) {
   const t = String(text || '');
   if (!t) return true;
-  if (BLOCK_PATTERNS.some(re => re.test(t))) return false;
+  if (containsMinorSexualContent(t) || BLOCK_PATTERNS.some(re => re.test(t))) return false;
   if (containsValidId(t)) return false;
   if (containsValidCard(t)) return false;
   return true;
@@ -123,6 +129,8 @@ export function filterForStorage(text) {
 // 记忆/塑造留痕里，等于人设穿帮。prompt 层已改口，这里是最后一道闸。
 // 保护词：含"用户"但不是指代本人的固定词组（法律文书名/表单术语）。
 const USER_WORD_PROTECTED = ['用户协议', '用户名'];
+const USER_COMPOUND_BEFORE_RE = /(?:新|老|活跃|付费|免费|目标|核心|潜在|普通|注册|企业|终端|个人|海量|百万|千万|多名|部分|所有|全部|单个|每个|测试|种子|忠实|沉默|流失|新增|日活|月活|[BC]端)$/;
+const USER_COMPOUND_AFTER_RE = /^(?:协议|名|增长|体验|画像|研究|运营|群体|群|数|量|端|侧|手册|指南|中心|界面|反馈|留存|转化|调研|访谈|需求|故事|行为|数据|分析|规模|分层|粘性|流失|触达|体系|池|列表|id\b)/i;
 
 /**
  * 把抽取产物里的"用户"重写为称呼（教过的昵称）或"他"。
@@ -134,7 +142,12 @@ export function replaceUserWording(text, alias = '他') {
   const safe = alias && !String(alias).includes('用户') ? String(alias) : '他';
   // 占位符走 Unicode 私用区，正常文本不会出现
   USER_WORD_PROTECTED.forEach((w, i) => { out = out.split(w).join(String.fromCharCode(0xE000 + i)); });
-  out = out.split('用户').join(safe);
+  out = out.replace(/用户/g, (match, offset, str) => {
+    const before = str.slice(Math.max(0, offset - 6), offset);
+    const after = str.slice(offset + match.length, offset + match.length + 8);
+    if (USER_COMPOUND_BEFORE_RE.test(before) || USER_COMPOUND_AFTER_RE.test(after)) return match;
+    return safe;
+  });
   USER_WORD_PROTECTED.forEach((w, i) => { out = out.split(String.fromCharCode(0xE000 + i)).join(w); });
   return out;
 }

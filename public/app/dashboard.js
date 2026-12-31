@@ -8,10 +8,11 @@ const token = localStorage.getItem('xiyu_token') || '';
 // —— 之前 sleep-card 默认 hidden 没人点保存所以没暴露。
 let companionId = null;
 if (!token) { location.href = '/app/auth.html'; }
-// 兼容老 setup wizard 漏存 xiyu_user 的场景：从 /api/auth/me 回填
+// 兼容老 setup wizard 漏存 xiyu_user 的场景：从 /api/auth/me 回填并等待就绪，避免抢先发出 ?user_id=0
+let authReadyPromise = Promise.resolve(true);
 if (token && !user) {
   user = { id: 0, username: '账号' };
-  fetch('/api/auth/me', { headers: { Authorization: `Bearer ${token}` } })
+  authReadyPromise = fetch('/api/auth/me', { headers: { Authorization: `Bearer ${token}` } })
     .then(r => r.json())
     .then(d => {
       if (d.ok && d.data?.authenticated && d.data?.user) {
@@ -22,12 +23,14 @@ if (token && !user) {
         const greetEl = document.getElementById('greet-name');
         if (nameEl)  nameEl.textContent  = u.username;
         if (greetEl) greetEl.textContent = u.username;
+        return true;
       } else {
         localStorage.removeItem('xiyu_token');
         location.href = '/app/auth.html';
+        return false;
       }
     })
-    .catch(() => { /* 网络瞬时失败先不弹 */ });
+    .catch(() => true);
 }
 
 // 全局 fetch 包装：自动加 Authorization + 处理 401 → 跳登录
@@ -211,8 +214,11 @@ async function load() {
   companionId = null;
   let c = null;
 
+  const authReady = await authReadyPromise;
+  if (!authReady || !localStorage.getItem('xiyu_token')) return;
+
   try {
-    const meRes = await fetch('/api/me/companion?user_id=' + encodeURIComponent(user.id));
+    const meRes = await fetch('/api/me/companion');
     const mePayload = await meRes.json();
     if (!meRes.ok || !mePayload.ok) {
       throw new Error(mePayload.message || mePayload.error || 'companion 加载失败');
@@ -1065,12 +1071,14 @@ async function playThoughtAsVoice(text, btnEl) {
 // ─── 情绪趋势 ─────────────────────────────────────────────────────────────
 async function loadTrendSection(companionId) {
   try {
-    const token = localStorage.getItem('jwt_token') || sessionStorage.getItem('jwt_token') || '';
+    const token = (window.XiyuUI ? window.XiyuUI.getToken() : '') || localStorage.getItem('xiyu_token') || localStorage.getItem('jwt_token') || sessionStorage.getItem('jwt_token') || '';
     const emotionResp = await fetch(`/api/companions/${companionId}/emotion-trend?days=7`, { headers: { Authorization: `Bearer ${token}` } });
     const emotionData = emotionResp.ok ? (await emotionResp.json()).data : null;
 
     document.getElementById('trend-section').classList.remove('hidden');
     document.getElementById('link-debug-prompt').href = `/app/debug-prompt.html?id=${companionId}`;
+    const inspectorLink = document.getElementById('link-state-inspector');
+    if (inspectorLink) inspectorLink.href = `/app/state-inspector.html?id=${companionId}`;
 
     // Emotion chart
     if (emotionData && emotionData.points && emotionData.points.length > 0) {

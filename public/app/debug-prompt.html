@@ -22,6 +22,7 @@
     .section-tab:hover:not(.active) { background:#FFE8F2; }
   </style>
   <script src="/app/theme.js" defer></script>
+  <script src="/app/shared.js"></script>
 </head>
 <body class="min-h-screen font-sans text-ink">
 
@@ -92,21 +93,26 @@ const SECTION_LABELS = {
   core_persona:       '核心身份',
   relationship_stage: '关系阶段',
   emotion_hint:       '情绪状态',
+  user_profile:       '个人画像',
   memory_recall:      '记忆召回',
   daily_schedule:     '今日日程',
-  safety_rules:       '安全规则',
   recent_context:     '最近对话',
+  safety_rules:       '安全规则',
 };
 
 let _sections = {};
 let _full = '';
 let _activeSectionKey = null;
 
-function getToken() { return localStorage.getItem('jwt_token') || sessionStorage.getItem('jwt_token') || ''; }
+function getToken() {
+  return window.XiyuUI
+    ? window.XiyuUI.getToken()
+    : (localStorage.getItem('xiyu_token') || localStorage.getItem('auth_token') || '');
+}
 
 function getCompanionId() {
   const p = new URLSearchParams(location.search);
-  return p.get('id') || localStorage.getItem('companion_id') || '';
+  return p.get('id') || localStorage.getItem('xiyu_companion_id') || '';
 }
 
 function showMsg(msg, type = 'error') {
@@ -119,11 +125,21 @@ function showMsg(msg, type = 'error') {
 function hideMsg() { document.getElementById('msgArea').classList.add('hidden'); }
 
 async function loadPrompt() {
-  const cid = getCompanionId();
-  if (!cid) { showMsg('未找到 companion id，请先从控制台进入此页面。'); return; }
-
   const token = getToken();
   if (!token) { showMsg('未登录，请先登录后再访问。'); return; }
+
+  let cid = getCompanionId();
+  if (!cid) {
+    try {
+      const meResp = await fetch('/api/me/companion', { headers: { Authorization: `Bearer ${token}` } });
+      const meJson = await meResp.json().catch(() => null);
+      if (meJson?.ok && meJson.data?.companion_id) {
+        cid = String(meJson.data.companion_id);
+        try { localStorage.setItem('xiyu_companion_id', cid); } catch {}
+      }
+    } catch {}
+  }
+  if (!cid) { showMsg('未找到 companion id，请先从控制台进入此页面。'); return; }
 
   document.getElementById('btnRefresh').textContent = '加载中…';
   document.getElementById('mainContent').classList.add('hidden');

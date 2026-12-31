@@ -11,7 +11,7 @@
  *    （"复读机"）。修法：组装前把 history 尾部"属于本轮"的入站行剔掉。
  *    剔除条件三重限定，绝不误删真实历史：
  *      - 只从尾部往前回溯，碰到出站行即停（本轮入站段结束）
- *      - 内容必须精确命中本轮 parts（burst 缓冲原文）之一，每条最多销一次
+ *      - 内容（含展开的媒体标签）必须命中本轮 parts（burst 缓冲原文）之一，每条最多销一次
  *      - 行的 created_at 必须在近窗内（默认 10 分钟，防撞历史同句）
  *
  * 2. isProtocolDuplicate —— 纵深防御（本次未发生，防协议重推）。
@@ -49,7 +49,15 @@ export function stripCurrentTurnFromHistory(history, parts, { nowMs = Date.now()
     const h = out[i];
     if (!h || h.direction !== 'in') break;                    // 出站行 = 本轮入站段结束
     if (rowAgeMs(h.created_at, nowMs) > windowMs) break;      // 太旧，不属于本轮
-    const idx = remaining.lastIndexOf(h.content);
+    let idx = remaining.lastIndexOf(h.content);
+    if (idx === -1 && (h.content === '[image]' || h.content === '[图片]')) {
+      idx = remaining.findLastIndex(part => part === '[image]' || part === '[图片]' ||
+        /\[他发(?:了一张(?:图片|照片|你的照片|你本人的|你和他的合照)|回了一张)/.test(part));
+    }
+    if (idx === -1 && (h.content === '[voice]' || h.content === '[语音]')) {
+      idx = remaining.findLastIndex(part => part === '[voice]' || part === '[语音]' ||
+        /\[他发了一段\s*\d+\s*秒语音/.test(part));
+    }
     if (idx === -1) break;                                    // 尾部入站但不是本轮内容 → 停
     remaining.splice(idx, 1);
     out.splice(i, 1);

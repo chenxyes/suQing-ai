@@ -73,6 +73,7 @@ export const REGISTRY = {
     baseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     defaultModel: 'cosyvoice-v2',
     apiKeyEnv: 'DASHSCOPE_API_KEY',
+    fallbackApiKeyEnvs: ['QWEN_API_KEY'],
     defaultVoiceId: 'longxiaochun',
     label: '通义 CosyVoice / Qwen-TTS',
     kind: 'openai-compatible',
@@ -98,7 +99,16 @@ function getEntry(name) {
 }
 
 function getApiKey(entry) {
-  return entry ? readSetting(entry.apiKeyEnv) || null : null;
+  if (!entry) return null;
+  const primary = readSetting(entry.apiKeyEnv);
+  if (primary) return primary;
+  if (Array.isArray(entry.fallbackApiKeyEnvs)) {
+    for (const k of entry.fallbackApiKeyEnvs) {
+      const val = readSetting(k);
+      if (val) return val;
+    }
+  }
+  return null;
 }
 
 function getModelFor(entry) {
@@ -248,11 +258,16 @@ function escapeXml(s) {
     { '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[c]
   ));
 }
+export function formatAzureRatePct(speed) {
+  const pct = Math.round(((Number(speed) || 1.0) - 1.0) * 100);
+  return (pct >= 0 ? '+' : '') + pct + '%';
+}
+
 async function azureSynthesize({ region, apiKey, voice_id, speed, text, signal }) {
   if (!region) throw new Error('[tts:azure] TTS_AZURE_REGION 未配置（如 eastasia / westus）');
   const url = `https://${region}.tts.speech.microsoft.com/cognitiveservices/v1`;
   // Azure prosody rate 用百分比偏移：1.0 = +0%，1.5 = +50%，0.5 = -50%
-  const ratePct = `${Math.round(((Number(speed) || 1.0) - 1.0) * 100)}%`;
+  const ratePct = formatAzureRatePct(speed);
   const lang = (voice_id && voice_id.includes('-')) ? voice_id.split('-').slice(0, 2).join('-') : 'zh-CN';
   const ssml =
     `<speak version="1.0" xml:lang="${lang}">` +

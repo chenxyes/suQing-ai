@@ -4,6 +4,42 @@
 
 ---
 
+## [Unreleased] - 2026-12-29
+
+### Fixed
+- **M3-3（P2-1 ~ P2-16，含已撤回的 P2-15 对齐）** 对齐主动/微信默认/Grounded/网页四通道 Prompt 与历史合并（主动消息补齐穿搭/异地/约会提示、微信默认模式合并网页近期对话、Grounded 补注作品/情绪档位/arc 指令/塑造确认与真实世界事实）；收敛 `stripActionNarration` 仅清理明确动作神态描写括号并移除 `companion.mjs` 矛盾颜文字鼓励；入站语音下载加 15 秒超时且 Qwen TTS 支持 `QWEN_API_KEY` 回退；反向日记/时光胶囊/离线信统一改读 `relationship_stage` 与 `safe_mode`、`relational_diary` 补 `redactSensitiveInfo` 脱敏及 `wa.bot_id = c.bot_id` 约束；`replaceUserWording` 保护“用户增长/用户体验/企业用户”等复合词；`computeInitiationRatio` 增加 `PARTITION BY companion_id` 且 `computeTopicTendency` 按最近 2000 条倒序采样；`plan_tasks` 改用 15 分钟幂等追赶窗口、`in_flight` 互斥锁与过期 `ran` 键清理；作息采样把凌晨 00:00–04:59 归入前一清醒日并尊重 `jitter_min` 配置；`dashboard.js` 等待 `/api/auth/me` 就绪后再拉取伴侣且去掉 `user_id=0`；`create.html` 编辑仅提交可编辑白名单字段并在登出时同步清理 `xiyu_token`；`resetVisualIdentity` 清理 R2 参考图设置并在重建时保留伴侣外貌属性；`countTodayPhotoMessages` 按 `companion_id` 统计 `companion_photo_deliveries`、`PHOTO_TEST_HOUR=""` 判空保护、以及 `insertPhotoLog` 延迟至投递确认后落库且自拍不再污染品类统计。
+- **M3-2B（P1-29、P1-30、P1-32）** 表情包工坊参考图转 `data:` URL 并为 `manifest.json`/`wishlist.json` 读写加互斥锁与原子落盘；`isImageProviderConfigured` 补齐 `custom` 与 `xai`；衣橱换穿/脱下/套装/删除变更同步失效 `wardrobe_stylist_note` 缓存，`getWardrobeTryonItems` 遵守 `full_outfit`/`dress` 互斥，自主穿搭在 `preset_id` 失效时正常回退；抖音 Sidecar 保留告警并自动暂停巡检/发文、失败回复可重试、非人机错误 15 分钟指数退避、发稿失败计入日限额、`markCompanionFeedItemStatus` 校验伴侣归属且传 `topicHint` 不抢消费冲浪素材、视频合成改异步 `spawn` 并显式拒绝 `sau_cli` 假草稿；生图/视觉引擎透传分档密钥与模型、禁止不支持参考图的引擎在试穿场景降级文生图、修复视觉 429 降级与测试复用主 `VISION_MODEL` 及 `custom` 分支空地址问题。
+- **M3-2A（P1-27、P1-28）** 补齐账号与伴侣删除对 11 张非级联孤儿表（含 3 张懒建表存在性判断）、纯网页伴侣、离线 `user_memories` 归档及孤立机器人注销的完整清理；将 `/avatar`、`/social/reply-suggest`、`/stickers/upload` 纳入 10MB 请求白名单；`/api/health` 联合读取 `app_settings` 与全量 14 个聊天 Provider；切换视觉/语音 Provider 空模型时清除旧键；`reset-to-crush` 同步清理冲突弧并使用标准心情值，手动心情/好感度/送礼同步更新情绪状态；新增 `/api/auth/config` 动态下发 Turnstile，解除未配置密钥时的注册与找回阻塞。
+- **M2-2（P0-17）** 修复 `public/app/debug-prompt.html` 错误的 `localStorage` 键名与 `src/api.mjs::parsePromptSections` 非法 JS `\z` 正则（对齐最新 `buildSystemPrompt` 段落标题并脱敏）；新增 `GET /api/companions/:id/state-inspector` 统一状态快照与 `shaping`/`open-loops`/`date-session/active`/`current-works/retire`/`life-state`/`daily-schedule/regenerate`/`missed-messages`/`arc/reset` 8 项隔离干预接口；补齐 `/app/state-inspector.html` 面板、`dashboard` 入口与 `memories.html` 画像/提醒/批量清空操作。
+- **M3-1（P0-18、P0-19、P1-31、P2-17）** 修复 7 个 `/me/*`、`/wechat/*`、`/companions` 路由的多租户越权及 `/api/me/ai-usage` 鉴权崩溃（新增 `/api/admin/ai-usage`）；隔离自定义生图引擎配置与抖音 Sidecar 的环境变量密钥回退、拦截非官方/内网 SSRF 地址、禁止重定向泄露凭据、收紧 `sau_bin` 白名单与插件配置脱敏合并；修复 `netguard.mjs::readLimited` 超限截断丢块及流错误传播；补齐 `softAuth` 封禁校验、带连字符贴纸正则、`qwenGenerate` 超时与状态校验，以及未配置搜索服务时跳过热点冲浪前置 LLM 调用。
+- **M2-3B（P1-9、P1-10、P1-12～14）** 收紧称呼、语气教学和未成年人敏感内容判定，网页当轮确认教学。核验反思权重为零时重要度为 2。导出时同步脱敏证据原文、话题和引文，导入区分显式空值和缺省字段。图谱按可召回证据过滤，删除或限制记忆时同步清理，记忆数只统计活跃项。
+- **M2-3B（P1-21～25）** 经期按上海自然日切换，关系弧支持纯网页互动。回复审查保留即时日常动作和有场景依据的叙述。搜索优先采用应用设置并跳过个人问候，Azure 语速偏移显式标注正负号。
+- **M2-3A（P1-1 ~ P1-6）** 早安降级或已发送后清理睡眠留言，召回仅看最近 24 小时。照片补发遵守静默、睡眠、安全、冲突弧和微信会话窗口，失败退避，累计 3 次失败或超期 48 小时结案。约定提示排除照片承诺和已撤回内容。时光胶囊生成失败时保留待开封状态。主动排程尊重零目标和自定义结束时间，实际引用的日、周、月摘要计入素材冷却。
+- **M2-1C（P0-16）** 统一扫码、绑定码和重新绑定流程，修复网页创建的人设绑定微信后无法主动发消息的问题。启动时修复可确认的历史绑定，隔离归属不明的人设供人工认领。会员权益改由账号保存，仅在有明确关联的用户间迁移和同步，支持未绑定微信的账号开通和续费。
+- **M2-1B（P0-13、P1-15、P1-16、P1-17）** 微信连发合并时先预览情绪、冲突弧和塑造提示，送达后只提交一次，失败保留关系升级提醒。纯表情回复计入已送达内容。相册和自拍请求先做未成年与安全检查，补齐对话记录和后处理。微信与网页端按记忆提取、事件更新、画像提取的顺序执行，避免撤回记忆时漏掉同轮取消的约定。
+- **M2-1B（P1-8、P1-26）** 微信重新绑定时刷新凭据，解绑和停机时中止长轮询，忽略旧响应。区分排队和发送成功，限流队列按账号串行重试并复用消息 ID，确认发送后才记出站消息。
+- **M2-1A（P0-12、P0-14、P0-15、P1-11、P1-18、P1-19）** 网页端对齐微信的危机接管、上下文提示与出站检查。修复人设数组解析、安全模式越界、表白当轮状态同步、高好感阶段升级、媒体去重及 Claude、Gemini、Ollama 配置问题。
+- **Batch 1（Small Steps A、B、C + Closeout）· Bug #0 与提醒生命周期（M1-1、P1-33，`src/db.mjs`、`src/proactive.mjs`）**：为一次性 `once` 提醒引入版本控制，触发进入终态后停用，迁移时，已在更早日期触发、后改期至今天或未来的个人 `once` 提醒会清空 `last_triggered_at` 并将 `version` 加一。旧版混合时间戳 `YYYY-MM-DD HH:MM:SS` 保留上海日期前缀，确保 00:00–07:59 触发后改期的提醒正常恢复。`markRemindersTriggered` 改写带 `+08:00` 的上海时间。无法确认是否改期的当天或未来提醒保留触发记录并输出人工复核警告。`yearly` 遵守起始年并处理闰日回退，日期按真实日历校验，里程碑按上海日期计算。逐条发送提醒，仅在 `version + date` 匹配时确认，失败后退避。`reminder` 和 `lastcall` 不再增加 `proactive_unanswered`，`lastcall` 失败或跳过后冷却 30 分钟。
+- **全仓上海统一时钟（P0-9）**：新增并完善 `src/utils/time.mjs`，业务日期、调度、情绪、生理周期、时光胶囊、事件和前端反向日记统一使用 `Asia/Shanghai`。新增时间卫生扫描 `npm run check:time`，接入 `npm run lint` 和 `npm run check:p0`。
+- **睡眠周期、双晚安与叫醒（P0-6 ~ P0-8，`src/plan_tasks.mjs`、`src/utils/time.mjs`）**：`runSleepTick` 先结算过期周期、清零 `woken_today` 和 `awake_override_until`，再滚动到下一睡眠窗口。紧急早安读取队列后才执行 `drainMissed`，保留 5 分钟早安宽限和 2 小时叫醒豁免。跨午夜晚安统一按 `goodnightBelongDateKey` 归日，严格校验 `HH:MM` 并拒绝相等的起止时间，移除空 `upsertEmotionState` 调用。
+- **约会与吃醋（P0-10、P0-11）**：约会最长 12 小时，跨上海自然日后到达或超过 05:00 自动以 `abandoned` 结案。吃醋判断前剥离图片、语音系统包装标签，保留语音转写，移除单字“她”“他”的误触发。
+- **Docker 与离线信件密钥（D-1 ~ D-3、P1-7）**：`Dockerfile` 和 `docker-compose.yml` 显式设置 `TZ=Asia/Shanghai`，Compose 持久化 `./assets/stickers`。`src/auth.mjs` 与 `src/letter.mjs` 共享 `resolveAuthSecret()`。
+- **记忆撤回、准入与手动记忆（P0-1 ~ P0-5）**：`src/db.mjs` 新增 `memory_revoked_turns`、`clear_revision` 和 `clear_turn_id_cutoff`，迁移时一次性保存可见性快照。按证据单条撤回时保留手动画像、其他日期摘要、当天正常对话和历史约定。摘要版本 `summary_revision` 与并发校验版本 `revision` 分开记录，保留并发写入检查和已有封锁。删除或编辑独立的 `manual` / `system_event` 记忆只撤回原内容及其派生记录，保留无关对话及升级前的日、周、月摘要。撤回无证据的旧事实会推进 `turn_id_cutoff`，阻止召回旧版摘要、范围起点不晚于截止轮次的日摘要及其派生周摘要和月摘要。`src/memory.mjs` 的 `extractAndUpdateUserProfile` 合并 `notes` 时保留原内容并保护手动条目。`src/memory_provenance.mjs` 按分句拦截问句、剥离先导词、仅对带明确纠错前缀且保留原陈述或话题的紧邻纠错放宽判定，支持仅含 `retract_memory_ids` 的撤回。`runDaily` 跳过纯助手轮次，避免助手内容反向污染记忆。`manual` 和非用户 `system_event` 贯通写入、索引、严格召回与归因，禁止 `system_event + user`。
+
+### Added
+- **M3-3** 新增 `node scripts/m3_3_check.mjs`，离线验证 P2-1 ~ P2-16（不含已撤回的 P2-15）全部 15 项质量与一致性修复。
+- **M3-2B** 新增 `node scripts/m3_2b_check.mjs`，离线验证贴纸锁与参考图编码、衣橱互斥与笔记清理、抖音巡检告警/退避/异步合成/`sau_cli` 契约，以及生图/视觉 Provider 密钥模型透传与降级隔离。
+- **M3-2A** 新增 `node scripts/m3_2a_check.mjs`，离线验证账号/伴侣删号级联 11 张表与 `user_memories` 清理、10MB 白名单、`/api/health`、Provider 空模型键清理、情绪同步及动态 Turnstile 配置。
+- **M2-2** 新增 `node scripts/m2_2_check.mjs`，基于临时数据库与进程内 Express 分发离线验证 `prompt-debug`、`state-inspector` 14 类状态快照、8 个干预端点多租户隔离及前端自托管契约。
+- **M3-1** 新增 `node scripts/m3_1_check.mjs`，基于临时数据库与进程内 Express 分发离线验证多租户越权隔离、外发密钥边界、SSRF 防护、流截断与 `P2-17` 回归。
+- **M2-3B** 新增 `node scripts/m2_3b_check.mjs`，使用临时 SQLite 和进程内模型响应覆盖十项回归，无需联网或监听端口。
+- **M2-3A** 新增 `node scripts/m2_3a_check.mjs`，用临时 SQLite 库和模拟模型、投递接口离线验证六项修复。
+- `scripts/m2_1a_check.mjs` 使用隔离数据库和模拟接口验证 M2-1A。
+- **微信 24 小时窗口状态（M1-1，`src/api.mjs`、`src/ilink.mjs`、`src/db.mjs`）**：`GET /api/companions/:id/status` 新增 `wechat_window_open`、`wechat_window_expires_at` 和 `proactive_unanswered`。窗口按内存和数据库中较新的时间戳计算，不返回 token。
+- **专项验证脚本**：`scripts/reminder_once_lifecycle_check.mjs`、`scripts/small_step_b_check.mjs`、`scripts/small_step_c_check.mjs`、`scripts/batch1_closeout_check.mjs`、`scripts/check_time_hygiene.mjs`。
+
+---
+
 ## [Unreleased] - 2026-12-15
 
 ### Added

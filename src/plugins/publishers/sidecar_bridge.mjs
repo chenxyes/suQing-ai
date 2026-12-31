@@ -19,14 +19,14 @@ import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { getCompanionPluginConfig, upsertCompanionPluginConfig } from '../../db.mjs';
+import { assertSafeOutboundUrl, validateOutboundHostDns } from '../../security/netguard.mjs';
 import { getStudioMediaDir } from './douyin_studio.mjs';
 
 const execFileAsync = promisify(execFile);
+const NATIVE_FETCH = globalThis.fetch;
 
 export const DOUYIN_SIDECAR_PLUGIN_ID = 'publisher.douyin_sidecar';
 
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
-const BLOCKED_META_HOSTS = new Set(['169.254.169.254', '169.254.170.2', 'metadata.google.internal']);
 const SAFE_ACCOUNT_RE = /^[a-zA-Z0-9._-]{1,48}$/;
 const SAFE_BIN_RE = /^[a-zA-Z0-9._/-]{1,120}$/;
 
@@ -46,21 +46,44 @@ const DEFAULT_CONFIG = {
   reply_tone: 'friendly',   // 'friendly' | 'playful' | 'brief'
 };
 
+function isSidecarLoopbackAllowed() {
+  return String(process.env.SIDECAR_ALLOW_LOCALHOST || '').toLowerCase() === 'true';
+}
+
+function getAllowedSauBins() {
+  const allow = new Set(['sau']);
+  const envBin = String(process.env.SAU_BIN || '').trim();
+  if (envBin) allow.add(envBin);
+  const extra = String(process.env.SAU_BIN_ALLOWLIST || '').trim();
+  if (extra) {
+    for (const entry of extra.split(',')) {
+      const clean = entry.trim();
+      if (clean) allow.add(clean);
+    }
+  }
+  return allow;
+}
+
+export function resolveAllowedSauBin(rawBin) {
+  const candidate = String(rawBin ?? 'sau').trim() || 'sau';
+  if (!SAFE_BIN_RE.test(candidate) || candidate.includes('..') || !getAllowedSauBins().has(candidate)) {
+    throw Object.assign(new Error('不允许的 sau_bin 可执行路径，仅允许白名单命令'), { code: 'VALIDATION_ERROR' });
+  }
+  return candidate;
+}
+
 export function assertSidecarUrl(rawUrl) {
   const s = String(rawUrl || '').trim();
-  if (!s) throw new Error('Sidecar 地址不能为空');
-  let u;
-  try { u = new URL(s); } catch { throw new Error('Sidecar 地址格式无效'); }
-  if (u.username || u.password) throw new Error('Sidecar 地址不允许包含内嵌凭据');
-  const host = u.hostname.toLowerCase();
-  if (BLOCKED_META_HOSTS.has(host)) throw new Error('禁止访问云元数据地址');
-  if (u.protocol === 'https:') {
-    return u.toString().replace(/\/+$/, '');
-  }
-  if (u.protocol === 'http:' && LOOPBACK_HOSTS.has(host)) {
-    return u.toString().replace(/\/+$/, '');
-  }
-  throw new Error('外部 Sidecar 必须使用 https://（仅本机 127.0.0.1 / localhost 允许 http://）');
+  if (!s) throw Object.assign(new Error('Sidecar 地址不能为空'), { code: 'VALIDATION_ERROR' });
+  const u = assertSafeOutboundUrl(s, {
+    allowHttp: false,
+    allowLoopback: isSidecarLoopbackAllowed(),
+    httpsMsg: '外部 Sidecar 必须使用 https:// 协议',
+    credMsg: 'Sidecar 地址不允许包含内嵌凭据',
+    metadataMsg: 'Sidecar 禁止访问云元数据地址',
+    blockedMsg: 'Sidecar 禁止访问本机或内网地址',
+  });
+  return u.toString().replace(/\/+$/, '');
 }
 
 function clampInt(val, def, lo, hi) {
@@ -69,23 +92,40 @@ function clampInt(val, def, lo, hi) {
   return Math.min(hi, Math.max(lo, Math.floor(n)));
 }
 
+function sameOrigin(a, b) {
+  if (!a || !b) return false;
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
 export function normalizeSidecarConfig(raw = {}, existing = {}) {
   const src = { ...DEFAULT_CONFIG, ...existing, ...raw };
   const mode = src.mode === 'sau_cli' ? 'sau_cli' : 'http';
   const baseUrl = String(src.base_url || '').trim();
-  if (baseUrl) assertSidecarUrl(baseUrl);
+  const normalizedBaseUrl = baseUrl ? assertSidecarUrl(baseUrl) : '';
   const sauAccount = String(src.sau_account || 'default').trim() || 'default';
-  if (!SAFE_ACCOUNT_RE.test(sauAccount)) throw new Error('sau 账号名仅允许字母、数字、点、下划线与连字符');
-  const sauBin = String(src.sau_bin || 'sau').trim() || 'sau';
-  if (!SAFE_BIN_RE.test(sauBin) || sauBin.includes('..')) throw new Error('sau 可执行路径格式无效');
+  if (!SAFE_ACCOUNT_RE.test(sauAccount)) {
+    throw Object.assign(new Error('sau 账号名仅允许字母、数字、点、下划线与连字符'), { code: 'VALIDATION_ERROR' });
+  }
+  const sauBin = resolveAllowedSauBin(src.sau_bin);
   const tone = ['friendly', 'playful', 'brief'].includes(src.reply_tone) ? src.reply_tone : 'friendly';
+  const clearToken = raw.clear_auth_token === true;
+  const changedBaseUrlOrigin = Boolean(
+    raw.base_url !== undefined
+    && existing.base_url
+    && (!normalizedBaseUrl || !sameOrigin(existing.base_url, normalizedBaseUrl)),
+  );
+  const existingToken = clearToken || changedBaseUrlOrigin ? '' : String(existing.auth_token || '');
   const authToken = raw.auth_token !== undefined
-    ? (String(raw.auth_token || '').trim() || (raw.clear_auth_token ? '' : String(existing.auth_token || '')))
-    : String(existing.auth_token || '');
+    ? (String(raw.auth_token || '').trim() || existingToken)
+    : existingToken;
 
   return {
     mode,
-    base_url: baseUrl ? assertSidecarUrl(baseUrl) : '',
+    base_url: normalizedBaseUrl,
     auth_token: authToken,
     sau_bin: sauBin,
     sau_account: sauAccount,
@@ -102,14 +142,18 @@ export function normalizeSidecarConfig(raw = {}, existing = {}) {
 
 export function getDouyinSidecarConfig(companionId) {
   const row = getCompanionPluginConfig(companionId, DOUYIN_SIDECAR_PLUGIN_ID);
+  const storedCfg = row?.config && typeof row.config === 'object' ? row.config : {};
+  const envUrl = String(process.env.DOUYIN_SIDECAR_URL || '').trim().replace(/\/+$/, '');
+  const storedUrl = String(storedCfg.base_url || '').trim().replace(/\/+$/, '');
+  const canInheritEnvToken = !storedUrl || (Boolean(envUrl) && storedUrl === envUrl);
   const envFallback = {
-    base_url: process.env.DOUYIN_SIDECAR_URL || '',
-    auth_token: process.env.DOUYIN_SIDECAR_TOKEN || '',
+    base_url: envUrl,
+    auth_token: canInheritEnvToken ? (process.env.DOUYIN_SIDECAR_TOKEN || '') : '',
     sau_account: process.env.DOUYIN_SAU_ACCOUNT || 'default',
   };
   let cfg;
   try {
-    cfg = normalizeSidecarConfig(row?.config || {}, envFallback);
+    cfg = normalizeSidecarConfig(storedCfg, envFallback);
   } catch {
     cfg = { ...DEFAULT_CONFIG };
   }
@@ -144,9 +188,14 @@ export function sanitizeSidecarConfigForClient(state) {
 }
 
 export function saveDouyinSidecarConfig(companionId, { enabled, config = {} } = {}) {
-  const prev = getDouyinSidecarConfig(companionId);
-  const nextCfg = normalizeSidecarConfig(config, prev.config);
-  const nextEnabled = enabled !== undefined ? Boolean(enabled) : prev.enabled;
+  const row = getCompanionPluginConfig(companionId, DOUYIN_SIDECAR_PLUGIN_ID);
+  const storedCfg = row?.config && typeof row.config === 'object' ? row.config : {};
+  const existingDefaults = {
+    ...storedCfg,
+    sau_account: storedCfg.sau_account || process.env.DOUYIN_SAU_ACCOUNT || 'default',
+  };
+  const nextCfg = normalizeSidecarConfig(config, existingDefaults);
+  const nextEnabled = enabled !== undefined ? Boolean(enabled) : Boolean(row?.enabled);
   upsertCompanionPluginConfig(companionId, DOUYIN_SIDECAR_PLUGIN_ID, {
     enabled: nextEnabled,
     config: nextCfg,
@@ -162,23 +211,33 @@ function buildAuthHeaders(config, extra = {}) {
 
 function classifySidecarError(status, bodyObj, rawText) {
   const code = String(bodyObj?.code || bodyObj?.error_code || '').toUpperCase();
-  const msg = String(bodyObj?.error || bodyObj?.message || rawText || `HTTP ${status}`).slice(0, 240);
-  if (code === 'LOGIN_REQUIRED' || /login[_\s-]?required|未登录|登录已过期|cookie.*expired/i.test(msg)) {
-    return { code: 'LOGIN_REQUIRED', needs_human_action: true, message: `抖音登录态已失效，请在 Sidecar 端重新扫码登录：${msg}` };
+  const rawMsg = String(bodyObj?.error || bodyObj?.message || rawText || '');
+  if (code === 'LOGIN_REQUIRED' || /login[_\s-]?required|未登录|登录已过期|cookie.*expired/i.test(rawMsg)) {
+    return { code: 'LOGIN_REQUIRED', needs_human_action: true, message: '抖音登录态已失效，请在 Sidecar 端重新扫码登录' };
   }
-  if (code === 'CAPTCHA_REQUIRED' || /captcha|滑块|验证码|二次验证|verify/i.test(msg)) {
-    return { code: 'CAPTCHA_REQUIRED', needs_human_action: true, message: `触发抖音安全验证，请人工完成验证后再继续：${msg}` };
+  if (code === 'CAPTCHA_REQUIRED' || /captcha|滑块|验证码|二次验证|verify/i.test(rawMsg)) {
+    return { code: 'CAPTCHA_REQUIRED', needs_human_action: true, message: '触发抖音安全验证，请人工完成验证后再继续' };
   }
-  return { code: code || 'SIDECAR_ERROR', needs_human_action: false, message: msg };
+  if (status === 401 || status === 403) {
+    return { code: code || 'SIDECAR_AUTH_ERROR', needs_human_action: false, message: `Sidecar 鉴权失败 (HTTP ${status})` };
+  }
+  if (status === 404) {
+    return { code: code || 'SIDECAR_NOT_FOUND', needs_human_action: false, message: 'Sidecar 接口不存在 (HTTP 404)' };
+  }
+  return { code: code || 'SIDECAR_ERROR', needs_human_action: false, message: `Sidecar 服务请求失败 (HTTP ${status || 'ERR'})` };
 }
 
-async function sidecarJsonRequest(config, endpoint, { method = 'GET', body = null, timeoutMs = 20_000, fetchImpl = fetch } = {}) {
+async function sidecarJsonRequest(config, endpoint, { method = 'GET', body = null, timeoutMs = 20_000, fetchImpl = fetch, dnsLookup = null } = {}) {
   const base = assertSidecarUrl(config.base_url);
+  if (fetchImpl === NATIVE_FETCH || dnsLookup) {
+    await validateOutboundHostDns(base, { allowLoopback: isSidecarLoopbackAllowed(), lookup: dnsLookup });
+  }
   const headers = buildAuthHeaders(config, body ? { 'Content-Type': 'application/json' } : {});
   const resp = await fetchImpl(`${base}${endpoint}`, {
     method,
     headers,
     ...(body ? { body: JSON.stringify(body) } : {}),
+    redirect: 'error',
     signal: AbortSignal.timeout(timeoutMs),
   });
   const text = await resp.text();
@@ -194,8 +253,22 @@ async function sidecarJsonRequest(config, endpoint, { method = 'GET', body = nul
 export async function checkSidecarHealth(config, { deps = {} } = {}) {
   if (config.mode === 'sau_cli') {
     const runExec = deps.execFile || execFileAsync;
+    let sauBin;
     try {
-      const { stdout, stderr } = await runExec(config.sau_bin || 'sau', ['douyin', 'check', '--account', config.sau_account], { timeout: 20_000 });
+      sauBin = resolveAllowedSauBin(config.sau_bin);
+    } catch (e) {
+      return {
+        ok: false,
+        mode: 'sau_cli',
+        logged_in: false,
+        needs_login: false,
+        account_name: config.sau_account,
+        supports_comments: false,
+        detail: e.message,
+      };
+    }
+    try {
+      const { stdout, stderr } = await runExec(sauBin, ['douyin', 'check', '--account', config.sau_account], { timeout: 20_000 });
       const out = `${stdout || ''} ${stderr || ''}`.trim();
       const expired = /expired|invalid|未登录|失败|login/i.test(out);
       return {
@@ -205,7 +278,7 @@ export async function checkSidecarHealth(config, { deps = {} } = {}) {
         needs_login: expired,
         account_name: config.sau_account,
         supports_comments: false,
-        detail: out.slice(0, 180) || 'sau CLI 可用',
+        detail: expired ? 'sau CLI 检测到登录态失效' : 'sau CLI 可用',
       };
     } catch (e) {
       return {
@@ -215,7 +288,7 @@ export async function checkSidecarHealth(config, { deps = {} } = {}) {
         needs_login: false,
         account_name: config.sau_account,
         supports_comments: false,
-        detail: e.code === 'ENOENT' ? `未找到命令 ${config.sau_bin}（请先安装 social-auto-upload）` : String(e.message || e).slice(0, 180),
+        detail: e.code === 'ENOENT' ? '未找到白名单 sau 命令（请先安装 social-auto-upload）' : 'sau CLI 状态检查失败',
       };
     }
   }
@@ -224,7 +297,7 @@ export async function checkSidecarHealth(config, { deps = {} } = {}) {
     return { ok: false, mode: 'http', logged_in: false, needs_login: false, supports_comments: false, detail: '尚未配置 Sidecar 地址' };
   }
   try {
-    const data = await sidecarJsonRequest(config, '/health', { timeoutMs: 8000, fetchImpl: deps.fetch || fetch });
+    const data = await sidecarJsonRequest(config, '/health', { timeoutMs: 8000, fetchImpl: deps.fetch || fetch, dnsLookup: deps.dnsLookup || null });
     const loggedIn = data.logged_in !== false;
     return {
       ok: true,
@@ -263,6 +336,13 @@ export async function publishDraftViaSidecar(companion, draft, config, { draftOn
   }
 
   if (config.mode === 'sau_cli') {
+    if (effectiveDraftOnly) {
+      throw Object.assign(
+        new Error('sau CLI 模式暂不支持仅保存草稿箱（draft_only=true），请关闭「仅存草稿」或切换为 HTTP Sidecar 模式'),
+        { code: 'UNSUPPORTED_DRAFT_ONLY', needs_human_action: false },
+      );
+    }
+    const sauBin = resolveAllowedSauBin(config.sau_bin);
     const runExec = deps.execFile || execFileAsync;
     const tagsCsv = (Array.isArray(draft.hashtags) ? draft.hashtags : []).join(',');
     const args = hasVideo
@@ -283,13 +363,13 @@ export async function publishDraftViaSidecar(companion, draft, config, { draftOn
           ...(tagsCsv ? ['--tags', tagsCsv] : []),
         ];
     try {
-      const { stdout } = await runExec(config.sau_bin || 'sau', args, { timeout: 120_000 });
+      await runExec(sauBin, args, { timeout: 120_000 });
       return {
         ok: true,
         mode: 'sau_cli',
-        draft_only: effectiveDraftOnly,
+        draft_only: false,
         external_item_id: null,
-        detail: String(stdout || 'sau CLI 上传完成').trim().slice(0, 200),
+        detail: 'sau CLI 上传完成',
       };
     } catch (e) {
       const info = classifySidecarError(500, null, `${e.message || ''} ${e.stderr || ''}`);

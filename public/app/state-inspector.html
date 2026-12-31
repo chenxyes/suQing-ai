@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <script>(function(){try{var p=localStorage.getItem('xiyu_theme')||'auto';var d=p==='dark'||(p==='auto'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.setAttribute('data-theme',d?'dark':'light');}catch(e){}})();</script>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>状态自查与重置面板 · 溪语AI</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+  <link rel="stylesheet" href="/app/tailwind.css" />
+  <link rel="stylesheet" href="/app/glass.css" />
+  <style>
+    html { -webkit-font-smoothing: antialiased; }
+    body { background: #FAFAFA; }
+    .card { background:#fff; border-radius:16px; box-shadow:0 2px 12px rgba(0,0,0,0.06); }
+    .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; }
+  </style>
+  <script src="/app/theme.js" defer></script>
+  <script src="/app/shared.js"></script>
+</head>
+<body class="min-h-screen font-sans text-ink">
+
+<header class="sticky top-0 z-50 bg-white/80 backdrop-blur border-b border-line px-6 h-14 flex items-center justify-between">
+  <div class="flex items-center gap-3">
+    <a href="/app/dashboard.html" class="text-sm text-mute hover:text-sakura-deep">← 控制台</a>
+    <span class="text-line">|</span>
+    <span class="font-semibold text-sakura-deep text-sm">她此刻记住的状态</span>
+    <span id="companionBadge" class="text-xs text-mute"></span>
+  </div>
+  <div class="flex items-center gap-2 text-xs">
+    <a href="/app/memories.html" class="px-3 py-1.5 rounded-lg border border-line hover:border-sakura">记忆管理</a>
+    <a id="linkPromptDebug" href="/app/debug-prompt.html" class="px-3 py-1.5 rounded-lg border border-line hover:border-sakura">Prompt 调试</a>
+    <button id="btnRefresh" class="px-3 py-1.5 rounded-lg bg-sakura text-white hover:bg-sakura-deep">刷新</button>
+  </div>
+</header>
+
+<main class="max-w-5xl mx-auto px-4 py-6 pb-20 space-y-5">
+  <div id="msgArea" class="hidden rounded-xl px-4 py-3 text-sm"></div>
+  <div id="contentGrid" class="hidden space-y-5">
+    <section class="card p-5">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <h2 class="text-sm font-bold">总览与微信窗口</h2>
+        <span id="wechatWinPill" class="badge bg-gray-100 text-gray-700">—</span>
+      </div>
+      <div id="overviewMeta" class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs"></div>
+    </section>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+      <section class="card p-5">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-sm font-bold">冲突弧与情绪状态</h2>
+          <button id="btnResetArc" class="text-xs px-3 py-1 rounded-lg border border-red-200 text-red-600 hover:bg-red-50">重置冲突弧</button>
+        </div>
+        <div id="arcEmotionBox" class="text-xs space-y-2 text-mute"></div>
+      </section>
+
+      <section class="card p-5">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-sm font-bold">进行中约会</h2>
+          <button id="btnEndDate" class="text-xs px-3 py-1 rounded-lg border border-line hover:border-sakura">手动结束约会</button>
+        </div>
+        <div id="dateSessionBox" class="text-xs space-y-2 text-mute"></div>
+      </section>
+
+      <section class="card p-5">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-sm font-bold">今日日程</h2>
+          <button id="btnRegenSchedule" class="text-xs px-3 py-1 rounded-lg border border-line hover:border-sakura">重新生成今日日程</button>
+        </div>
+        <div id="scheduleBox" class="text-xs space-y-1.5 text-mute max-h-60 overflow-y-auto"></div>
+      </section>
+
+      <section class="card p-5">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-sm font-bold">睡眠/离线未消化消息</h2>
+          <button id="btnClearMissed" class="text-xs px-3 py-1 rounded-lg border border-red-200 text-red-600 hover:bg-red-50">清空待消化队列</button>
+        </div>
+        <div id="missedBox" class="text-xs space-y-1.5 text-mute max-h-60 overflow-y-auto"></div>
+      </section>
+    </div>
+
+    <section class="card p-5">
+      <h2 class="text-sm font-bold mb-3">未了结约定与照片承诺（Open Loops / Her Promises）</h2>
+      <div id="openLoopsBox" class="space-y-2 text-xs"></div>
+    </section>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+      <section class="card p-5">
+        <h2 class="text-sm font-bold mb-3">默契与说话规则（Shaping）</h2>
+        <div id="shapingBox" class="space-y-2 text-xs"></div>
+      </section>
+
+      <section class="card p-5">
+        <h2 class="text-sm font-bold mb-3">在读/在追作品（Current Works）</h2>
+        <div id="worksBox" class="space-y-2 text-xs"></div>
+      </section>
+
+      <section class="card p-5">
+        <h2 class="text-sm font-bold mb-3">身体与生活状态（Life State）</h2>
+        <div id="lifeStateBox" class="space-y-2 text-xs"></div>
+      </section>
+
+      <section class="card p-5">
+        <h2 class="text-sm font-bold mb-3">提醒列表（Reminders）</h2>
+        <div id="remindersBox" class="space-y-2 text-xs max-h-64 overflow-y-auto"></div>
+      </section>
+    </div>
+
+    <section class="card p-5">
+      <h2 class="text-sm font-bold mb-3">个人画像（原始 vs Prompt 召回差异）</h2>
+      <div id="profileDiffBox" class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs"></div>
+    </section>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+      <section class="card p-5">
+        <h2 class="text-sm font-bold mb-3">她的喜好/雷区（Preferences）</h2>
+        <div id="prefsBox" class="text-xs text-mute space-y-1 max-h-52 overflow-y-auto"></div>
+      </section>
+      <section class="card p-5">
+        <h2 class="text-sm font-bold mb-3">人物背景设定（Persona Facts）</h2>
+        <div id="factsBox" class="text-xs text-mute space-y-1 max-h-52 overflow-y-auto"></div>
+      </section>
+    </div>
+  </div>
+</main>
+
+<script>
+const esc = (s) => (window.XiyuUI ? window.XiyuUI.escapeHtml(s) : String(s ?? ''));
+let _cid = '';
+
+function showMsg(text, ok = false) {
+  const el = document.getElementById('msgArea');
+  el.className = 'rounded-xl px-4 py-3 text-sm ' + (ok ? 'bg-green-50 border border-green-200 text-green-700' : 'bg-red-50 border border-red-200 text-red-700');
+  el.textContent = text;
+  el.classList.remove('hidden');
+}
+
+async function apiCall(path, method = 'GET', body = null) {
+  const headers = window.XiyuUI.authHeaders();
+  const res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  if (res.status === 401) {
+    showMsg('登录态已失效，请重新登录');
+    return null;
+  }
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.ok) {
+    showMsg((json && (json.error || json.message)) || ('请求失败 HTTP ' + res.status));
+    return null;
+  }
+  return json.data;
+}
+
+async function ensureCid() {
+  const p = new URLSearchParams(location.search);
+  let cid = p.get('id') || localStorage.getItem('xiyu_companion_id') || '';
+  if (!cid) {
+    const me = await apiCall('/api/me/companion');
+    if (me?.companion_id) {
+      cid = String(me.companion_id);
+      try { localStorage.setItem('xiyu_companion_id', cid); } catch {}
+    }
+  }
+  _cid = cid;
+  if (_cid) {
+    document.getElementById('companionBadge').textContent = '#' + _cid;
+    document.getElementById('linkPromptDebug').href = '/app/debug-prompt.html?id=' + encodeURIComponent(_cid);
+  }
+  return _cid;
+}
+
+function renderState(d) {
+  const c = d.companion || {};
+  const win = d.wechat_window || {};
+  const pill = document.getElementById('wechatWinPill');
+  pill.textContent = win.open ? ('24h 窗口开启中 · 未回 ' + (win.proactive_unanswered || 0)) : ('窗口关闭 · 未回 ' + (win.proactive_unanswered || 0));
+  pill.className = 'badge ' + (win.open ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-600');
+
+  document.getElementById('overviewMeta').innerHTML = [
+    ['伴侣名称', c.name || '-'],
+    ['关系阶段', c.relationship_stage || '-'],
+    ['心情 / 好感', (c.current_mood || '-') + ' · ' + (c.affection_level ?? '-')],
+    ['静音 / 安全 / 伴随', (c.silent_mode ? '静音' : '正常') + ' / ' + (c.safe_mode ? '安全锁' : '常规') + ' / ' + (c.presence_mode || 'together')],
+  ].map(([k, v]) => `<div class="p-2.5 rounded-lg border border-line"><div class="text-mute mb-0.5">${esc(k)}</div><div class="font-semibold text-ink">${esc(v)}</div></div>`).join('');
+
+  const arc = d.arc_state || {};
+  const emo = d.emotion_state || {};
+  document.getElementById('arcEmotionBox').innerHTML = `
+    <div>冲突弧状态：<strong class="text-ink">${esc(arc.arc_state || 'normal')}</strong>${arc.open_event ? ' · 活跃事件：' + esc(arc.open_event.type + ' (' + arc.open_event.repair_status + ')') : ''}</div>
+    <div>情绪：心情=${esc(emo.mood || c.current_mood || '-')} · 烦躁 annoyance=${esc(emo.annoyance ?? 0)} · 信任 trust=${esc(emo.trust ?? 50)} · 耐心 patience=${esc(emo.patience ?? 60)}</div>
+  `;
+
+  const activeDate = d.date_session?.active;
+  document.getElementById('dateSessionBox').innerHTML = activeDate
+    ? `<div>进行中：<strong class="text-ink">${esc(activeDate.scene || activeDate.title || '约会会话 #' + activeDate.id)}</strong>（状态 ${esc(activeDate.status || 'active')}）</div>`
+    : '<div>当前没有进行中的约会会话</div>';
+
+  const sched = d.daily_schedule || {};
+  const schedItems = Array.isArray(sched.items) ? sched.items : [];
+  document.getElementById('scheduleBox').innerHTML = schedItems.length
+    ? schedItems.map(it => `<div><span class="font-mono text-ink">${esc(it.time)}</span> ${esc(it.activity)}</div>`).join('')
+    : '<div>暂无今日日程</div>';
+
+  const missed = Array.isArray(d.missed_messages) ? d.missed_messages : [];
+  document.getElementById('missedBox').innerHTML = missed.length
+    ? missed.map(m => `<div class="border-b border-line pb-1">[${esc(m.msg_type)}] ${esc(m.content)}</div>`).join('')
+    : '<div>暂无未消化离线消息</div>';
+
+  const loops = d.open_loops?.all || [];
+  document.getElementById('openLoopsBox').innerHTML = loops.length
+    ? loops.map(l => `<div class="flex items-center justify-between gap-2 p-2 rounded-lg border border-line">
+        <div>
+          <span class="badge ${l.loop_kind === 'her_promise' ? 'bg-pink-100 text-pink-700' : 'bg-blue-50 text-blue-700'}">${esc(l.loop_kind || 'user_said')}</span>
+          <span class="badge bg-gray-100 text-gray-700">${esc(l.status)}</span>
+          <span class="font-medium text-ink ml-1">${esc(l.title)}</span>
+          ${l.due_at ? `<span class="text-mute ml-1">${esc(l.due_at)}</span>` : ''}
+        </div>
+        <div class="flex gap-1.5 flex-shrink-0">
+          ${l.status === 'open' ? `<button class="px-2 py-1 rounded border border-line hover:border-sakura" onclick="resolveLoop(${l.id})">标记解决</button>` : ''}
+          <button class="px-2 py-1 rounded border border-red-200 text-red-600 hover:bg-red-50" onclick="deleteLoop(${l.id})">删除</button>
+        </div>
+      </div>`).join('')
+    : '<div class="text-mute">暂无约定或照片承诺</div>';
+
+  const shaping = d.shaping || [];
+  document.getElementById('shapingBox').innerHTML = shaping.length
+    ? shaping.map(s => `<div class="flex items-center justify-between gap-2 p-2 rounded-lg border border-line">
+        <div><span class="badge bg-gray-100 text-gray-700">${esc(s.kind)}</span> <span class="text-ink ml-1">${esc(s.content)}</span></div>
+        <button class="px-2 py-1 rounded border border-red-200 text-red-600 hover:bg-red-50" onclick="deleteShaping(${s.id})">删除</button>
+      </div>`).join('')
+    : '<div class="text-mute">暂无默契规则</div>';
+
+  const works = d.current_works?.recent || [];
+  document.getElementById('worksBox').innerHTML = works.length
+    ? works.map(w => `<div class="flex items-center justify-between gap-2 p-2 rounded-lg border border-line">
+        <div><span class="badge bg-gray-100 text-gray-700">${esc(w.status)}</span> <span class="text-ink ml-1">${esc(w.title)}</span></div>
+        ${w.status === 'active' ? `<button class="px-2 py-1 rounded border border-line hover:border-sakura" onclick="retireWork(${w.id})">标记完结</button>` : ''}
+      </div>`).join('')
+    : '<div class="text-mute">暂无在读/在追作品</div>';
+
+  const life = d.life_state?.recent || [];
+  document.getElementById('lifeStateBox').innerHTML = life.length
+    ? life.map(ls => `<div class="flex items-center justify-between gap-2 p-2 rounded-lg border border-line">
+        <div><span class="badge bg-gray-100 text-gray-700">${esc(ls.kind)}/${esc(ls.status)}</span> <span class="text-ink ml-1">${esc(ls.phase || ls.note || '')}</span></div>
+        ${ls.status === 'active' ? `<button class="px-2 py-1 rounded border border-red-200 text-red-600 hover:bg-red-50" onclick="clearLifeState(${ls.id})">清除</button>` : ''}
+      </div>`).join('')
+    : '<div class="text-mute">暂无生理/身体状态记录</div>';
+
+  const rems = d.reminders || [];
+  document.getElementById('remindersBox').innerHTML = rems.length
+    ? rems.map(r => `<div class="flex items-center justify-between gap-2 p-2 rounded-lg border border-line">
+        <div><span class="badge bg-gray-100 text-gray-700">${esc(r.repeat_rule || r.reminder_type || 'once')}</span> <span class="text-ink ml-1">${esc(r.title)}</span> <span class="text-mute">${esc(r.date || '')}${!r.enabled ? ' (停用)' : ''}</span></div>
+        <button class="px-2 py-1 rounded border border-red-200 text-red-600 hover:bg-red-50" onclick="deleteReminder(${r.id})">删除</button>
+      </div>`).join('')
+    : '<div class="text-mute">暂无提醒</div>';
+
+  const prof = d.user_profile || {};
+  document.getElementById('profileDiffBox').innerHTML = `
+    <div class="p-3 rounded-lg border border-line"><div class="font-semibold mb-1">原始档案 (raw)</div><pre class="whitespace-pre-wrap text-mute">${esc(JSON.stringify(prof.raw || null, null, 2))}</pre></div>
+    <div class="p-3 rounded-lg border border-line"><div class="font-semibold mb-1">注入 Prompt 视图 (for_recall · ${prof.visible_to_prompt ? '可见' : '未注入'})</div><pre class="whitespace-pre-wrap text-mute">${esc(JSON.stringify(prof.for_recall || null, null, 2))}</pre></div>
+  `;
+
+  const prefs = d.preferences || [];
+  document.getElementById('prefsBox').innerHTML = prefs.length
+    ? prefs.map(p => `<div>[${esc(p.type || '-')}] ${esc(p.target || '')} (${esc(p.intensity ?? 3)}/5)</div>`).join('')
+    : '<div>暂无显式偏好</div>';
+
+  const facts = d.persona_facts || [];
+  document.getElementById('factsBox').innerHTML = facts.length
+    ? facts.slice(0, 30).map(f => `<div>[${esc(f.category)}] ${esc(f.content)}</div>`).join('')
+    : '<div>暂无背景设定</div>';
+}
+
+async function loadInspector() {
+  const cid = await ensureCid();
+  if (!cid) { showMsg('未找到伴侣 ID，请先从控制台进入'); return; }
+  const data = await apiCall('/api/companions/' + encodeURIComponent(cid) + '/state-inspector');
+  if (!data) return;
+  document.getElementById('msgArea').classList.add('hidden');
+  document.getElementById('contentGrid').classList.remove('hidden');
+  renderState(data);
+}
+
+window.resolveLoop = async (loopId) => {
+  if (await apiCall(`/api/companions/${_cid}/open-loops/${loopId}`, 'PATCH', { status: 'resolved' })) {
+    showMsg('已标记解决', true); loadInspector();
+  }
+};
+window.deleteLoop = async (loopId) => {
+  if (await apiCall(`/api/companions/${_cid}/open-loops/${loopId}`, 'DELETE')) {
+    showMsg('已删除约定', true); loadInspector();
+  }
+};
+window.deleteShaping = async (sid) => {
+  if (await apiCall(`/api/companions/${_cid}/shaping/${sid}`, 'DELETE')) {
+    showMsg('已删除默契规则', true); loadInspector();
+  }
+};
+window.retireWork = async (wid) => {
+  if (await apiCall(`/api/companions/${_cid}/current-works/${wid}/retire`, 'POST', { status: 'finished' })) {
+    showMsg('已标记完结', true); loadInspector();
+  }
+};
+window.clearLifeState = async (lsid) => {
+  if (await apiCall(`/api/companions/${_cid}/life-state/${lsid}`, 'DELETE')) {
+    showMsg('已清除状态记录', true); loadInspector();
+  }
+};
+window.deleteReminder = async (rid) => {
+  if (await apiCall(`/api/companions/${_cid}/reminders/${rid}`, 'DELETE')) {
+    showMsg('已删除提醒', true); loadInspector();
+  }
+};
+
+document.getElementById('btnRefresh').onclick = loadInspector;
+document.getElementById('btnResetArc').onclick = async () => {
+  if (await apiCall(`/api/companions/${_cid}/arc/reset`, 'POST', {})) { showMsg('冲突弧已重置为 normal', true); loadInspector(); }
+};
+document.getElementById('btnEndDate').onclick = async () => {
+  if (await apiCall(`/api/companions/${_cid}/date-session/active`, 'DELETE')) { showMsg('已处理当前约会会话', true); loadInspector(); }
+};
+document.getElementById('btnRegenSchedule').onclick = async () => {
+  const res = await apiCall(`/api/companions/${_cid}/daily-schedule/regenerate`, 'POST', {});
+  if (res) { showMsg(res.regenerated ? '今日日程已重生成' : ('旧日程已清空（重生成失败：' + (res.error || '未配置模型') + '）'), true); loadInspector(); }
+};
+document.getElementById('btnClearMissed').onclick = async () => {
+  if (await apiCall(`/api/companions/${_cid}/missed-messages`, 'DELETE')) { showMsg('未消化消息队列已清空', true); loadInspector(); }
+};
+
+loadInspector();
+</script>
+</body>
+</html>

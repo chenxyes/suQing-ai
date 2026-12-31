@@ -22,36 +22,34 @@ const LEGACY_SECRET_FILE = path.resolve(
   '..',
   '.auth-secret',
 );
-const SECRET_FILE = process.env.XIYU_DATA_DIR
-  ? path.resolve(process.env.XIYU_DATA_DIR, '.auth-secret')
-  : LEGACY_SECRET_FILE;
 const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
-let SECRET = null;
-function getSecret() {
-  if (SECRET) return SECRET;
-  if (process.env.AUTH_SECRET && process.env.AUTH_SECRET.length >= 32) {
-    SECRET = process.env.AUTH_SECRET;
-    return SECRET;
+// Preserve session stability on read-only deployments if persistence fails.
+const volatileSecrets = new Map();
+
+export function resolveAuthSecret({ createIfMissing = false } = {}) {
+  const { AUTH_SECRET, XIYU_DATA_DIR } = process.env;
+  if (AUTH_SECRET?.length >= 32) return AUTH_SECRET;
+  const file = XIYU_DATA_DIR ? path.resolve(XIYU_DATA_DIR, '.auth-secret') : LEGACY_SECRET_FILE;
+  for (const candidate of new Set([file, LEGACY_SECRET_FILE])) {
+    if (!existsSync(candidate)) continue;
+    const secret = readFileSync(candidate, 'utf8').trim();
+    if (secret.length >= 32) return secret;
   }
-  for (const candidate of [SECRET_FILE, LEGACY_SECRET_FILE]) {
-    if (existsSync(candidate)) {
-      const val = readFileSync(candidate, 'utf-8').trim();
-      if (val.length >= 32) {
-        SECRET = val;
-        return SECRET;
-      }
-    }
-  }
-  // 第一次启动时生成
-  SECRET = crypto.randomBytes(48).toString('hex');
+  if (volatileSecrets.has(file)) return volatileSecrets.get(file);
+  if (!createIfMissing) return null;
+  const secret = crypto.randomBytes(48).toString('hex');
   try {
-    writeFileSync(SECRET_FILE, SECRET, { encoding: 'utf-8', mode: 0o600 });
-    log('info', `[Auth] generated new auth secret at ${SECRET_FILE}`);
+    writeFileSync(file, secret, { encoding: 'utf8', mode: 0o600 });
   } catch (err) {
-    log('warn', `[Auth] failed to persist secret: ${err.message}`);
+    volatileSecrets.set(file, secret);
+    log('warn', '[Auth] failed to persist secret: ' + err.message);
   }
-  return SECRET;
+  return secret;
+}
+
+function getSecret() {
+  return resolveAuthSecret({ createIfMissing: true });
 }
 
 function b64u(buf) {
@@ -133,13 +131,19 @@ export function requireAuth(req, res, next) {
 /**
  * 可选鉴权：有 token 就解，没就 next()，给那些既支持登录又支持游客的接口用。
  */
-export function softAuth(req, _res, next) {
+export function softAuth(req, res, next) {
   const bearer = req.get('authorization') || '';
   const m = bearer.match(/^Bearer\s+(.+)$/i);
   const token = m ? m[1].trim() : (req.get('x-auth-token') || '').trim();
   if (token) {
     const payload = verifyToken(token);
-    if (payload?.id) req.authUser = { id: Number(payload.id), username: payload.username || null };
+    if (payload?.id) {
+      const uid = Number(payload.id);
+      if (isAccountBanned(uid)) {
+        return res.status(403).json({ ok: false, success: false, message: '账号已被封禁' });
+      }
+      req.authUser = { id: uid, username: payload.username || null };
+    }
   }
   next();
 }

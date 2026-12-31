@@ -10,8 +10,9 @@ import { usesGroundedReplies, generateGroundedReply } from './reply_pipeline.mjs
  * Copyright (c) 2026 溪语 AI Contributors. MIT License.
  */
 
+import { parseDbTimestampMs } from './utils/time.mjs';
 import { availabilityWindowForReply, preserveAvailabilityWindow, reviewPressureTail } from './pressure_tail.mjs';
-import { parseMessage, sendTextMessage, sendTyping, sendMessageItem, rememberContextToken, peekSendQuota } from './ilink.mjs';
+import { parseMessage, sendTextMessage, sendTextMessageDetailed, sendMessageItemDetailed, sendTyping, sendMessageItem, rememberContextToken, peekSendQuota } from './ilink.mjs';
 import { stripCurrentTurnFromHistory, isProtocolDuplicate } from './inbound_dedup.mjs';   // v1.21.4 #279
 import { generateReply, generateReplyWithTools, embedTextWithDescriptor } from './ai.mjs';
 import { isChatFallback } from './chat_response.mjs';
@@ -825,8 +826,35 @@ export function executeWechatAlbumCall({ call, source, companion, job, userText,
 
 // v1.10.53: 单轮回复处理（photo-intent + 文本回复管线）。由 burst flush 合并后调用，
 // COALESCE 关闭时直接调用。msg 为 shim，保留移植代码里的 msg.fromUser/.contextToken 写法。
-async function processUserTurn({ companion, binding, ctx, botId, fromUser, contextToken, triggerMessageId, userText, userParts = null, inboundImages = [], inboundImageTotalCount = null, _mergeDepth = 0 }) {
+async function processUserTurn(initialTurn) {
+  // Phase 1: one lock and one cancellation timestamp for the entire burst.
   const inputStartedAt = Date.now();
+  inflightUsers.add(initialTurn.fromUser);
+  let currentTurn = initialTurn;
+  try {
+    try { clearProactiveUnanswered(initialTurn.companion.id); } catch {}
+    const turnState = {
+      inputStartedAt, arcRoll: Math.random(), touchedMemoryIds: new Set(), recordedSafetySignals: new Set(),
+      committedWardrobeOutcome: null, committedDateOutcome: null, mergeDepth: initialTurn._mergeDepth || 0,
+    };
+    while (true) {
+      const nextTurn = await runProcessUserTurnAttempt(currentTurn, turnState);
+      if (!nextTurn) return;
+      currentTurn = nextTurn;
+    }
+  } catch (err) {
+    log('error', `[Bot] 处理消息异常: ${err.message}\n${err.stack}`);
+    try {
+      await sendTextMessage(currentTurn.ctx, currentTurn.fromUser, '抱歉，我现在有点忙，稍后再聊～', currentTurn.contextToken);
+    } catch { /* ignore */ }
+  } finally {
+    inflightUsers.delete(initialTurn.fromUser);
+  }
+}
+
+async function runProcessUserTurnAttempt(turn, turnState) {
+  const { companion, binding, ctx, botId, fromUser, contextToken, triggerMessageId,
+    userText, userParts = null, inboundImages = [], inboundImageTotalCount = null } = turn;
   const currentImageTotal = Math.max(
     Number(inboundImageTotalCount) || 0,
     ...(Array.isArray(inboundImages) ? inboundImages.map(img => Number(img?.originalIndex) || 0) : []),
@@ -837,31 +865,81 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     try { observeBehaviorInput(companion.id, userText); }
     catch (e) { log('warn', '[Behavior] input observation failed: ' + e.message); }
   }
-  inflightUsers.add(fromUser);  // 回复期间占用，防同一用户并发回复（调用前已查 has）
-  // v1.16.x: 用户开口了 → 清零"未回连发"计数，主动消息刹车解除
-  try { clearProactiveUnanswered(companion.id); } catch {}
-  try {
+  // Phase 2: preview the candidate turn. A later burst can replace it.
+  {
     const job = { companionId: companion.id, recipientId: fromUser, ctx, botId, contextToken, triggerMessageId };
     const recentTurns = getConversationContext(companion.id, 16);
     const _recentUserTexts = (recentTurns || []).filter(t => t && t.role === 'user').slice(-3).map(t => t.content || '');
     const _crisisLevel = detectCrisisLevel(userText, _recentUserTexts);
     const recentMessages = stripCurrentTurnFromHistory(getRecentHistory(fromUser, botId, 8), userParts || [userText]);
+    // ── v1.20 安全收尾 (Issue #3)：未成年人检测（未锁定时才检测；锁定是粘性的）──
+    // strong 即时锁定本轮生效；weak 走 LLM 带上下文（多轮累积），普通消息零额外开销。
+    if (!Number(companion.safe_mode)) {
+      try {
+        const minor = await detectMinorSmart(userText, getRecentHistory(msg.fromUser, botId, 8));
+        if (minor.level === 'strong') {
+          activateSafeMode(companion.id, minor.reason);
+          companion.safe_mode = 1;   // 本轮 prompt 即时生效，不等下一条
+        }
+      } catch (e) {
+        log('warn', `[MinorGuard] detect failed companion=${companion.id}: ${e.message}`);
+      }
+    }
+
+    // ── v1.9.0 #1 + v1.9.1: 安全风险检测 + 温度收紧 ────────────────────────
+    // 1. proactive 调度时会查 safety_events，24h 内有 high → 暂停普通主动消息
+    // 2. v1.9.1: 检测到 high/medium 后，本次 generateReply 用更低温度（更稳更少发散）
+    let userMsgSafetyLevel = 'none';
+    try {
+      const risk = detectSafetyRisk(userText);
+      userMsgSafetyLevel = risk.level;
+      const key = JSON.stringify([risk.level, [...(risk.signals || [])].sort()]);
+      if (risk.level !== 'none' && !turnState.recordedSafetySignals.has(key)) {
+        recordSafetyEvent({
+          companionId: companion.id,
+          userId: companion.user_id,
+          level: risk.level,
+          signals: risk.signals,
+          sourceText: userText,
+        });
+        turnState.recordedSafetySignals.add(key);
+        log('warn', `[Safety] level=${risk.level} companion=${companion.id} signals=${risk.signals.join(',')}`);
+      }
+    } catch (e) {
+      log('warn', `[Safety] detect failed companion=${companion.id}: ${e.message}`);
+    }
+
+    function finishPhotoTurn(summary, { unsafe = false, asyncPhoto = false } = {}) {
+      try { recordUserReplied(companion.id); } catch {}
+      try {
+        const state = getEmotionStateWithDefaults(companion.id);
+        const repeatLevel = escalationLevel(userText, recentTurns).level;
+        updateEmotionFromUserMessage(companion.id, state, userText, { companion, repeatLevel });
+      } catch {}
+      const photoUserTurn = saveConversationTurn(companion.id, 'user', userText, companion.chat_mode_active);
+      const photoAsstTurn = summary && !asyncPhoto
+        ? saveConversationTurn(companion.id, 'assistant', summary, companion.chat_mode_active) : null;
+      if (unsafe || !summary) return;
+      postProcess(companion, userText, summary, {
+        turnIds: [photoUserTurn?.id, photoAsstTurn?.id].filter(Boolean),
+        userTurnId: photoUserTurn?.id || null, queryEmbedding: null,
+      }).catch(err => log('error', '[Bot] postProcess 异常: ' + err.message));
+    }
+
     const albumTurn = { companion, job, userText, recentMessages, binding, msg };
-    const canUseAlbum = !inboundImages.length && _crisisLevel !== 'high' && !hasUnsafePhotoContent(userText) && getPhotoLimits().sendEnabled;
+    const canUseAlbum = !inboundImages.length && _crisisLevel !== 'high' && userMsgSafetyLevel !== 'high' && !hasUnsafePhotoContent(userText) && getPhotoLimits().sendEnabled;
     const explicit = canUseAlbum && detectAlbumExplicitFastPath(userText);
     if (explicit) {
       const outcome = await executeWechatAlbumCall({ ...albumTurn, source: 'fast_path', call: explicit });
       const albumReply = outcome.status === 'delivered' ? '' : outcome.fallbackReply;
-      saveConversationTurn(companion.id, 'user', userText, companion.chat_mode_active);
-      if (!albumReply || await sendAndRecord(ctx, fromUser, albumReply, contextToken, { _allowQueue: false })) {
-        saveConversationTurn(companion.id, 'assistant', albumReply || '[已发送照片]', companion.chat_mode_active);
-      }
+      const delivered = !albumReply || await sendAndRecord(ctx, fromUser, albumReply, contextToken, { _allowQueue: false });
+      finishPhotoTurn(delivered ? albumReply || '[已发送照片]' : null);
       return;
     }
     // ── 数字衣橱：发图送礼/试穿/下单/换穿识别（fail-open，绝不阻断正常对话）──
     let wardrobeOutcome = null;
     try {
-      wardrobeOutcome = await handleInboundWardrobeTurn({
+      wardrobeOutcome = turnState.committedWardrobeOutcome || await handleInboundWardrobeTurn({
         companion,
         userText,
         inboundImages,
@@ -869,6 +947,7 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
         recentMessages,
       });
       if (wardrobeOutcome?.item) {
+        turnState.committedWardrobeOutcome = wardrobeOutcome;
         log('info', `[Wardrobe] intent=${wardrobeOutcome.intent} companion=${companion.id} item=#${wardrobeOutcome.item.id} "${wardrobeOutcome.item.name}" status=${wardrobeOutcome.item.status}`);
       }
     } catch (e) {
@@ -878,13 +957,16 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     // ── 三层相处框架 & 约会剧场：自然启停/刷新/云约会与赛博合影识别（fail-open）──
     let dateOutcome = null;
     try {
-      dateOutcome = await handleInboundDateTurn({
+      dateOutcome = turnState.committedDateOutcome || await handleInboundDateTurn({
         companion,
         userText,
         inboundImages,
         inboundImageTotalCount: currentImageTotal,
         wardrobeHandled: !!wardrobeOutcome?.item,
       });
+      if (dateOutcome?.settledResult?.settled || dateOutcome?.savedUserPortrait) {
+        turnState.committedDateOutcome = dateOutcome;
+      }
       if (dateOutcome?.activeSession) {
         companion.current_scene = dateOutcome.activeSession.scene;
       } else if (dateOutcome?.settledResult?.settled) {
@@ -929,14 +1011,11 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     if (photoEsc.level >= 2) {
       log('info', `[Bot] #5b 气头停生图 companion=${companion.id} level=${photoEsc.level}`);
     }
-    if (_crisisLevel !== 'high' && photoIntent.type === 'strong_photo_request' && photoEsc.level < 2 && !hasDedicatedPhotoFlow) {
-      try { recordUserReplied(companion.id); } catch {}
-
+    if (_crisisLevel !== 'high' && userMsgSafetyLevel !== 'high' && photoIntent.type === 'strong_photo_request' && photoEsc.level < 2 && !hasDedicatedPhotoFlow) {
       // unsafe / 兜底 / gate 拒 都是同步小回复，不进异步路径
       if (hasUnsafePhotoContent(userText)) {
-        await sendAndRecord(ctx, msg.fromUser, UNSAFE_PHOTO_REPLY, msg.contextToken);
-        saveConversationTurn(companion.id, 'user', userText, companion.chat_mode_active);
-        saveConversationTurn(companion.id, 'assistant', UNSAFE_PHOTO_REPLY, companion.chat_mode_active);
+        const delivered = await sendAndRecord(ctx, msg.fromUser, UNSAFE_PHOTO_REPLY, msg.contextToken);
+        finishPhotoTurn(delivered ? UNSAFE_PHOTO_REPLY : null, { unsafe: true });
         return;
       }
 
@@ -949,16 +1028,16 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
       if (!gate.allowed) {
         const replyText = pickPhotoRequestFallback();
         log('debug', `[Bot] photo gate blocked companion=${companion.id} reason=${gate.reasons.join(',')} → fallback`);
-        await sendAndRecord(ctx, msg.fromUser, replyText, msg.contextToken);
-        saveConversationTurn(companion.id, 'user', userText, companion.chat_mode_active);
-        saveConversationTurn(companion.id, 'assistant', replyText, companion.chat_mode_active);
+        const delivered = await sendAndRecord(ctx, msg.fromUser, replyText, msg.contextToken);
+        finishPhotoTurn(delivered ? replyText : null);
         return;
       }
 
       // 已在生图中 → 发"还在挑"安抚 + return
       if (inflightPhoto.has(companion.id)) {
         const busyReply = pickPhotoBusyReply();
-        await sendAndRecord(ctx, msg.fromUser, busyReply, msg.contextToken);
+        const delivered = await sendAndRecord(ctx, msg.fromUser, busyReply, msg.contextToken);
+        finishPhotoTurn(delivered ? busyReply : null);
         log('info', `[Bot] photo gen already inflight, busy reply companion=${companion.id}`);
         return;
       }
@@ -966,45 +1045,10 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
       // v1.21.5 (PR-B)：ack 不再在此无条件发——移入 firePhotoTask，planner 判可行
       // 才承诺"这就拍"，拒绝则发人设婉拒句（修案 A/B：答应在可行性判断之前自打脸）。
       // 这里只记用户那条消息 + 占锁；ack/婉拒/图/兜底全由 firePhotoTask 统一发。
-      saveConversationTurn(companion.id, 'user', userText, companion.chat_mode_active);
+      finishPhotoTurn('[收到拍照请求]', { asyncPhoto: true });
       firePhotoTask({ ctx, msg, botId, photoCompanion, binding, userText, companion, gate });
 
       return;
-    }
-
-    // ── v1.20 安全收尾 (Issue #3)：未成年人检测（未锁定时才检测；锁定是粘性的）──
-    // strong 即时锁定本轮生效；weak 走 LLM 带上下文（多轮累积），普通消息零额外开销。
-    if (!Number(companion.safe_mode)) {
-      try {
-        const minor = await detectMinorSmart(userText, getRecentHistory(msg.fromUser, botId, 8));
-        if (minor.level === 'strong') {
-          activateSafeMode(companion.id, minor.reason);
-          companion.safe_mode = 1;   // 本轮 prompt 即时生效，不等下一条
-        }
-      } catch (e) {
-        log('warn', `[MinorGuard] detect failed companion=${companion.id}: ${e.message}`);
-      }
-    }
-
-    // ── v1.9.0 #1 + v1.9.1: 安全风险检测 + 温度收紧 ────────────────────────
-    // 1. proactive 调度时会查 safety_events，24h 内有 high → 暂停普通主动消息
-    // 2. v1.9.1: 检测到 high/medium 后，本次 generateReply 用更低温度（更稳更少发散）
-    let userMsgSafetyLevel = 'none';
-    try {
-      const risk = detectSafetyRisk(userText);
-      userMsgSafetyLevel = risk.level;
-      if (risk.level !== 'none') {
-        recordSafetyEvent({
-          companionId: companion.id,
-          userId: companion.user_id,
-          level: risk.level,
-          signals: risk.signals,
-          sourceText: userText,
-        });
-        log('warn', `[Safety] level=${risk.level} companion=${companion.id} signals=${risk.signals.join(',')}`);
-      }
-    } catch (e) {
-      log('warn', `[Safety] detect failed companion=${companion.id}: ${e.message}`);
     }
 
     // ── 召回长期记忆：语义与关键词共同排序 ─────────────────────────
@@ -1035,10 +1079,10 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     const dailySchedule = dailyRaw ? { ...dailyRaw, date_key: todayKey } : null;
     const personaFacts = getPersonaFacts(companion.id);
     // ── Emotion State Machine ─────────────────────────────────────────────────
-    let emotionState = getEmotionStateWithDefaults(companion.id);
+    const baseEmotionState = getEmotionStateWithDefaults(companion.id);
     // v1.13.x 真人感#5：被反复戳(同一 pushy 消息连发)→ 升级档位，喂给情绪 + 注入硬指令
     const esc = escalationLevel(userText, recentTurns);
-    emotionState = updateEmotionFromUserMessage(companion.id, emotionState, userText, { companion, repeatLevel: esc.level });
+    const emotionState = updateEmotionFromUserMessage(companion.id, baseEmotionState, userText, { companion, repeatLevel: esc.level, dryRun: true });
 
     // ── v1.21 冲突弧前置链：history → 危机检测 → inner OS（同趟产结构化字段）→ arc tick ──
     // #279 根因修复：接收段已把本轮消息落库，getRecentHistory 会再把它拉回来——
@@ -1050,9 +1094,10 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     // 一次 Inner OS 调用同时提供冲突弧信号和可选行为建议。
     // 冲突期间道歉短句（"对不起嘛"）靠 hasOpenArcEvent 放行
     let behaviorContext = null;
-    const history = grounded ? recentTurns : stripCurrentTurnFromHistory(
-      getRecentHistory(msg.fromUser, botId, 20),
-      userParts || [userText],
+    const history = grounded ? recentTurns : mergeWechatAndCompanionHistory(
+      stripCurrentTurnFromHistory(getRecentHistory(msg.fromUser, botId, 20), userParts || [userText]),
+      recentTurns,
+      20,
     );
     if (isBehaviorEnabled()) {
       try {
@@ -1071,10 +1116,11 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     // v1.22 PR-L3：本轮 period 上下文一次查询（批注③），同喂 arc tick + emotion hint（缓存复用）。
     let periodCtx = null;
     try { periodCtx = getActivePeriodContext(companion); } catch { /* fail-open: 无 period 影响 */ }
-    // arc 状态机 tick：检测信号 → 状态转移落库 → 返回本轮主导语气指令
+    // 预览冲突弧，实际送达后才落库。安全型的随机分支在同一轮复用。
     let arcCtx = { arcState: 'normal', active: false, directive: '', voiceConcern: false };
     try {
-      arcCtx = runArcSignalTick(companion, { userText, escalationLevel: esc.level, inner: innerRes?.struct || null, periodContext: periodCtx });
+      arcCtx = runArcSignalTick(companion, { dryRun: true, rng: typeof turnState === 'undefined' ? Math.random : () => turnState.arcRoll,
+        userText, escalationLevel: esc.level, inner: innerRes?.struct || null, periodContext: periodCtx });
     } catch (e) { log('warn', `[Arc] tick 异常（按 normal 继续）: ${e.message}`); }
     // 红线 #5：危机最高优先——冲突表达确定性替换为关怀指令（纯函数，conflict_redline_guard 盯防）
     arcCtx = applyCrisisOverride(arcCtx, _crisisLevel);
@@ -1091,11 +1137,16 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     }
 
     const preferences = getCompanionPreferencesForPrompt(companion.id);  // v1.8.0 #3
-    // M1 共建：检测"他在教你"→ 写入塑造痕迹 + 当场确认；并把"他教过你的"注入人设（她必守）
+    // 本轮教导先合并到提示词，确认送达后才写入。
     const _taught = detectTeaching(userText);
-    if (_taught.length) { for (const _t of _taught) { try { upsertShaping({ companionId: companion.id, kind: _t.kind, content: _t.content, rawMsg: userText }); } catch (e) { log('warn', `[Shaping] upsert failed: ${e.message}`); } } }
-    const shapingHint = buildShapingPromptHint(listShaping(companion.id), { expressionOnly: grounded });
-    const celebration = consumePendingCelebration(companion.id);
+    let previewShapingList = [...listShaping(companion.id)];
+    for (const taught of _taught) {
+      previewShapingList = previewShapingList.filter(row => row.kind !== taught.kind
+        || (!['nickname', 'style'].includes(taught.kind) && row.content !== taught.content));
+      previewShapingList.unshift(taught);
+    }
+    const shapingHint = buildShapingPromptHint(previewShapingList, { expressionOnly: grounded });
+    const celebration = _crisisLevel === 'high' ? null : consumePendingCelebration(companion.id, { consume: false });
     const stageNow = companion.relationship_stage || '陌生人';
     let confession = null;
     if (!Number(companion.safe_mode) && behaviorSafety === 'none' && !behaviorPlan && !arcCtx.active
@@ -1260,7 +1311,12 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     // ★ 危机干预：检测到自伤/自杀(结合最近多轮上下文) → 退出角色、直接给求助资源，覆盖 LLM，绝不继续演
     // （v1.21: _crisisLevel 的检测已前置到 arc tick 之前——危机下 arc 冷淡表达被挂起）
     const systemPrompt = grounded || _crisisLevel === 'high' ? null : await buildLegacyWechatPrompt();
-    if (_crisisLevel !== 'high') touchRecalledMemories(companion.id, companion.user_id, memories.map(row => row.id));
+    if (_crisisLevel !== 'high') {
+      const touched = typeof turnState !== 'undefined' ? turnState.touchedMemoryIds : null;
+      const ids = memories.map(row => row.id).filter(id => !touched?.has(id));
+      if (ids.length || !touched) touchRecalledMemories(companion.id, companion.user_id, ids);
+      for (const id of ids) touched?.add(id);
+    }
     const _lastPhotoTs = companion?.last_photo_at
       ? new Date(String(companion.last_photo_at).replace(' ', 'T') + (String(companion.last_photo_at).includes('Z') ? '' : 'Z')).getTime()
       : NaN;
@@ -1288,6 +1344,31 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
       return outcome;
     }
 
+    let groundedWorksHint = '';
+    let groundedEmotionHint = '';
+    let groundedArcDirective = '';
+    let groundedShapingConfirmHint = '';
+    let groundedRealityFacts = '';
+    if (grounded) {
+      try { groundedWorksHint = buildWorksPromptHint(getActiveCurrentWorks(companion.id)); } catch {}
+      try {
+        const missingLevelG = getMissingLevel(emotionState, companion.last_user_reply_at);
+        const neglectStageG = getNeglectStage(companion.last_user_reply_at, companion.attachment_style);
+        const reunionHintG = (arcCtx.active || behaviorPlan) ? '' : buildReunionHint(neglectStageG, companion.attachment_style, companion.last_user_reply_at);
+        groundedEmotionHint = Number(companion.safe_mode) ? '' : buildEmotionPromptHint(emotionState, {
+          missingLevel: missingLevelG,
+          neglectStage: reunionHintG ? 'none' : neglectStageG,
+          dailySchedule,
+          arcActive: arcCtx.active || !!behaviorPlan,
+          bodyLowEnergy: isPeriodHeavyWindow(periodCtx),
+          pmsActive: isPmsActive(periodCtx),
+        });
+      } catch {}
+      groundedArcDirective = !behaviorPlan && arcCtx.directive ? arcCtx.directive : '';
+      try { groundedShapingConfirmHint = buildShapingConfirmHint(_taught); } catch {}
+      try { groundedRealityFacts = buildRealityFacts(new Date(), { includeNightSky: isNightShanghai() }); } catch {}
+    }
+
     async function generateDraft(albumTools) {
       const outcome = turnAlbumOutcomes.at(-1);
       if (grounded) {
@@ -1295,6 +1376,8 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
           arcState: arcCtx.arcState, accountId: binding.account_id || null, channel: 'wechat',
           personaFacts, preferences, dailySchedule, shapingHint, wardrobeHint, presenceHint, dateModeHint,
           dateSession: dateOutcome?.activeSession || null, relationshipEvent, albumTools, inboundPhotoIdentity,
+          worksHint: groundedWorksHint, emotionHint: groundedEmotionHint, arcDirective: groundedArcDirective,
+          shapingConfirmHint: groundedShapingConfirmHint, realityFacts: groundedRealityFacts,
           photoState: outcome ? { ...photoState, albumToolOutcome: outcome.status, albumResult: outcome.toolResult } : photoState });
       }
       const params = {
@@ -1393,18 +1476,12 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
     reply = await reviewPressureTail(reply, { enabled: !grounded && companion.no_pressure && _crisisLevel !== 'high', userText, safetyLevel: userMsgSafetyLevel });
     reply = preserveAvailabilityWindow(reply, availability);
 
-    // ── Record user replied (proactive engine) ────────────────────────────────
-    try { recordUserReplied(companion.id); } catch {}
-
-    // ── Update emotion after reply ────────────────────────────────────────────
-    try { updateEmotionFromAssistantReply(companion.id, emotionState, reply, { companion }); } catch {}
-
     // v1.16.x: 发送前二次合并 —— 生成这条回复期间，用户又冒了新消息（慢连发间隔 > COALESCE 窗口，
     // 没并到上一轮）。别急着把这条发出去，否则会和下一轮回复背靠背叠成连珠炮、各自查户口。把新消息
     // 并进来整段重回一次，最终只回一条"把连发当一轮"的合并回复。_mergeDepth 防极端持续连发死循环。
     {
       const _pend = pendingBursts.get(fromUser);
-      if (!turnAlbumOutcomes.some(o => o.mutated) && _pend && _pend.parts.length && _mergeDepth < 3) {
+      if (!turnAlbumOutcomes.some(o => o.mutated) && _pend && _pend.parts.length && turnState.mergeDepth < 3) {
         if (_pend.timer) clearTimeout(_pend.timer);
         pendingBursts.delete(fromUser);
         const _merged = [userText, ..._pend.parts].join('\n');
@@ -1414,18 +1491,21 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
           previousTotal: currentImageTotal,
           incomingTotal: _pend.inboundImageTotalCount ?? null,
         });
-        log('info', `[Bot] 发送前二次合并：生成期间又收到 ${_pend.parts.length} 条（附带图片 ${_imgMerge.inboundImages.length}/${_imgMerge.totalCount} 张） → 合并重回 companion=${companion.id} depth=${_mergeDepth + 1}`);
-        return await processUserTurn({
+        log('info', `[Bot] 发送前二次合并：生成期间又收到 ${_pend.parts.length} 条（附带图片 ${_imgMerge.inboundImages.length}/${_imgMerge.totalCount} 张） → 合并重回 companion=${companion.id} depth=${turnState.mergeDepth + 1}`);
+        // A pending message may have loaded its companion before safe mode was activated.
+        if (Number(companion.safe_mode)) _pend.turn.companion.safe_mode = 1;
+        turnState.mergeDepth += 1;
+        return {
           ..._pend.turn,
           userText: _merged,
           userParts: _mergedParts,
           inboundImages: _imgMerge.inboundImages,
           inboundImageTotalCount: _imgMerge.totalCount,
-          _mergeDepth: _mergeDepth + 1,
-        });
+        };
       }
     }
 
+    // Phase 3: deliver only the final candidate.
     // ── 像真人一样：把回复按 || 拆成多条短消息，逐条发送 ─────────────────
     // 每条之间：typing indicator + 短停顿，模拟"先发一条再打下一条"
     // v1.5.2: 段内 dedup — 修 LLM 一次生成的多段 || 内部出现语义重复 bug
@@ -1463,8 +1543,9 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
       await sleep(icebreakerMs);
     }
 
-    const deliveredSegments = [];
-    let failedSegmentIndex = -1;
+    const deliverySteps = [];
+    const segmentOnlyStickers = segments.map(() => false);
+    const deliveredBySeg = segments.map(() => []);
     for (let i = 0; i < segments.length; i++) {
       const segment = segments[i];
       const { text: textOnly, stickers, missingTags } = parseStickerMarkers(segment);
@@ -1477,120 +1558,245 @@ async function processUserTurn({ companion, binding, ctx, botId, fromUser, conte
           }
         }
       }
-
-      if (textOnly) {
-        // 第一条按完整长度计算延迟，后续按本段长度（更短）
-        const segDelay = i === 0 ? computeReplyDelay(reply) : computeReplyDelay(textOnly);
-        // 后续段落上限缩短一些，避免总等待过长
-        const cappedDelay = i === 0 ? segDelay : Math.min(segDelay, 6000);
-        await sendTyping(ctx, msg.fromUser, msg.contextToken);
-        await sleep(cappedDelay);
-        let delivered = false;
-        try { delivered = await sendAndRecord(ctx, msg.fromUser, textOnly, msg.contextToken, grounded || behaviorPlan ? { _allowQueue: false } : {}); }
-        catch (e) { log('warn', '[Bot] segment delivery failed: ' + e.message); }
-        if (!delivered) {
-          failedSegmentIndex = i;
-          break;
-        }
-        deliveredSegments.push(textOnly);
-      }
+      segmentOnlyStickers[i] = !textOnly && stickers.length > 0;
+      if (textOnly) deliverySteps.push({ kind: 'text', segIdx: i, text: textOnly, isFirstSeg: i === 0 });
       for (const { picked } of stickers) {
-        await sendStickerAndRecord(ctx, msg.fromUser, picked, msg.contextToken).catch(err =>
-          log('warn', `[Bot] 表情发送失败 ${picked.file}: ${err.message}`),
-        );
-      }
-      // 段与段之间一个短停顿（不算最后一段）
-      if (i < segments.length - 1) {
-        await sleep(randInt(600, 1800));
+        deliverySteps.push({ kind: 'sticker', segIdx: i, picked });
       }
     }
 
-    const memoryUserTurn = saveConversationTurn(companion.id, 'user', userText, companion.chat_mode_active);
-    if (companion.memory_enabled && memoryUserTurn) updateEventsFromTurn(companion, memoryUserTurn.id, { queryEmbedding });
-    // Only delivered text may become memory or an executed behavior. A failed
-    // later segment must not discard evidence of the earlier delivered segment.
-    reply = deliveredSegments.join(' || ');
-    if (!reply) {
-      log('error', `[Bot] 回复发送失败（全部未送达） companion=${companion.id} from=${msg.fromUser} failedSegment=${failedSegmentIndex >= 0 ? failedSegmentIndex : 0}/${segments.length}`);
-      return;
-    }
-    if (confession === 'accepted' || confession === 'established') {
-      try { markUserConfessed(companion.id); } catch (e) { log('warn', '[Bot] 保存表白状态失败: ' + e.message); }
-    }
-    const memoryAssistantTurn = saveConversationTurn(companion.id, 'assistant', reply, companion.chat_mode_active);
-    if (behaviorPlan) {
-      try { recordBehaviorDelivery({ companionId: companion.id, turnKey: randomUUID(), inputStartedAt, plan: behaviorPlan,
-        userText, deliveredText: reply, channel: 'wechat' }); }
-      catch (e) { log('warn', '[Behavior] delivery record failed: ' + e.message); }
+    const sendBaseOpts = grounded || behaviorPlan ? { _allowQueue: false } : {};
+    let failedSegmentIndex = -1;
+    let turnCommitted = false;
+
+    function commitTurnDelivery() {
+      if (turnCommitted) return null;
+      turnCommitted = true;
+      const deliveredSegments = deliveredBySeg.map(parts => parts.join(' ')).filter(Boolean);
+      const memoryUserTurn = saveConversationTurn(companion.id, 'user', userText, companion.chat_mode_active);
+      // Only delivered content may become memory or an executed behavior. A failed
+      // later segment must not discard evidence of the earlier delivered segment.
+      reply = deliveredSegments.join(' || ');
+      if (!reply) {
+        log('error', `[Bot] 回复发送失败（全部未送达） companion=${companion.id} from=${msg.fromUser} failedSegment=${failedSegmentIndex >= 0 ? failedSegmentIndex : 0}/${segments.length}`);
+        try { recordUserReplied(companion.id); } catch {}
+        if (companion.memory_enabled && memoryUserTurn) updateEventsFromTurn(companion, memoryUserTurn.id, { queryEmbedding });
+        return null;
+      }
+
+      // Phase 4: commit only the delivered turn.
+      try { recordUserReplied(companion.id); } catch {}
+      try {
+        const committedEmotion = updateEmotionFromUserMessage(companion.id, baseEmotionState, userText, { companion, repeatLevel: esc.level });
+        updateEmotionFromAssistantReply(companion.id, committedEmotion, reply, { companion });
+      } catch {}
+      try {
+        runArcSignalTick(companion, { rng: () => turnState.arcRoll, userText, escalationLevel: esc.level, inner: innerRes?.struct || null, periodContext: periodCtx });
+      } catch (e) { log('warn', '[Arc] commit 异常: ' + e.message); }
+      for (const { kind, content } of _taught) {
+        try { upsertShaping({ companionId: companion.id, kind, content, rawMsg: userText }); }
+        catch (e) { log('warn', '[Shaping] upsert failed: ' + e.message); }
+      }
+      if (celebration) {
+        try { consumePendingCelebration(companion.id); } catch {}
+      }
+      if (confession === 'accepted' || confession === 'established') {
+        try { markUserConfessed(companion.id); } catch (e) { log('warn', '[Bot] 保存表白状态失败: ' + e.message); }
+        if (!companion.user_confessed_at) companion.user_confessed_at = new Date().toISOString();
+      }
+      const memoryAssistantTurn = saveConversationTurn(companion.id, 'assistant', reply, companion.chat_mode_active);
+      if (behaviorPlan) {
+        try { recordBehaviorDelivery({ companionId: companion.id, turnKey: randomUUID(), inputStartedAt: turnState.inputStartedAt, plan: behaviorPlan,
+          userText, deliveredText: reply, channel: 'wechat' }); }
+        catch (e) { log('warn', '[Behavior] delivery record failed: ' + e.message); }
+      }
+
+      log('info', `[Bot] 已回复 → ${msg.fromUser}`);
+
+      // ── v1.19.5 (issue #237 #1): 她嘴上答应了发图，但发图意图识别没触发（用户措辞
+      // 不含索图词，如"我看看你的作业"）→ 出口确定性入队，别让她"说了不做"。
+      // 老经验：纯 prompt/单边识别不可靠，要配确定性兜底。planner 仍是第二道闸（它拒绝
+      // 时静默，因为她没被直接索图，补"拍不了"反而突兀）。
+      try {
+        const promise = detectPhotoPromise(reply, textForPhotoIntent);
+        if (_crisisLevel !== 'high' && userMsgSafetyLevel !== 'high' && !enableAlbumTools && !hasDedicatedPhotoFlow && !grounded && promise.promised && !inflightPhoto.has(companion.id) && !hasUnsafePhotoContent(userText)) {
+          const photoCompanion = { ...companion, wechat_user_id: msg.fromUser };
+          const promiseGate = getPhotoGateState({ companion: photoCompanion, trigger: 'user_request', source: 'request' });
+          if (promiseGate.allowed) {
+            log('info', `[Bot] ★ photo promise 检测命中(${promise.reason}) → 确定性入队 companion=${companion.id} reply="${String(reply).slice(0, 40)}"`);
+            firePhotoTask({ ctx, msg, botId, photoCompanion, binding, userText, companion, gate: promiseGate, silentOnDecline: true });
+          } else {
+            log('info', `[Bot] photo promise 命中但 gate 拒绝(${promiseGate.reasons.join(',')}) companion=${companion.id}`);
+          }
+        }
+      } catch (e) {
+        log('warn', `[Bot] photo promise check failed: ${e.message}`);
+      }
+
+      // ── 数字衣橱异步试穿返图（与网页端共用高保真完整图锁脸 + 多部位叠穿引擎）──
+      if (wardrobeOutcome?.shouldSendTryonPhoto && wardrobeOutcome.item && !inflightPhoto.has(companion.id) && !hasUnsafePhotoContent(userText)) {
+        const tryonItem = wardrobeOutcome.item;
+        const tryonPlan = buildTryonPhotoPlan(tryonItem, companion);
+        const snapshot = normalizeOutfitSnapshot(getWardrobeTryonItems(companion.id, tryonItem));
+        const ootd = wardrobeOutcome.intent === 'today_ootd_photo' || wardrobeOutcome.intent === 'autonomous_style';
+        const task = runAlbumPhotoJob({
+          ...job,
+          requestId: triggerMessageId || randomUUID(), kind: ootd ? 'today_ootd' : 'wardrobe_tryon',
+          itemIds: snapshot.itemIds, comboKey: snapshot.comboKey,
+          poseId: wardrobeOutcome.poseId, expressionId: wardrobeOutcome.expressionId,
+          activity: tryonPlan.activity, caption: tryonPlan.caption, aspect: tryonPlan.aspect, shotMode: tryonPlan.shotMode,
+          onProgress: () => albumProgress(job),
+          generate: ({ shouldUpdateCover, onTwoPass }) => generateWardrobeTryonImage(companion, tryonItem, {
+            items: snapshot.items, poseId: wardrobeOutcome.poseId, expressionId: wardrobeOutcome.expressionId,
+            preferFullBody: ootd, shouldUpdateCover, onTwoPass,
+          }),
+        });
+        void trackPhotoTask(companion.id, finishAlbumShot(companion, job, task));
+      } else if ((dateOutcome?.triggerCyberPhoto || dateOutcome?.triggerDatePhoto) && !inflightPhoto.has(companion.id) && !hasUnsafePhotoContent(userText)) {
+        const cyber = dateOutcome.triggerCyberPhoto;
+        const dateShot = dateOutcome.triggerDatePhoto;
+        const task = startDateShot(companion, {
+          ...job, requestId: triggerMessageId || randomUUID(), aspect: cyber ? '1:1' : '3:4',
+        }, dateOutcome.activeSession, {
+          mode: cyber ? 'cyber_group' : (dateShot?.mode || 'date_scene'),
+          sceneImageBuffer: cyber?.sceneImageBuffer || null,
+          sceneMime: cyber?.sceneMime || 'image/jpeg', userText,
+        });
+        void trackPhotoTask(companion.id, finishAlbumShot(companion, job, task));
+      }
+
+      // ── 异步后处理（不阻塞主流程）───────────────────────────────────────────
+      postProcess(companion, userText, reply, {
+        turnIds: [memoryUserTurn?.id, memoryAssistantTurn?.id].filter(Boolean),
+        userTurnId: memoryUserTurn?.id || null, queryEmbedding,
+      }).catch(err =>
+        log('error', `[Bot] postProcess 异常: ${err.message}`)
+      );
+
+      return null;
     }
 
-    log('info', `[Bot] 已回复 → ${msg.fromUser}`);
+    async function deliverStep(stepIdx) {
+      for (let idx = stepIdx; idx < deliverySteps.length; idx++) {
+        const step = deliverySteps[idx];
+        // 段与段之间一个短停顿（跨段首步执行）
+        if (idx > 0 && step.segIdx !== deliverySteps[idx - 1].segIdx) {
+          await sleep(randInt(600, 1800));
+        }
+        if (step.kind === 'text') {
+          // 第一条按完整长度计算延迟，后续按本段长度（更短）
+          const segDelay = step.isFirstSeg ? computeReplyDelay(reply) : computeReplyDelay(step.text);
+          // 后续段落上限缩短一些，避免总等待过长
+          const cappedDelay = step.isFirstSeg ? segDelay : Math.min(segDelay, 6000);
+          await sendTyping(ctx, msg.fromUser, msg.contextToken);
+          await sleep(cappedDelay);
+          let status = 'failed';
+          try {
+            status = await sendAndRecord(ctx, msg.fromUser, step.text, msg.contextToken, {
+              ...sendBaseOpts,
+              _detailedResult: true,
+              onQueuedDelivered: () => {
+                deliveredBySeg[step.segIdx].push(step.text);
+                return deliverStep(idx + 1).catch(e => {
+                  log('warn', '[Bot] queued continuation failed: ' + e.message);
+                  if (failedSegmentIndex < 0) failedSegmentIndex = step.segIdx;
+                  return commitTurnDelivery();
+                });
+              },
+              onQueuedFailed: () => {
+                if (failedSegmentIndex < 0) failedSegmentIndex = step.segIdx;
+                return commitTurnDelivery();
+              },
+            });
+          } catch (e) { log('warn', '[Bot] segment delivery failed: ' + e.message); }
+          if (status === 'queued') {
+            log('info', `[Bot] segment queued companion=${companion.id} seg=${step.segIdx + 1}/${segments.length}`);
+            return null;
+          }
+          if (status !== 'delivered') {
+            failedSegmentIndex = step.segIdx;
+            return commitTurnDelivery();
+          }
+          deliveredBySeg[step.segIdx].push(step.text);
+          continue;
+        }
 
-    // ── v1.19.5 (issue #237 #1): 她嘴上答应了发图，但发图意图识别没触发（用户措辞
-    // 不含索图词，如"我看看你的作业"）→ 出口确定性入队，别让她"说了不做"。
-    // 老经验：纯 prompt/单边识别不可靠，要配确定性兜底。planner 仍是第二道闸（它拒绝
-    // 时静默，因为她没被直接索图，补"拍不了"反而突兀）。
-    try {
-      const promise = detectPhotoPromise(reply, textForPhotoIntent);
-      if (_crisisLevel !== 'high' && !enableAlbumTools && !hasDedicatedPhotoFlow && !grounded && promise.promised && !inflightPhoto.has(companion.id) && !hasUnsafePhotoContent(userText)) {
-        const photoCompanion = { ...companion, wechat_user_id: msg.fromUser };
-        const promiseGate = getPhotoGateState({ companion: photoCompanion, trigger: 'user_request', source: 'request' });
-        if (promiseGate.allowed) {
-          log('info', `[Bot] ★ photo promise 检测命中(${promise.reason}) → 确定性入队 companion=${companion.id} reply="${String(reply).slice(0, 40)}"`);
-          firePhotoTask({ ctx, msg, botId, photoCompanion, binding, userText, companion, gate: promiseGate, silentOnDecline: true });
-        } else {
-          log('info', `[Bot] photo promise 命中但 gate 拒绝(${promiseGate.reasons.join(',')}) companion=${companion.id}`);
+        const stickerTag = `[STICKER:${step.picked.emotion || step.picked.tags?.[0] || step.picked.id || 'sticker'}]`;
+        let stickerStatus = 'failed';
+        try {
+          stickerStatus = await sendStickerAndRecord(ctx, msg.fromUser, step.picked, msg.contextToken, {
+            ...sendBaseOpts,
+            _detailedResult: true,
+            onQueuedDelivered: () => {
+              deliveredBySeg[step.segIdx].push(stickerTag);
+              return deliverStep(idx + 1).catch(e => {
+                log('warn', '[Bot] queued sticker continuation failed: ' + e.message);
+                return commitTurnDelivery();
+              });
+            },
+            onQueuedFailed: () => {
+              if (segmentOnlyStickers[step.segIdx] && !deliveredBySeg[step.segIdx].length && failedSegmentIndex < 0) {
+                failedSegmentIndex = step.segIdx;
+              }
+              return deliverStep(idx + 1).catch(e => {
+                log('warn', '[Bot] queued sticker settle failed: ' + e.message);
+                return commitTurnDelivery();
+              });
+            },
+          });
+        } catch (err) {
+          log('warn', `[Bot] 表情发送失败 ${step.picked.file}: ${err.message}`);
+        }
+        if (stickerStatus === 'queued') {
+          log('info', `[Bot] sticker queued companion=${companion.id} seg=${step.segIdx + 1}/${segments.length}`);
+          return null;
+        }
+        if (stickerStatus === 'delivered') {
+          deliveredBySeg[step.segIdx].push(stickerTag);
+        } else if (segmentOnlyStickers[step.segIdx] && !deliveredBySeg[step.segIdx].length && failedSegmentIndex < 0) {
+          failedSegmentIndex = step.segIdx;
         }
       }
-    } catch (e) {
-      log('warn', `[Bot] photo promise check failed: ${e.message}`);
+      return commitTurnDelivery();
     }
 
-    // ── 数字衣橱异步试穿返图（与网页端共用高保真完整图锁脸 + 多部位叠穿引擎）──
-    if (wardrobeOutcome?.shouldSendTryonPhoto && wardrobeOutcome.item && !inflightPhoto.has(companion.id) && !hasUnsafePhotoContent(userText)) {
-      const tryonItem = wardrobeOutcome.item;
-      const tryonPlan = buildTryonPhotoPlan(tryonItem, companion);
-      const snapshot = normalizeOutfitSnapshot(getWardrobeTryonItems(companion.id, tryonItem));
-      const ootd = wardrobeOutcome.intent === 'today_ootd_photo' || wardrobeOutcome.intent === 'autonomous_style';
-      const task = runAlbumPhotoJob({
-        ...job,
-        requestId: triggerMessageId || randomUUID(), kind: ootd ? 'today_ootd' : 'wardrobe_tryon',
-        itemIds: snapshot.itemIds, comboKey: snapshot.comboKey,
-        poseId: wardrobeOutcome.poseId, expressionId: wardrobeOutcome.expressionId,
-        activity: tryonPlan.activity, caption: tryonPlan.caption, aspect: tryonPlan.aspect, shotMode: tryonPlan.shotMode,
-        onProgress: () => albumProgress(job),
-        generate: ({ shouldUpdateCover, onTwoPass }) => generateWardrobeTryonImage(companion, tryonItem, {
-          items: snapshot.items, poseId: wardrobeOutcome.poseId, expressionId: wardrobeOutcome.expressionId,
-          preferFullBody: ootd, shouldUpdateCover, onTwoPass,
-        }),
-      });
-      void trackPhotoTask(companion.id, finishAlbumShot(companion, job, task));
-    } else if ((dateOutcome?.triggerCyberPhoto || dateOutcome?.triggerDatePhoto) && !inflightPhoto.has(companion.id) && !hasUnsafePhotoContent(userText)) {
-      const cyber = dateOutcome.triggerCyberPhoto;
-      const dateShot = dateOutcome.triggerDatePhoto;
-      const task = startDateShot(companion, {
-        ...job, requestId: triggerMessageId || randomUUID(), aspect: cyber ? '1:1' : '3:4',
-      }, dateOutcome.activeSession, {
-        mode: cyber ? 'cyber_group' : (dateShot?.mode || 'date_scene'),
-        sceneImageBuffer: cyber?.sceneImageBuffer || null,
-        sceneMime: cyber?.sceneMime || 'image/jpeg', userText,
-      });
-      void trackPhotoTask(companion.id, finishAlbumShot(companion, job, task));
-    }
-
-    // ── 异步后处理（不阻塞主流程）───────────────────────────────────────────
-    postProcess(companion, userText, reply, { turnIds: [memoryUserTurn?.id,memoryAssistantTurn?.id].filter(Boolean) }).catch(err =>
-      log('error', `[Bot] postProcess 异常: ${err.message}`)
-    );
-
-  } catch (err) {
-    log('error', `[Bot] 处理消息异常: ${err.message}\n${err.stack}`);
-    try {
-      await sendTextMessage(ctx, msg.fromUser, '抱歉，我现在有点忙，稍后再聊～', msg.contextToken);
-    } catch { /* ignore */ }
-  } finally {
-    inflightUsers.delete(msg.fromUser);
+    return await deliverStep(0);
   }
+}
+
+function mergeWechatAndCompanionHistory(wechatHist, turns, limit = 20) {
+  const wxList = Array.isArray(wechatHist) ? wechatHist : [];
+  const turnList = Array.isArray(turns) ? turns : [];
+  if (!turnList.length) return wxList.slice(-limit);
+  const toMs = (raw, fallback) => {
+    if (typeof parseDbTimestampMs === 'function') {
+      const v = parseDbTimestampMs(raw);
+      if (Number.isFinite(v)) return v;
+    }
+    return fallback;
+  };
+  const seen = new Set(
+    wxList.map((m) => `${m.direction === 'in' || m.role === 'user' ? 'user' : 'assistant'}:${String(m.content || '').trim()}`),
+  );
+  const tagged = wxList.map((m, idx) => ({
+    item: m,
+    ts: toMs(m.created_at, idx),
+    idx,
+  }));
+  let nextIdx = tagged.length;
+  for (const t of turnList) {
+    const role = t.role === 'user' ? 'user' : 'assistant';
+    const content = String(t.content || '').trim();
+    if (!content || seen.has(`${role}:${content}`)) continue;
+    seen.add(`${role}:${content}`);
+    tagged.push({
+      item: { direction: role === 'user' ? 'in' : 'out', role, content, created_at: t.created_at },
+      ts: toMs(t.created_at, nextIdx),
+      idx: nextIdx++,
+    });
+  }
+  tagged.sort((a, b) => (a.ts - b.ts) || (a.idx - b.idx));
+  return tagged.slice(-limit).map(x => x.item);
 }
 
 async function handleBindCodeMessage(ctx, msg, botId) {
@@ -1662,36 +1868,135 @@ function previewText(text) {
 }
 
 async function sendAndRecord(ctx, toUser, text, contextToken, opts = {}) {
-  const delivered = await sendTextMessage(ctx, toUser, text, contextToken, opts);
-  if (!delivered) return false;
-  try { saveMessage({
-    msgId:     `out_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-    fromUser:  ctx.botId || 'bot',
-    toUser,
-    msgType:   'text',
-    content:   text,
-    direction: 'out',
-  }); } catch (e) { log('warn', '[Bot] sent message persistence failed: ' + e.message); }
-  return true;
+  const detailed = opts._detailedResult === true;
+  const onQueuedDelivered = opts.onQueuedDelivered;
+  const onQueuedFailed = opts.onQueuedFailed;
+  const sendOpts = { ...opts };
+  delete sendOpts._detailedResult;
+  delete sendOpts.onQueuedDelivered;
+  delete sendOpts.onQueuedFailed;
+
+  let recorded = false;
+  const recordOut = () => {
+    if (recorded) return;
+    recorded = true;
+    try {
+      saveMessage({
+        msgId: 'out_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
+        fromUser: ctx.botId || 'bot', toUser, msgType: 'text', content: text, direction: 'out',
+      });
+    } catch (e) { log('warn', '[Bot] sent message persistence failed: ' + e.message); }
+  };
+
+  let syncOutcome = null;
+  let callbackHandled = false;
+  const handleQueuedDelivered = typeof onQueuedDelivered === 'function'
+    ? async (res) => {
+        if (callbackHandled || (syncOutcome && syncOutcome !== 'queued')) return;
+        callbackHandled = true;
+        recordOut();
+        await onQueuedDelivered(res);
+      }
+    : recordOut;
+  const handleQueuedFailed = typeof onQueuedFailed === 'function'
+    ? async (res) => {
+        if (callbackHandled || (syncOutcome && syncOutcome !== 'queued')) return;
+        callbackHandled = true;
+        await onQueuedFailed(res);
+      }
+    : null;
+
+  if (typeof sendTextMessageDetailed === 'function') {
+    const res = await sendTextMessageDetailed(ctx, toUser, text, contextToken, {
+      ...sendOpts,
+      onDelivered: handleQueuedDelivered,
+      ...(handleQueuedFailed ? { onFailed: handleQueuedFailed } : {}),
+    });
+    if (res?.status === 'queued') {
+      syncOutcome = 'queued';
+      return detailed ? 'queued' : false;
+    }
+    if (res?.ok !== true) {
+      syncOutcome = 'failed';
+      return detailed ? 'failed' : false;
+    }
+  } else if (!await sendTextMessage(ctx, toUser, text, contextToken, sendOpts)) {
+    syncOutcome = 'failed';
+    return detailed ? 'failed' : false;
+  }
+  syncOutcome = 'delivered';
+  recordOut();
+  return detailed ? 'delivered' : true;
 }
 
-async function sendStickerAndRecord(ctx, toUser, picked, contextToken) {
-  if (!picked?.fullPath) return false;
+async function sendStickerAndRecord(ctx, toUser, picked, contextToken, opts = {}) {
+  if (!picked?.fullPath) return opts._detailedResult === true ? 'failed' : false;
+  const detailed = opts._detailedResult === true;
+  const onQueuedDelivered = opts.onQueuedDelivered;
+  const onQueuedFailed = opts.onQueuedFailed;
+  const sendOpts = { ...opts };
+  delete sendOpts._detailedResult;
+  delete sendOpts.onQueuedDelivered;
+  delete sendOpts.onQueuedFailed;
+
   const { data, name } = await readMediaBuffer(picked.fullPath);
   const { item } = await uploadFile({ data, fileName: name, toUserId: toUser, ctx });
-  const ok = await sendMessageItem(ctx, toUser, item, contextToken);
-  if (ok) {
-    saveMessage({
-      msgId:     `out_sticker_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-      fromUser:  ctx.botId || 'bot',
-      toUser,
-      msgType:   'image',
-      content:   `[STICKER:${picked.emotion || picked.tags?.[0] || picked.id}]`,
-      direction: 'out',
+  let recorded = false;
+  const recordSticker = () => {
+    if (recorded) return;
+    recorded = true;
+    try {
+      saveMessage({
+        msgId:     `out_sticker_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        fromUser:  ctx.botId || 'bot',
+        toUser,
+        msgType:   'image',
+        content:   `[STICKER:${picked.emotion || picked.tags?.[0] || picked.id}]`,
+        direction: 'out',
+      });
+      log('info', `[Bot] sticker sent to=${String(toUser).slice(0, 20)} file=${picked.file}`);
+    } catch (e) { log('warn', '[Bot] sent sticker persistence failed: ' + e.message); }
+  };
+
+  let syncOutcome = null;
+  let callbackHandled = false;
+  const handleQueuedDelivered = typeof onQueuedDelivered === 'function'
+    ? async (res) => {
+        if (callbackHandled || (syncOutcome && syncOutcome !== 'queued')) return;
+        callbackHandled = true;
+        recordSticker();
+        await onQueuedDelivered(res);
+      }
+    : recordSticker;
+  const handleQueuedFailed = typeof onQueuedFailed === 'function'
+    ? async (res) => {
+        if (callbackHandled || (syncOutcome && syncOutcome !== 'queued')) return;
+        callbackHandled = true;
+        await onQueuedFailed(res);
+      }
+    : null;
+
+  if (typeof sendMessageItemDetailed === 'function') {
+    const res = await sendMessageItemDetailed(ctx, toUser, item, contextToken, {
+      ...sendOpts,
+      onDelivered: handleQueuedDelivered,
+      ...(handleQueuedFailed ? { onFailed: handleQueuedFailed } : {}),
     });
-    log('info', `[Bot] sticker sent to=${String(toUser).slice(0, 20)} file=${picked.file}`);
+    if (res?.status === 'queued') {
+      syncOutcome = 'queued';
+      return detailed ? 'queued' : false;
+    }
+    if (res?.ok !== true) {
+      syncOutcome = 'failed';
+      return detailed ? 'failed' : false;
+    }
+  } else if (!await sendMessageItem(ctx, toUser, item, contextToken, sendOpts)) {
+    syncOutcome = 'failed';
+    return detailed ? 'failed' : false;
   }
-  return ok;
+  syncOutcome = 'delivered';
+  recordSticker();
+  return detailed ? 'delivered' : true;
 }
 
 /**
@@ -1734,8 +2039,16 @@ async function postProcess(companion, userMsg, botReply, memoryOptions = {}) {
 
   // 异步：记忆提取
   if (companion.memory_enabled) {
-    await extractAndSaveMemories(companion.id, companion.user_id, userMsg, botReply, memoryOptions);
-    await extractAndUpdateUserProfile(companion.id, companion.user_id, userMsg, memoryOptions);
+    try { await extractAndSaveMemories(companion.id, companion.user_id, userMsg, botReply, memoryOptions); }
+    catch (e) { log('warn', '[Memory] extract failed: ' + e.message); }
+    if (memoryOptions.userTurnId) {
+      try { await updateEventsFromTurn(companion, memoryOptions.userTurnId, { queryEmbedding: memoryOptions.queryEmbedding }); }
+      catch (e) { log('warn', '[OpenLoop] update failed: ' + e.message); }
+    }
+    try { await extractAndUpdateUserProfile(companion.id, companion.user_id, userMsg, memoryOptions); }
+    catch (e) { log('warn', '[UserProfile] extract failed: ' + e.message); }
   }
 
 }
+
+export { mergeWechatAndCompanionHistory };

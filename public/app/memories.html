@@ -54,6 +54,8 @@
     <span class="font-semibold text-sakura-deep text-sm">记忆管理</span>
   </div>
   <div class="flex items-center gap-2">
+    <a href="/app/state-inspector.html" class="text-xs border border-line px-3 py-1.5 rounded-lg hover:border-sakura text-mute hover:text-ink transition-colors">状态自查</a>
+    <button id="btnClearAll" class="text-xs border border-red-200 text-red-600 px-3 py-1.5 rounded-lg hover:bg-red-50 transition-colors">清空全部记忆</button>
     <button id="btnAdd" class="text-xs bg-sakura text-white px-3 py-1.5 rounded-lg hover:bg-sakura-deep transition-colors">+ 新增记忆</button>
   </div>
 </header>
@@ -112,6 +114,21 @@
     </div>
     <ul id="graph-preview-list" class="space-y-1.5 text-[12px] text-ink/80"></ul>
     <p id="graph-preview-empty" class="hidden text-[12px] text-mute py-2">暂无图谱数据，保存更多记忆后会自动提取</p>
+  </section>
+
+  <!-- 用户画像与提醒速览（M2-2 / P0-17） -->
+  <section id="profile-reminders-section" class="hidden mt-8 border-t border-line pt-6 grid grid-cols-1 md:grid-cols-2 gap-4">
+    <div class="bg-white rounded-xl border border-line p-4">
+      <div class="flex items-center justify-between mb-2">
+        <span class="text-[13px] font-bold text-ink">她记录的你的画像</span>
+        <a href="/app/state-inspector.html" class="text-[11px] text-sakura-deep hover:underline">完整状态自查 →</a>
+      </div>
+      <div id="userProfileSummary" class="text-xs text-mute space-y-1">加载中…</div>
+    </div>
+    <div class="bg-white rounded-xl border border-line p-4">
+      <div class="text-[13px] font-bold text-ink mb-2">已设提醒（Reminders）</div>
+      <div id="remindersSummary" class="text-xs text-mute space-y-1.5 max-h-48 overflow-y-auto">加载中…</div>
+    </div>
   </section>
 </main>
 
@@ -214,9 +231,12 @@ async function init() {
     return;
   }
   companionId = cInfo.data.companion_id;
+  try { localStorage.setItem('xiyu_companion_id', String(companionId)); } catch {}
   document.getElementById('statsBar').classList.remove('hidden');
+  document.getElementById('btnClearAll')?.addEventListener('click', onClearAllMemories);
   loadMemories();
   loadEventGraphPreview(companionId);
+  loadProfileAndReminders(companionId);
 }
 
 // ─── API ─────────────────────────────────────────────────────────────────
@@ -493,6 +513,47 @@ async function loadEventGraphPreview(cId) {
         <span class="font-medium">${escHtml(tgt)}</span>
       </li>`;
     }).join('');
+  } catch { /* 非阻塞 */ }
+}
+
+async function onClearAllMemories() {
+  if (!companionId) return;
+  if (!confirm('确认清空全部长期记忆吗？此操作会隐藏当前记忆并重置召回基准。')) return;
+  const r = await apiFetch(`/api/companions/${companionId}/memories`, { method: 'DELETE' });
+  if (!r?.ok) { showToast(r?.error || '清空失败'); return; }
+  showToast('已清空全部记忆');
+  page = 0;
+  loadMemories();
+}
+
+async function loadProfileAndReminders(cId) {
+  try {
+    const r = await apiFetch(`/api/companions/${cId}/state-inspector`);
+    if (!r?.ok || !r.data) return;
+    const sec = document.getElementById('profile-reminders-section');
+    sec.classList.remove('hidden');
+    const prof = r.data.user_profile || {};
+    const rawEntries = Object.entries(prof.raw || {}).filter(([k, v]) => !['id', 'user_id', 'companion_id', 'updated_at', 'created_at'].includes(k) && v);
+    const profEl = document.getElementById('userProfileSummary');
+    profEl.innerHTML = rawEntries.length
+      ? rawEntries.slice(0, 12).map(([k, v]) => `<div><span class="font-medium text-ink">${escHtml(k)}</span>: ${escHtml(typeof v === 'string' ? v : JSON.stringify(v))}</div>`).join('')
+      : '<div>暂无已提取的个人画像</div>';
+
+    const rems = Array.isArray(r.data.reminders) ? r.data.reminders : [];
+    const remEl = document.getElementById('remindersSummary');
+    remEl.innerHTML = rems.length
+      ? rems.map(rem => `<div class="flex items-center justify-between gap-2 border-b border-line pb-1">
+          <span>${escHtml(rem.title)} <span class="text-mute">(${escHtml(rem.repeat_rule || rem.reminder_type || 'once')} · ${escHtml(rem.date || '')})</span></span>
+          <button class="text-red-500 hover:underline flex-shrink-0" data-del-rem="${rem.id}">删除</button>
+        </div>`).join('')
+      : '<div>暂无提醒</div>';
+    remEl.querySelectorAll('[data-del-rem]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const rid = btn.getAttribute('data-del-rem');
+        const dr = await apiFetch(`/api/companions/${cId}/reminders/${rid}`, { method: 'DELETE' });
+        if (dr?.ok) { showToast('提醒已删除'); loadProfileAndReminders(cId); }
+      });
+    });
   } catch { /* 非阻塞 */ }
 }
 

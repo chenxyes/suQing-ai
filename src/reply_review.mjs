@@ -127,7 +127,7 @@ function enforceTurnScope(outcome, context, plan) {
 
 // An optional anecdote about an offline action must be supported by character evidence.
 // Keep the already-complete response before an ungrounded aside. If there is no such
-// response, reuse the normal review failure path. Schedules are intentions, not proof.
+// response, reuse the normal review failure path.
 function checkPersonalAnecdote(outcome, context, persona) {
   if (!outcome || !['kept','revised'].includes(outcome.status)) return outcome;
   if (context.state?.dateSession) return outcome;
@@ -137,12 +137,21 @@ function checkPersonalAnecdote(outcome, context, persona) {
     .filter(turn => turn && typeof turn.text === 'string'
       && (!activity || !turn.at || inActivityWindow(shanghaiMessageTime(turn.at), activity)))
     .map(turn => turn.text);
+  const state = context.state || {};
+  const sceneEvidence = [activity?.activity, activity?.scene, state.scene, state.lastScene, state.dailySchedule]
+    .flat().filter(value => typeof value === 'string');
+  const immediate = /^我(?:刚|刚刚|才|刚才)(?:喝了(?:点|口|杯)?水|喝完水|吃完饭?|吃了点东西|起床|起来|醒|睡醒|下班|洗完澡)[啦呀啊呢哦~～]*$/u;
   const evidence = [
     ...context.facts.filter(f => f.subject === 'companion').map(f => f.text),
     ...(persona.personaFacts || []).map(f => f.content),
     ...activeHistoryEvidence,
   ];
   for (const match of outcome.reply.matchAll(clause)) {
+    if (immediate.test(match[1])) continue;
+    // Match the action and its object together, ignoring tense and time prefixes.
+    const phrase = match[1].replace(/^我(?:今天|早上|中午|下午|晚上|刚刚?|刚才|才|在|已经)*/u, '')
+      .replace(/^(吃|喝|买|煮|逛|去|看完)(?:了|过)/u, '$1').replace(/[啦呀啊呢哦]+$/u, '');
+    if (sceneEvidence.some(text => text.includes(match[1]) || (phrase.length >= 3 && text.includes(phrase)))) continue;
     if (evidence.some(text => typeof text === 'string' && text.includes(match[1]))) continue;
     const before = outcome.reply.slice(0, match.index + match[0].indexOf(match[1])).trim().replace(/[，,｜|]+$/u, '').trim();
     if (!before) return null;

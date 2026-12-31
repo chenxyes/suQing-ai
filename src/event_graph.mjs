@@ -7,7 +7,7 @@
  * Copyright (c) 2026 溪语 AI Contributors. MIT License.
  */
 
-import { getDb } from './db.mjs';
+import { getDb, getRecallableMemories } from './db.mjs';
 
 const VALID_ENTITY_TYPES = new Set(['person', 'place', 'thing', 'event', 'preference', 'reminder', 'other']);
 const VALID_RELATION_TYPES = new Set([
@@ -122,7 +122,19 @@ export function addMemoryRelation(companionId, relation) {
  */
 export function getCompanionEventGraph(companionId, options = {}) {
   const db = getDb();
-  const limit = Math.min(500, parseInt(options.limit, 10) || 100);
+  const limit = Math.max(1, Math.min(500, parseInt(options.limit, 10) || 100));
+  const owner = db.prepare('SELECT user_id FROM companions WHERE id = ?').get(companionId);
+  const allowedMemoryIds = new Set(getRecallableMemories(companionId, owner?.user_id)
+    .filter(shouldProcessMemoryForGraph).map(m => m.id));
+  const anyLinked = new Set(), validLinked = new Set();
+  const allowedRelations = db.prepare(`SELECT id, source_entity_id, relation_type, target_entity_id,
+    evidence_memory_id, confidence, created_at FROM memory_relations
+    WHERE companion_id = ? ORDER BY created_at DESC`).all(companionId).filter(r => {
+    anyLinked.add(r.source_entity_id).add(r.target_entity_id);
+    if (r.evidence_memory_id != null && !allowedMemoryIds.has(r.evidence_memory_id)) return false;
+    validLinked.add(r.source_entity_id).add(r.target_entity_id);
+    return true;
+  });
 
   let entityQuery = `SELECT id, entity_type, name, aliases_json, created_at FROM memory_entities WHERE companion_id = ?`;
   const entityArgs = [companionId];
@@ -130,25 +142,12 @@ export function getCompanionEventGraph(companionId, options = {}) {
     entityQuery += ` AND entity_type = ?`;
     entityArgs.push(normalizeEntityType(options.entityType));
   }
-  entityQuery += ` ORDER BY updated_at DESC LIMIT ?`;
-  entityArgs.push(limit);
-
-  const entities = db.prepare(entityQuery).all(...entityArgs);
-
-  const entityIds = entities.map(e => e.id);
-  let relations = [];
-  if (entityIds.length) {
-    const placeholders = entityIds.map(() => '?').join(',');
-    relations = db.prepare(`
-      SELECT r.id, r.source_entity_id, r.relation_type, r.target_entity_id,
-             r.evidence_memory_id, r.confidence, r.created_at
-      FROM memory_relations r
-      WHERE r.companion_id = ?
-        AND (r.source_entity_id IN (${placeholders}) OR r.target_entity_id IN (${placeholders}))
-      ORDER BY r.created_at DESC
-      LIMIT ?
-    `).all(companionId, ...entityIds, ...entityIds, limit);
-  }
+  entityQuery += ' ORDER BY updated_at DESC';
+  const entities = db.prepare(entityQuery).all(...entityArgs)
+    .filter(e => !anyLinked.has(e.id) || validLinked.has(e.id)).slice(0, limit);
+  const ids = new Set(entities.map(e => e.id));
+  const relations = allowedRelations
+    .filter(r => ids.has(r.source_entity_id) || ids.has(r.target_entity_id)).slice(0, limit);
 
   return { entities, relations };
 }

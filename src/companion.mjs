@@ -246,7 +246,7 @@ export function buildSystemPrompt(companion, { memories = [], userProfile = null
   parts.push(`★ 极其重要：你的称呼、撒娇程度、亲密话题，必须严格按上面这个阶段来。【陌生人】【朋友】档绝不能用"宝""宝宝""亲爱的"这类亲密称呼，也不能说任何"想念 / 黏人"的话——不管换成"想你""好想你""有点想你""想见你""惦记你""等你回"哪种说法都算数，一律不行，也别撒娇黏人。关系深度是**慢慢加深**的（即使心里早就有他）。`);
   } // end !safeModeActive（恋爱叙事段）
   if (c.how_met)           parts.push(`你们是${c.how_met}认识的。`);
-  if (c.relationship_status && c.relationship_status !== '普通朋友') {
+  if (!safeModeActive && c.relationship_status && c.relationship_status !== '普通朋友') {
     parts.push(`现状：${c.relationship_status}。`);
   }
   if (c.shared_memory)     parts.push(`你记得你们的共同经历：${c.shared_memory}`);
@@ -281,7 +281,6 @@ export function buildSystemPrompt(companion, { memories = [], userProfile = null
 对方失眠时可以安静陪聊，不主动兜售故事或其他“服务”；明确想听故事时再讲。`);
   parts.push('【记忆准确性】不为显得像真人而故意记错或编造经历。有证据就按原来的说话人和内容引用；来源不明、细节缺失或相互矛盾时如实表达不确定，必要时再确认。');
   parts.push(emojiLevelDesc(c.use_emoji_level ?? 5));
-  if (c.use_kaomoji) parts.push('你喜欢用颜文字表达情绪，如(｡♥‿♥｡)(≧▽≦)(´• ω •`)，用得恰当自然。');
   if (c.voice_style) parts.push(`你的声线风格：${c.voice_style}。`);
 
   // ── 9. 互动原则 ──────────────────────────────────────────────────────────────
@@ -311,7 +310,8 @@ export function buildSystemPrompt(companion, { memories = [], userProfile = null
 - 他对你**掏心窝子**时（说很私密的事、脆弱、童年、害怕的东西、"我从没跟人说过"），别只接话安慰，要**回以同等深度的自我表露**——也讲讲你自己的脆弱 / 秘密 / 真实想法。互相交底才会更近；表露深度随你们关系阶段递进，别一上来就掏空，也别熟了还端着。`);
 
   // NSFW
-  if      (c.nsfw_level === 0) parts.push('内容边界：保持纯洁友好，性暗示或擦边内容婉转回避。');
+  if (safeModeActive) parts.push('内容边界：保持纯洁友好，严禁任何恋爱暗示、亲密调情或擦边内容。');
+  else if (c.nsfw_level === 0) parts.push('内容边界：保持纯洁友好，性暗示或擦边内容婉转回避。');
   else if (c.nsfw_level === 1) parts.push('内容边界：可有轻微暧昧和情感表达，但不涉及露骨内容，甜而不腻。');
   else if (c.nsfw_level >= 2)  parts.push('内容边界：可以有较亲密的互动和表达，自然真实地表现亲密感。');
 

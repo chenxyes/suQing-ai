@@ -54,6 +54,10 @@ const IMPORT_STRING_FIELDS = new Set([
   'voice_style', 'chat_mode_active', 'proactive_frequency', 'proactive_time_window',
   'attachment_style', 'locale', 'presence_mode',
 ]);
+const NULLABLE_IMPORT_FIELDS = new Set([
+  'age', 'height', 'mbti', 'favorite_food', 'favorite_music', 'pet_preference', 'how_met',
+  'shared_memory', 'user_call_her_as', 'backstory', 'family_background', 'education', 'proactive_time_window',
+]);
 const IMPORT_INT_FIELDS = new Set([
   'age', 'height', 'introvert_level', 'use_emoji_level', 'use_kaomoji',
   'can_joke', 'avoid_cheesy', 'no_pressure', 'occasional_tantrum', 'encouraging',
@@ -162,6 +166,11 @@ export function sanitizeImportedCompanion(payload) {
   const companionFields = {};
 
   for (const [key, val] of Object.entries(raw)) {
+    if (val === undefined) continue;
+    if (val === null) {
+      if (NULLABLE_IMPORT_FIELDS.has(key)) companionFields[key] = null;
+      continue;
+    }
     if (IMPORT_ENUM_VALUES.has(key)) {
       const s = String(val ?? '');
       if (IMPORT_ENUM_VALUES.get(key).has(s)) companionFields[key] = s;
@@ -170,10 +179,10 @@ export function sanitizeImportedCompanion(payload) {
       companionFields[key] = SENSITIVE_PATTERN.test(s) ? '' : s;
     } else if (IMPORT_INT_FIELDS.has(key)) {
       const n = parseInt(val, 10);
-      companionFields[key] = Number.isFinite(n) ? n : undefined;
+      if (Number.isFinite(n)) companionFields[key] = n;
     } else if (IMPORT_FLOAT_FIELDS.has(key)) {
       const f = parseFloat(val);
-      companionFields[key] = Number.isFinite(f) ? f : undefined;
+      if (Number.isFinite(f)) companionFields[key] = f;
     } else if (IMPORT_JSON_FIELDS.has(key)) {
       try {
         const arr = Array.isArray(val) ? val : JSON.parse(String(val));

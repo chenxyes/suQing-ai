@@ -114,10 +114,10 @@ export function computeInitiationRatio(accountId) {
   const row = db.prepare(`
     WITH t AS (
       SELECT created_at, role,
-        LAG(created_at) OVER (ORDER BY id) AS prev_at
+        LAG(created_at) OVER (PARTITION BY companion_id ORDER BY id) AS prev_at
       FROM companion_conversation_turns
       WHERE COALESCE(synthetic,0)=0 AND COALESCE(import_unverified,0)=0 AND companion_id IN ${inClause(ids)}
-      ORDER BY id
+      ORDER BY companion_id, id
     )
     SELECT
       SUM(CASE WHEN role='user' AND (prev_at IS NULL OR (julianday(created_at) - julianday(prev_at)) * 1440 > 60) THEN 1 ELSE 0 END) AS user_initiated,
@@ -303,7 +303,7 @@ export function computeTopicTendency(accountId) {
   const turns = db.prepare(`
     SELECT content FROM companion_conversation_turns
     WHERE role = 'user' AND COALESCE(synthetic,0)=0 AND COALESCE(import_unverified,0)=0 AND companion_id IN ${inClause(ids)}
-    LIMIT 2000
+    ORDER BY id DESC LIMIT 2000
   `).all(...ids);
   const counts = {};
   for (const topic of Object.keys(TOPIC_KEYWORDS)) counts[topic] = 0;

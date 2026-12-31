@@ -16,8 +16,9 @@
  */
 
 import { webSearch } from './web_search.mjs';
-import { extractStructuredInfo, embedText } from './ai.mjs';
-import { findVerifiedWork, getActiveCurrentWorks, insertCurrentWork, setCurrentWorkStatus, setCurrentWorkProgress, getAppSetting, setAppSetting, saveMemory, getRecentWorkTitles } from './db.mjs';
+import { extractStructuredInfo } from './ai.mjs';
+import { findVerifiedWork, getActiveCurrentWorks, insertCurrentWork, setCurrentWorkStatus, setCurrentWorkProgress, getAppSetting, setAppSetting, saveMemory, getMemoryRecallBarrier, getRecentWorkTitles } from './db.mjs';
+import { indexMemory } from './memory_indexing.mjs';
 import { log } from './logger.mjs';
 
 const VERIFIABLE = new Set(['book', 'series', 'anime', 'game']);   // craft 免验
@@ -485,9 +486,10 @@ function bumpWorksDaily(now) { try { setAppSetting(worksDailyKey(now), String(wo
 async function archiveFinishedWork(companion, work, dropped, now) {
   if (!companion?.user_id) return;   // 无 user_id 无法落记忆——静默跳过（不阻断换档）
   const m = buildWorkArchiveMemory(work, dropped, now);
-  let embedding = null;
-  try { embedding = await embedText(m.content); } catch { /* 无 embedding 仍可关键词召回 */ }
-  saveMemory({ companionId: companion.id, userId: companion.user_id, memoryType: m.memoryType, content: m.content, importance: m.importance, embedding });
+  const id = saveMemory({ companionId: companion.id, userId: companion.user_id, memoryType: m.memoryType,
+    content: m.content, importance: m.importance, memoryOrigin: 'system_event', memorySubject: 'companion',
+    expectedRecallRevision: getMemoryRecallBarrier(companion.id, companion.user_id).revision });
+  if (id) await indexMemory(id, companion.id, companion.user_id);
   log('info', `[CurrentWorks] 归档完结记忆 companion=${companion.id} ${dropped ? '弃读' : '完结'} "${m.content}"`);
 }
 
