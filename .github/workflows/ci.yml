@@ -222,6 +222,7 @@ jobs:
           node scripts/photo_album_check.mjs
           node scripts/photo_album_tool_check.mjs
           node scripts/photo_album_web_check.mjs
+          node scripts/photo_album_phase2_check.mjs
           node scripts/photo_intent_check.mjs
           node scripts/photo_identity_recognition_check.mjs
 
