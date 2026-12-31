@@ -3831,18 +3831,29 @@ function createOrMoveWechatUser(db, { wechatUserId, displayName = null, avatarUr
       // equality from approving conversation-derived memories in either old scope.
       const oldBarrier = getMemoryRecallBarrier(companion.id, companion.user_id);
       const targetBarrier = getMemoryRecallBarrier(companion.id, user.id);
-      if (oldBarrier.revision || targetBarrier.revision) {
+      if (oldBarrier.revision || targetBarrier.revision
+        || oldBarrier.clear_revision || targetBarrier.clear_revision
+        || oldBarrier.turn_id_cutoff || targetBarrier.turn_id_cutoff
+        || oldBarrier.clear_turn_id_cutoff || targetBarrier.clear_turn_id_cutoff) {
         db.prepare(`INSERT OR IGNORE INTO memory_revoked_turns SELECT companion_id,?,turn_id,revoked_at
           FROM memory_revoked_turns WHERE companion_id=? AND user_id=?`).run(String(user.id),companion.id,String(companion.user_id));
-        recordMemoryRevocation(companion.id, user.id, { mode: 'clear_all', mergeBarrier: oldBarrier });
+        recordMemoryRevocation(companion.id, user.id, { mode: 'transfer', mergeBarrier: oldBarrier });
       }
+      const mergedBarrier = getMemoryRecallBarrier(companion.id, user.id);
       db.prepare('DELETE FROM user_profiles WHERE user_id = ? AND companion_id = ?')
         .run(user.id, companion.id);
       db.prepare('UPDATE user_profiles SET user_id = ? WHERE companion_id = ? AND user_id = ?')
         .run(user.id, companion.id, companion.user_id);
       db.prepare('DELETE FROM user_profile_evidence WHERE companion_id=? AND user_id=?').run(companion.id,String(user.id));
-      db.prepare('UPDATE user_profile_evidence SET user_id=? WHERE companion_id=? AND user_id=?')
-        .run(String(user.id),companion.id,String(companion.user_id));
+      db.prepare(`UPDATE user_profile_evidence
+        SET user_id = ?,
+            manual_revision = CASE
+              WHEN manual_revision IS NULL THEN NULL
+              WHEN manual_revision = ? THEN ?
+              ELSE -1
+            END
+        WHERE companion_id = ? AND user_id = ?`)
+        .run(String(user.id), oldBarrier.clear_revision, mergedBarrier.clear_revision, companion.id, String(companion.user_id));
       db.prepare('UPDATE companions SET user_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
         .run(user.id, companion.id);
     } else if (!user) {
@@ -4995,11 +5006,12 @@ function recallOptions(companionId,userId,rows) {
 function recordMemoryRevocation(companionId, userId, options = {}) {
   const { mode, sourceId, sourceIds = [], preRevokeEvidence, preRevokeOrigin } = options;
   const independentOrigin = preRevokeOrigin === 'manual' || preRevokeOrigin === 'system_event';
-  if (!['single_item','clear_all','reclassify'].includes(mode)) throw new Error('Invalid revocation mode');
+  if (!['single_item','clear_all','reclassify','transfer'].includes(mode)) throw new Error('Invalid revocation mode');
   const db = getDb();
   const now = new Date().toISOString();
   const owner = String(userId);
   const clear = mode === 'clear_all';
+  const transfer = mode === 'transfer';
   const turns = new Set();
   if (mode === 'single_item') {
     let evidence;
@@ -5021,7 +5033,7 @@ function recordMemoryRevocation(companionId, userId, options = {}) {
     clear_turn_id_cutoff=MAX(clear_turn_id_cutoff,?) WHERE companion_id=? AND user_id=?`)
     .run(merge?.revision ?? 0, now, merge?.summary_revision ?? merge?.revision ?? 0, Number(!standaloneIndependent),
       merge?.clear_revision ?? 0, Number(clear),
-      Math.max(cutoff,merge?.turn_id_cutoff ?? 0), clear ? Math.max(cutoff,merge?.clear_turn_id_cutoff ?? 0) : 0,
+      Math.max(cutoff,merge?.turn_id_cutoff ?? 0), clear ? Math.max(cutoff,merge?.clear_turn_id_cutoff ?? 0) : (transfer ? (merge?.clear_turn_id_cutoff ?? 0) : 0),
       companionId,owner);
   const rows = db.prepare('SELECT * FROM companion_memories WHERE companion_id=? AND user_id=?').all(companionId,userId);
   // An edit invalidates derivatives of the OLD content, even though the new source itself is active.

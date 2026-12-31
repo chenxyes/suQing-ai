@@ -113,6 +113,15 @@ const MAX_PENDING_PER_BOT = 50;
 const PENDING_TTL_MS = 30 * 60 * 1000;
 const DRAIN_INTERVAL_MS = 30 * 1000;
 
+async function notifyPendingOutcome(item, field, arg) {
+  if (!item || item._outcomeNotified) return;
+  item._outcomeNotified = true;
+  const fn = item[field];
+  if (typeof fn !== 'function') return;
+  try { await fn(arg); }
+  catch (err) { log('warn', `[iLink] pending ${field} callback failed: ${err.message}`); }
+}
+
 function enqueuePendingSend(botId, payload) {
   const q = pendingSendByBot.get(botId) || [];
   if (q.some(item => item.id && item.id === payload.id)) {
@@ -122,6 +131,7 @@ function enqueuePendingSend(botId, payload) {
   if (q.length >= MAX_PENDING_PER_BOT) {
     const dropped = q.shift();
     log('warn', `[iLink] pending queue full bot=${shortBot(botId)} dropping oldest kind=${dropped.kind}`);
+    void notifyPendingOutcome(dropped, 'onFailed', { status: 'dropped', error: 'queue full', clientId: dropped.clientId });
   }
   q.push({ ...payload, addedAt: Date.now() });
   pendingSendByBot.set(botId, q);
@@ -151,6 +161,7 @@ export async function drainPendingForBot(botId) {
       if (Date.now() - head.addedAt > PENDING_TTL_MS) {
         q.shift();
         log('warn', '[iLink] pending expired clientId=' + head.id);
+        await notifyPendingOutcome(head, 'onFailed', { status: 'expired', error: 'pending expired', clientId: head.clientId });
         continue;
       }
       if (!peekSendQuota(botId)) break;
@@ -167,8 +178,7 @@ export async function drainPendingForBot(botId) {
       // Capacity eviction during fetch may already have removed this head.
       if (res.ok) {
         if (q[0] === head) q.shift();
-        try { await head.onDelivered?.(res); }
-        catch (err) { log('warn', '[iLink] delivery callback failed: ' + err.message); }
+        await notifyPendingOutcome(head, 'onDelivered', res);
         log('info', '[iLink] drained pending clientId=' + head.id);
         continue;
       }
@@ -176,6 +186,7 @@ export async function drainPendingForBot(botId) {
         head.attempts = Math.max(0, head.attempts - 1);
       } else if (head.attempts >= MAX_DRAIN_ATTEMPTS || res.error === 'missing to_user_id') {
         if (q[0] === head) q.shift();
+        await notifyPendingOutcome(head, 'onFailed', res);
         log('warn', '[iLink] dropping pending clientId=' + head.id + ' error=' + res.error);
       }
       break;
@@ -495,6 +506,7 @@ export async function sendMessageDetailed(ctx, msg, text, opts = {}) {
       enqueuePendingSend(ctx.botId, {
         id: clientId, clientId, kind: 'text', ctx, msg, text,
         onDelivered: typeof opts.onDelivered === 'function' ? opts.onDelivered : null,
+        onFailed: typeof opts.onFailed === 'function' ? opts.onFailed : null,
         retryDelaysMs: opts._retryDelaysMs,
       });
       return outcome('queued');
@@ -609,6 +621,7 @@ export async function sendMessageItemDetailed(ctx, toUserId, item, contextToken,
       enqueuePendingSend(ctx.botId, {
         id: clientId, clientId, kind: 'item', ctx, toUserId, item, contextToken,
         onDelivered: typeof opts.onDelivered === 'function' ? opts.onDelivered : null,
+        onFailed: typeof opts.onFailed === 'function' ? opts.onFailed : null,
         retryDelaysMs: opts._retryDelaysMs,
       });
       return outcome('queued');

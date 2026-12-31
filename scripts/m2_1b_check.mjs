@@ -167,7 +167,7 @@ for (const web of [false, true]) {
     } else {
       const user = data.saveConversationTurn(c.id, 'user', text);
       const assistant = data.saveConversationTurn(c.id, 'assistant', reply);
-      const post = vm.runInNewContext(section('bot', 'async function postProcess(') + 'postProcess', scope);
+      const post = vm.runInNewContext(section('bot', 'async function postProcess(', '\nexport {') + 'postProcess', scope);
       await post(c, text, reply, { turnIds: [user.id, assistant.id], userTurnId: user.id, queryEmbedding });
     }
     assert.deepEqual(order, [[1, true], 'profile']);
@@ -318,4 +318,76 @@ await test('high safety risk blocks both album and strong photo shortcuts', asyn
   assert.deepEqual(calls, ['risk']);
   assert.deepEqual(seen.errors, []);
   assert.equal(seen.post.length, 1);
+});
+
+await test('queued wechat text segments continue in order and settle only on final confirmation', async () => {
+  for (const mode of ['first_queued', 'second_queued', 'second_failed', 'first_failed', 'duplicate_callbacks']) {
+    const { context, run, turn, seen } = createTurnHarness('off');
+    const savedMsgs = [];
+    const callbacks = [];
+    let callIdx = 0;
+    Object.assign(context, {
+      splitReplySegments: () => ['第一段', '第二段'],
+      saveMessage: row => savedMsgs.push(row.content),
+      sendTextMessageDetailed: async (_ctx, _to, text, _tok, opts) => {
+        callIdx += 1;
+        seen.sends.push({ text, opts });
+        const queueThis = (mode === 'first_queued' && callIdx === 1)
+          || (mode === 'second_queued' && callIdx === 2)
+          || (mode === 'second_failed' && callIdx === 2)
+          || (mode === 'first_failed' && callIdx === 1)
+          || (mode === 'duplicate_callbacks' && callIdx === 1);
+        if (queueThis) {
+          callbacks.push(opts);
+          return { ok: false, status: 'queued' };
+        }
+        return { ok: true, status: 'accepted' };
+      },
+    });
+    context.sendAndRecord = vm.runInNewContext(section('bot', 'async function sendAndRecord(', 'async function sendStickerAndRecord(')
+      + 'sendAndRecord', context);
+
+    await run(turn);
+
+    if (mode === 'first_queued') {
+      assert.equal(callIdx, 1, 'second segment waits for queued first segment confirmation');
+      assert.deepEqual(savedMsgs, []);
+      assert.equal(seen.turns.length, 0);
+      assert.equal(seen.post.length, 0);
+      await callbacks[0].onDelivered({ ok: true, status: 'accepted' });
+      assert.deepEqual(savedMsgs, ['第一段', '第二段']);
+      assert.deepEqual(seen.turns.map(t => [t.role, t.text]), [['user', turn.userText], ['assistant', '第一段 || 第二段']]);
+      assert.deepEqual(seen.post, ['第一段 || 第二段']);
+    } else if (mode === 'second_queued') {
+      assert.deepEqual(savedMsgs, ['第一段']);
+      assert.equal(seen.turns.length, 0);
+      assert.equal(seen.post.length, 0);
+      await callbacks[0].onDelivered({ ok: true, status: 'accepted' });
+      assert.deepEqual(savedMsgs, ['第一段', '第二段']);
+      assert.deepEqual(seen.turns.map(t => [t.role, t.text]), [['user', turn.userText], ['assistant', '第一段 || 第二段']]);
+      assert.deepEqual(seen.post, ['第一段 || 第二段']);
+    } else if (mode === 'second_failed') {
+      assert.deepEqual(savedMsgs, ['第一段']);
+      assert.equal(seen.turns.length, 0);
+      await callbacks[0].onFailed({ ok: false, status: 'expired' });
+      assert.deepEqual(savedMsgs, ['第一段']);
+      assert.deepEqual(seen.turns.map(t => [t.role, t.text]), [['user', turn.userText], ['assistant', '第一段']]);
+      assert.deepEqual(seen.post, ['第一段']);
+    } else if (mode === 'first_failed') {
+      assert.equal(callIdx, 1);
+      await callbacks[0].onFailed({ ok: false, status: 'expired' });
+      assert.deepEqual(savedMsgs, []);
+      assert.deepEqual(seen.turns.map(t => [t.role, t.text]), [['user', turn.userText]]);
+      assert.equal(seen.post.length, 0);
+      assert.equal(seen.errors.length, 1);
+    } else if (mode === 'duplicate_callbacks') {
+      await callbacks[0].onDelivered({ ok: true, status: 'accepted' });
+      await callbacks[0].onDelivered({ ok: true, status: 'accepted' });
+      await callbacks[0].onFailed({ ok: false, status: 'expired' });
+      assert.equal(callIdx, 2);
+      assert.deepEqual(savedMsgs, ['第一段', '第二段']);
+      assert.equal(seen.turns.filter(t => t.role === 'assistant').length, 1);
+      assert.equal(seen.post.length, 1);
+    }
+  }
 });

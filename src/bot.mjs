@@ -1543,8 +1543,9 @@ async function runProcessUserTurnAttempt(turn, turnState) {
       await sleep(icebreakerMs);
     }
 
-    const deliveredSegments = [];
-    let failedSegmentIndex = -1;
+    const deliverySteps = [];
+    const segmentOnlyStickers = segments.map(() => false);
+    const deliveredBySeg = segments.map(() => []);
     for (let i = 0; i < segments.length; i++) {
       const segment = segments[i];
       const { text: textOnly, stickers, missingTags } = parseStickerMarkers(segment);
@@ -1557,141 +1558,209 @@ async function runProcessUserTurnAttempt(turn, turnState) {
           }
         }
       }
-
-      const segDelivered = [];
-      if (textOnly) {
-        // 第一条按完整长度计算延迟，后续按本段长度（更短）
-        const segDelay = i === 0 ? computeReplyDelay(reply) : computeReplyDelay(textOnly);
-        // 后续段落上限缩短一些，避免总等待过长
-        const cappedDelay = i === 0 ? segDelay : Math.min(segDelay, 6000);
-        await sendTyping(ctx, msg.fromUser, msg.contextToken);
-        await sleep(cappedDelay);
-        let delivered = false;
-        try { delivered = await sendAndRecord(ctx, msg.fromUser, textOnly, msg.contextToken, grounded || behaviorPlan ? { _allowQueue: false } : {}); }
-        catch (e) { log('warn', '[Bot] segment delivery failed: ' + e.message); }
-        if (!delivered) {
-          failedSegmentIndex = i;
-          break;
-        }
-        segDelivered.push(textOnly);
-      }
+      segmentOnlyStickers[i] = !textOnly && stickers.length > 0;
+      if (textOnly) deliverySteps.push({ kind: 'text', segIdx: i, text: textOnly, isFirstSeg: i === 0 });
       for (const { picked } of stickers) {
-        const stickerOk = await sendStickerAndRecord(ctx, msg.fromUser, picked, msg.contextToken,
-          grounded || behaviorPlan ? { _allowQueue: false } : {}).catch(err => {
-          log('warn', `[Bot] 表情发送失败 ${picked.file}: ${err.message}`);
-          return false;
-        });
-        if (stickerOk) segDelivered.push(`[STICKER:${picked.emotion || picked.tags?.[0] || picked.id || 'sticker'}]`);
-      }
-      if (segDelivered.length) deliveredSegments.push(segDelivered.join(' '));
-      else if (!textOnly && stickers.length && failedSegmentIndex < 0) failedSegmentIndex = i;
-      // 段与段之间一个短停顿（不算最后一段）
-      if (i < segments.length - 1) {
-        await sleep(randInt(600, 1800));
+        deliverySteps.push({ kind: 'sticker', segIdx: i, picked });
       }
     }
 
-    const memoryUserTurn = saveConversationTurn(companion.id, 'user', userText, companion.chat_mode_active);
-    // Only delivered content may become memory or an executed behavior. A failed
-    // later segment must not discard evidence of the earlier delivered segment.
-    reply = deliveredSegments.join(' || ');
-    if (!reply) {
-      log('error', `[Bot] 回复发送失败（全部未送达） companion=${companion.id} from=${msg.fromUser} failedSegment=${failedSegmentIndex >= 0 ? failedSegmentIndex : 0}/${segments.length}`);
+    const sendBaseOpts = grounded || behaviorPlan ? { _allowQueue: false } : {};
+    let failedSegmentIndex = -1;
+    let turnCommitted = false;
+
+    function commitTurnDelivery() {
+      if (turnCommitted) return null;
+      turnCommitted = true;
+      const deliveredSegments = deliveredBySeg.map(parts => parts.join(' ')).filter(Boolean);
+      const memoryUserTurn = saveConversationTurn(companion.id, 'user', userText, companion.chat_mode_active);
+      // Only delivered content may become memory or an executed behavior. A failed
+      // later segment must not discard evidence of the earlier delivered segment.
+      reply = deliveredSegments.join(' || ');
+      if (!reply) {
+        log('error', `[Bot] 回复发送失败（全部未送达） companion=${companion.id} from=${msg.fromUser} failedSegment=${failedSegmentIndex >= 0 ? failedSegmentIndex : 0}/${segments.length}`);
+        try { recordUserReplied(companion.id); } catch {}
+        if (companion.memory_enabled && memoryUserTurn) updateEventsFromTurn(companion, memoryUserTurn.id, { queryEmbedding });
+        return null;
+      }
+
+      // Phase 4: commit only the delivered turn.
       try { recordUserReplied(companion.id); } catch {}
-      if (companion.memory_enabled && memoryUserTurn) updateEventsFromTurn(companion, memoryUserTurn.id, { queryEmbedding });
+      try {
+        const committedEmotion = updateEmotionFromUserMessage(companion.id, baseEmotionState, userText, { companion, repeatLevel: esc.level });
+        updateEmotionFromAssistantReply(companion.id, committedEmotion, reply, { companion });
+      } catch {}
+      try {
+        runArcSignalTick(companion, { rng: () => turnState.arcRoll, userText, escalationLevel: esc.level, inner: innerRes?.struct || null, periodContext: periodCtx });
+      } catch (e) { log('warn', '[Arc] commit 异常: ' + e.message); }
+      for (const { kind, content } of _taught) {
+        try { upsertShaping({ companionId: companion.id, kind, content, rawMsg: userText }); }
+        catch (e) { log('warn', '[Shaping] upsert failed: ' + e.message); }
+      }
+      if (celebration) {
+        try { consumePendingCelebration(companion.id); } catch {}
+      }
+      if (confession === 'accepted' || confession === 'established') {
+        try { markUserConfessed(companion.id); } catch (e) { log('warn', '[Bot] 保存表白状态失败: ' + e.message); }
+        if (!companion.user_confessed_at) companion.user_confessed_at = new Date().toISOString();
+      }
+      const memoryAssistantTurn = saveConversationTurn(companion.id, 'assistant', reply, companion.chat_mode_active);
+      if (behaviorPlan) {
+        try { recordBehaviorDelivery({ companionId: companion.id, turnKey: randomUUID(), inputStartedAt: turnState.inputStartedAt, plan: behaviorPlan,
+          userText, deliveredText: reply, channel: 'wechat' }); }
+        catch (e) { log('warn', '[Behavior] delivery record failed: ' + e.message); }
+      }
+
+      log('info', `[Bot] 已回复 → ${msg.fromUser}`);
+
+      // ── v1.19.5 (issue #237 #1): 她嘴上答应了发图，但发图意图识别没触发（用户措辞
+      // 不含索图词，如"我看看你的作业"）→ 出口确定性入队，别让她"说了不做"。
+      // 老经验：纯 prompt/单边识别不可靠，要配确定性兜底。planner 仍是第二道闸（它拒绝
+      // 时静默，因为她没被直接索图，补"拍不了"反而突兀）。
+      try {
+        const promise = detectPhotoPromise(reply, textForPhotoIntent);
+        if (_crisisLevel !== 'high' && userMsgSafetyLevel !== 'high' && !enableAlbumTools && !hasDedicatedPhotoFlow && !grounded && promise.promised && !inflightPhoto.has(companion.id) && !hasUnsafePhotoContent(userText)) {
+          const photoCompanion = { ...companion, wechat_user_id: msg.fromUser };
+          const promiseGate = getPhotoGateState({ companion: photoCompanion, trigger: 'user_request', source: 'request' });
+          if (promiseGate.allowed) {
+            log('info', `[Bot] ★ photo promise 检测命中(${promise.reason}) → 确定性入队 companion=${companion.id} reply="${String(reply).slice(0, 40)}"`);
+            firePhotoTask({ ctx, msg, botId, photoCompanion, binding, userText, companion, gate: promiseGate, silentOnDecline: true });
+          } else {
+            log('info', `[Bot] photo promise 命中但 gate 拒绝(${promiseGate.reasons.join(',')}) companion=${companion.id}`);
+          }
+        }
+      } catch (e) {
+        log('warn', `[Bot] photo promise check failed: ${e.message}`);
+      }
+
+      // ── 数字衣橱异步试穿返图（与网页端共用高保真完整图锁脸 + 多部位叠穿引擎）──
+      if (wardrobeOutcome?.shouldSendTryonPhoto && wardrobeOutcome.item && !inflightPhoto.has(companion.id) && !hasUnsafePhotoContent(userText)) {
+        const tryonItem = wardrobeOutcome.item;
+        const tryonPlan = buildTryonPhotoPlan(tryonItem, companion);
+        const snapshot = normalizeOutfitSnapshot(getWardrobeTryonItems(companion.id, tryonItem));
+        const ootd = wardrobeOutcome.intent === 'today_ootd_photo' || wardrobeOutcome.intent === 'autonomous_style';
+        const task = runAlbumPhotoJob({
+          ...job,
+          requestId: triggerMessageId || randomUUID(), kind: ootd ? 'today_ootd' : 'wardrobe_tryon',
+          itemIds: snapshot.itemIds, comboKey: snapshot.comboKey,
+          poseId: wardrobeOutcome.poseId, expressionId: wardrobeOutcome.expressionId,
+          activity: tryonPlan.activity, caption: tryonPlan.caption, aspect: tryonPlan.aspect, shotMode: tryonPlan.shotMode,
+          onProgress: () => albumProgress(job),
+          generate: ({ shouldUpdateCover, onTwoPass }) => generateWardrobeTryonImage(companion, tryonItem, {
+            items: snapshot.items, poseId: wardrobeOutcome.poseId, expressionId: wardrobeOutcome.expressionId,
+            preferFullBody: ootd, shouldUpdateCover, onTwoPass,
+          }),
+        });
+        void trackPhotoTask(companion.id, finishAlbumShot(companion, job, task));
+      } else if ((dateOutcome?.triggerCyberPhoto || dateOutcome?.triggerDatePhoto) && !inflightPhoto.has(companion.id) && !hasUnsafePhotoContent(userText)) {
+        const cyber = dateOutcome.triggerCyberPhoto;
+        const dateShot = dateOutcome.triggerDatePhoto;
+        const task = startDateShot(companion, {
+          ...job, requestId: triggerMessageId || randomUUID(), aspect: cyber ? '1:1' : '3:4',
+        }, dateOutcome.activeSession, {
+          mode: cyber ? 'cyber_group' : (dateShot?.mode || 'date_scene'),
+          sceneImageBuffer: cyber?.sceneImageBuffer || null,
+          sceneMime: cyber?.sceneMime || 'image/jpeg', userText,
+        });
+        void trackPhotoTask(companion.id, finishAlbumShot(companion, job, task));
+      }
+
+      // ── 异步后处理（不阻塞主流程）───────────────────────────────────────────
+      postProcess(companion, userText, reply, {
+        turnIds: [memoryUserTurn?.id, memoryAssistantTurn?.id].filter(Boolean),
+        userTurnId: memoryUserTurn?.id || null, queryEmbedding,
+      }).catch(err =>
+        log('error', `[Bot] postProcess 异常: ${err.message}`)
+      );
+
       return null;
     }
 
-    // Phase 4: commit only the delivered turn.
-    try { recordUserReplied(companion.id); } catch {}
-    try {
-      const committedEmotion = updateEmotionFromUserMessage(companion.id, baseEmotionState, userText, { companion, repeatLevel: esc.level });
-      updateEmotionFromAssistantReply(companion.id, committedEmotion, reply, { companion });
-    } catch {}
-    try {
-      runArcSignalTick(companion, { rng: () => turnState.arcRoll, userText, escalationLevel: esc.level, inner: innerRes?.struct || null, periodContext: periodCtx });
-    } catch (e) { log('warn', '[Arc] commit 异常: ' + e.message); }
-    for (const { kind, content } of _taught) {
-      try { upsertShaping({ companionId: companion.id, kind, content, rawMsg: userText }); }
-      catch (e) { log('warn', '[Shaping] upsert failed: ' + e.message); }
-    }
-    if (celebration) {
-      try { consumePendingCelebration(companion.id); } catch {}
-    }
-    if (confession === 'accepted' || confession === 'established') {
-      try { markUserConfessed(companion.id); } catch (e) { log('warn', '[Bot] 保存表白状态失败: ' + e.message); }
-      if (!companion.user_confessed_at) companion.user_confessed_at = new Date().toISOString();
-    }
-    const memoryAssistantTurn = saveConversationTurn(companion.id, 'assistant', reply, companion.chat_mode_active);
-    if (behaviorPlan) {
-      try { recordBehaviorDelivery({ companionId: companion.id, turnKey: randomUUID(), inputStartedAt: turnState.inputStartedAt, plan: behaviorPlan,
-        userText, deliveredText: reply, channel: 'wechat' }); }
-      catch (e) { log('warn', '[Behavior] delivery record failed: ' + e.message); }
-    }
+    async function deliverStep(stepIdx) {
+      for (let idx = stepIdx; idx < deliverySteps.length; idx++) {
+        const step = deliverySteps[idx];
+        // 段与段之间一个短停顿（跨段首步执行）
+        if (idx > 0 && step.segIdx !== deliverySteps[idx - 1].segIdx) {
+          await sleep(randInt(600, 1800));
+        }
+        if (step.kind === 'text') {
+          // 第一条按完整长度计算延迟，后续按本段长度（更短）
+          const segDelay = step.isFirstSeg ? computeReplyDelay(reply) : computeReplyDelay(step.text);
+          // 后续段落上限缩短一些，避免总等待过长
+          const cappedDelay = step.isFirstSeg ? segDelay : Math.min(segDelay, 6000);
+          await sendTyping(ctx, msg.fromUser, msg.contextToken);
+          await sleep(cappedDelay);
+          let status = 'failed';
+          try {
+            status = await sendAndRecord(ctx, msg.fromUser, step.text, msg.contextToken, {
+              ...sendBaseOpts,
+              _detailedResult: true,
+              onQueuedDelivered: () => {
+                deliveredBySeg[step.segIdx].push(step.text);
+                return deliverStep(idx + 1).catch(e => {
+                  log('warn', '[Bot] queued continuation failed: ' + e.message);
+                  if (failedSegmentIndex < 0) failedSegmentIndex = step.segIdx;
+                  return commitTurnDelivery();
+                });
+              },
+              onQueuedFailed: () => {
+                if (failedSegmentIndex < 0) failedSegmentIndex = step.segIdx;
+                return commitTurnDelivery();
+              },
+            });
+          } catch (e) { log('warn', '[Bot] segment delivery failed: ' + e.message); }
+          if (status === 'queued') {
+            log('info', `[Bot] segment queued companion=${companion.id} seg=${step.segIdx + 1}/${segments.length}`);
+            return null;
+          }
+          if (status !== 'delivered') {
+            failedSegmentIndex = step.segIdx;
+            return commitTurnDelivery();
+          }
+          deliveredBySeg[step.segIdx].push(step.text);
+          continue;
+        }
 
-    log('info', `[Bot] 已回复 → ${msg.fromUser}`);
-
-    // ── v1.19.5 (issue #237 #1): 她嘴上答应了发图，但发图意图识别没触发（用户措辞
-    // 不含索图词，如"我看看你的作业"）→ 出口确定性入队，别让她"说了不做"。
-    // 老经验：纯 prompt/单边识别不可靠，要配确定性兜底。planner 仍是第二道闸（它拒绝
-    // 时静默，因为她没被直接索图，补"拍不了"反而突兀）。
-    try {
-      const promise = detectPhotoPromise(reply, textForPhotoIntent);
-      if (_crisisLevel !== 'high' && userMsgSafetyLevel !== 'high' && !enableAlbumTools && !hasDedicatedPhotoFlow && !grounded && promise.promised && !inflightPhoto.has(companion.id) && !hasUnsafePhotoContent(userText)) {
-        const photoCompanion = { ...companion, wechat_user_id: msg.fromUser };
-        const promiseGate = getPhotoGateState({ companion: photoCompanion, trigger: 'user_request', source: 'request' });
-        if (promiseGate.allowed) {
-          log('info', `[Bot] ★ photo promise 检测命中(${promise.reason}) → 确定性入队 companion=${companion.id} reply="${String(reply).slice(0, 40)}"`);
-          firePhotoTask({ ctx, msg, botId, photoCompanion, binding, userText, companion, gate: promiseGate, silentOnDecline: true });
-        } else {
-          log('info', `[Bot] photo promise 命中但 gate 拒绝(${promiseGate.reasons.join(',')}) companion=${companion.id}`);
+        const stickerTag = `[STICKER:${step.picked.emotion || step.picked.tags?.[0] || step.picked.id || 'sticker'}]`;
+        let stickerStatus = 'failed';
+        try {
+          stickerStatus = await sendStickerAndRecord(ctx, msg.fromUser, step.picked, msg.contextToken, {
+            ...sendBaseOpts,
+            _detailedResult: true,
+            onQueuedDelivered: () => {
+              deliveredBySeg[step.segIdx].push(stickerTag);
+              return deliverStep(idx + 1).catch(e => {
+                log('warn', '[Bot] queued sticker continuation failed: ' + e.message);
+                return commitTurnDelivery();
+              });
+            },
+            onQueuedFailed: () => {
+              if (segmentOnlyStickers[step.segIdx] && !deliveredBySeg[step.segIdx].length && failedSegmentIndex < 0) {
+                failedSegmentIndex = step.segIdx;
+              }
+              return deliverStep(idx + 1).catch(e => {
+                log('warn', '[Bot] queued sticker settle failed: ' + e.message);
+                return commitTurnDelivery();
+              });
+            },
+          });
+        } catch (err) {
+          log('warn', `[Bot] 表情发送失败 ${step.picked.file}: ${err.message}`);
+        }
+        if (stickerStatus === 'queued') {
+          log('info', `[Bot] sticker queued companion=${companion.id} seg=${step.segIdx + 1}/${segments.length}`);
+          return null;
+        }
+        if (stickerStatus === 'delivered') {
+          deliveredBySeg[step.segIdx].push(stickerTag);
+        } else if (segmentOnlyStickers[step.segIdx] && !deliveredBySeg[step.segIdx].length && failedSegmentIndex < 0) {
+          failedSegmentIndex = step.segIdx;
         }
       }
-    } catch (e) {
-      log('warn', `[Bot] photo promise check failed: ${e.message}`);
+      return commitTurnDelivery();
     }
 
-    // ── 数字衣橱异步试穿返图（与网页端共用高保真完整图锁脸 + 多部位叠穿引擎）──
-    if (wardrobeOutcome?.shouldSendTryonPhoto && wardrobeOutcome.item && !inflightPhoto.has(companion.id) && !hasUnsafePhotoContent(userText)) {
-      const tryonItem = wardrobeOutcome.item;
-      const tryonPlan = buildTryonPhotoPlan(tryonItem, companion);
-      const snapshot = normalizeOutfitSnapshot(getWardrobeTryonItems(companion.id, tryonItem));
-      const ootd = wardrobeOutcome.intent === 'today_ootd_photo' || wardrobeOutcome.intent === 'autonomous_style';
-      const task = runAlbumPhotoJob({
-        ...job,
-        requestId: triggerMessageId || randomUUID(), kind: ootd ? 'today_ootd' : 'wardrobe_tryon',
-        itemIds: snapshot.itemIds, comboKey: snapshot.comboKey,
-        poseId: wardrobeOutcome.poseId, expressionId: wardrobeOutcome.expressionId,
-        activity: tryonPlan.activity, caption: tryonPlan.caption, aspect: tryonPlan.aspect, shotMode: tryonPlan.shotMode,
-        onProgress: () => albumProgress(job),
-        generate: ({ shouldUpdateCover, onTwoPass }) => generateWardrobeTryonImage(companion, tryonItem, {
-          items: snapshot.items, poseId: wardrobeOutcome.poseId, expressionId: wardrobeOutcome.expressionId,
-          preferFullBody: ootd, shouldUpdateCover, onTwoPass,
-        }),
-      });
-      void trackPhotoTask(companion.id, finishAlbumShot(companion, job, task));
-    } else if ((dateOutcome?.triggerCyberPhoto || dateOutcome?.triggerDatePhoto) && !inflightPhoto.has(companion.id) && !hasUnsafePhotoContent(userText)) {
-      const cyber = dateOutcome.triggerCyberPhoto;
-      const dateShot = dateOutcome.triggerDatePhoto;
-      const task = startDateShot(companion, {
-        ...job, requestId: triggerMessageId || randomUUID(), aspect: cyber ? '1:1' : '3:4',
-      }, dateOutcome.activeSession, {
-        mode: cyber ? 'cyber_group' : (dateShot?.mode || 'date_scene'),
-        sceneImageBuffer: cyber?.sceneImageBuffer || null,
-        sceneMime: cyber?.sceneMime || 'image/jpeg', userText,
-      });
-      void trackPhotoTask(companion.id, finishAlbumShot(companion, job, task));
-    }
-
-    // ── 异步后处理（不阻塞主流程）───────────────────────────────────────────
-    postProcess(companion, userText, reply, {
-      turnIds: [memoryUserTurn?.id, memoryAssistantTurn?.id].filter(Boolean),
-      userTurnId: memoryUserTurn?.id || null, queryEmbedding,
-    }).catch(err =>
-      log('error', `[Bot] postProcess 异常: ${err.message}`)
-    );
-
-    return null;
+    return await deliverStep(0);
   }
 }
 
@@ -1799,7 +1868,18 @@ function previewText(text) {
 }
 
 async function sendAndRecord(ctx, toUser, text, contextToken, opts = {}) {
+  const detailed = opts._detailedResult === true;
+  const onQueuedDelivered = opts.onQueuedDelivered;
+  const onQueuedFailed = opts.onQueuedFailed;
+  const sendOpts = { ...opts };
+  delete sendOpts._detailedResult;
+  delete sendOpts.onQueuedDelivered;
+  delete sendOpts.onQueuedFailed;
+
+  let recorded = false;
   const recordOut = () => {
+    if (recorded) return;
+    recorded = true;
     try {
       saveMessage({
         msgId: 'out_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
@@ -1807,19 +1887,64 @@ async function sendAndRecord(ctx, toUser, text, contextToken, opts = {}) {
       });
     } catch (e) { log('warn', '[Bot] sent message persistence failed: ' + e.message); }
   };
+
+  let syncOutcome = null;
+  let callbackHandled = false;
+  const handleQueuedDelivered = typeof onQueuedDelivered === 'function'
+    ? async (res) => {
+        if (callbackHandled || (syncOutcome && syncOutcome !== 'queued')) return;
+        callbackHandled = true;
+        recordOut();
+        await onQueuedDelivered(res);
+      }
+    : recordOut;
+  const handleQueuedFailed = typeof onQueuedFailed === 'function'
+    ? async (res) => {
+        if (callbackHandled || (syncOutcome && syncOutcome !== 'queued')) return;
+        callbackHandled = true;
+        await onQueuedFailed(res);
+      }
+    : null;
+
   if (typeof sendTextMessageDetailed === 'function') {
-    const res = await sendTextMessageDetailed(ctx, toUser, text, contextToken, { ...opts, onDelivered: recordOut });
-    if (res?.ok !== true) return false;
-  } else if (!await sendTextMessage(ctx, toUser, text, contextToken, opts)) return false;
+    const res = await sendTextMessageDetailed(ctx, toUser, text, contextToken, {
+      ...sendOpts,
+      onDelivered: handleQueuedDelivered,
+      ...(handleQueuedFailed ? { onFailed: handleQueuedFailed } : {}),
+    });
+    if (res?.status === 'queued') {
+      syncOutcome = 'queued';
+      return detailed ? 'queued' : false;
+    }
+    if (res?.ok !== true) {
+      syncOutcome = 'failed';
+      return detailed ? 'failed' : false;
+    }
+  } else if (!await sendTextMessage(ctx, toUser, text, contextToken, sendOpts)) {
+    syncOutcome = 'failed';
+    return detailed ? 'failed' : false;
+  }
+  syncOutcome = 'delivered';
   recordOut();
-  return true;
+  return detailed ? 'delivered' : true;
 }
 
 async function sendStickerAndRecord(ctx, toUser, picked, contextToken, opts = {}) {
-  if (!picked?.fullPath) return false;
+  if (!picked?.fullPath) return opts._detailedResult === true ? 'failed' : false;
+  const detailed = opts._detailedResult === true;
+  const onQueuedDelivered = opts.onQueuedDelivered;
+  const onQueuedFailed = opts.onQueuedFailed;
+  const sendOpts = { ...opts };
+  delete sendOpts._detailedResult;
+  delete sendOpts.onQueuedDelivered;
+  delete sendOpts.onQueuedFailed;
+
   const { data, name } = await readMediaBuffer(picked.fullPath);
   const { item } = await uploadFile({ data, fileName: name, toUserId: toUser, ctx });
+  let recorded = false;
   const recordSticker = () => {
+    if (recorded) return;
+    recorded = true;
     try {
       saveMessage({
         msgId:     `out_sticker_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -1832,12 +1957,46 @@ async function sendStickerAndRecord(ctx, toUser, picked, contextToken, opts = {}
       log('info', `[Bot] sticker sent to=${String(toUser).slice(0, 20)} file=${picked.file}`);
     } catch (e) { log('warn', '[Bot] sent sticker persistence failed: ' + e.message); }
   };
+
+  let syncOutcome = null;
+  let callbackHandled = false;
+  const handleQueuedDelivered = typeof onQueuedDelivered === 'function'
+    ? async (res) => {
+        if (callbackHandled || (syncOutcome && syncOutcome !== 'queued')) return;
+        callbackHandled = true;
+        recordSticker();
+        await onQueuedDelivered(res);
+      }
+    : recordSticker;
+  const handleQueuedFailed = typeof onQueuedFailed === 'function'
+    ? async (res) => {
+        if (callbackHandled || (syncOutcome && syncOutcome !== 'queued')) return;
+        callbackHandled = true;
+        await onQueuedFailed(res);
+      }
+    : null;
+
   if (typeof sendMessageItemDetailed === 'function') {
-    const res = await sendMessageItemDetailed(ctx, toUser, item, contextToken, { ...opts, onDelivered: recordSticker });
-    if (res?.ok !== true) return false;
-  } else if (!await sendMessageItem(ctx, toUser, item, contextToken, opts)) return false;
+    const res = await sendMessageItemDetailed(ctx, toUser, item, contextToken, {
+      ...sendOpts,
+      onDelivered: handleQueuedDelivered,
+      ...(handleQueuedFailed ? { onFailed: handleQueuedFailed } : {}),
+    });
+    if (res?.status === 'queued') {
+      syncOutcome = 'queued';
+      return detailed ? 'queued' : false;
+    }
+    if (res?.ok !== true) {
+      syncOutcome = 'failed';
+      return detailed ? 'failed' : false;
+    }
+  } else if (!await sendMessageItem(ctx, toUser, item, contextToken, sendOpts)) {
+    syncOutcome = 'failed';
+    return detailed ? 'failed' : false;
+  }
+  syncOutcome = 'delivered';
   recordSticker();
-  return true;
+  return detailed ? 'delivered' : true;
 }
 
 /**

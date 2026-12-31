@@ -248,7 +248,7 @@ function renderState(d) {
   const rems = d.reminders || [];
   document.getElementById('remindersBox').innerHTML = rems.length
     ? rems.map(r => `<div class="flex items-center justify-between gap-2 p-2 rounded-lg border border-line">
-        <div><span class="badge bg-gray-100 text-gray-700">${esc(r.repeat_rule || r.reminder_type || 'once')}</span> <span class="text-ink ml-1">${esc(r.title)}</span> <span class="text-mute">${esc(r.date || '')}${r.enabled === 0 ? ' (停用)' : ''}</span></div>
+        <div><span class="badge bg-gray-100 text-gray-700">${esc(r.repeat_rule || r.reminder_type || 'once')}</span> <span class="text-ink ml-1">${esc(r.title)}</span> <span class="text-mute">${esc(r.date || '')}${!r.enabled ? ' (停用)' : ''}</span></div>
         <button class="px-2 py-1 rounded border border-red-200 text-red-600 hover:bg-red-50" onclick="deleteReminder(${r.id})">删除</button>
       </div>`).join('')
     : '<div class="text-mute">暂无提醒</div>';

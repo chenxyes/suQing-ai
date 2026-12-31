@@ -158,6 +158,55 @@ try {
   await reopen('expiry');
   assert.equal(plan(12).plan_expires_at, '2033-01-01');
   assert.equal(plan(10).plan_expires_at, null);
+
+  // Single-user legacy split-bind auto-migration & explicit rebind with prior revocation:
+  // must preserve active manual profile, un-cleared new turns and keep revoked facts hidden.
+  process.env.DB_PATH = join(dir, 'single_user_transfer.db');
+  await reopen('transfer_seed');
+  account(200);
+  db.exec(`
+    DROP INDEX idx_companions_owner_account;
+    ALTER TABLE companions DROP COLUMN owner_account_id;
+    ALTER TABLE companions DROP COLUMN ownership_status;
+    ALTER TABLE user_accounts DROP COLUMN plan;
+    ALTER TABLE user_accounts DROP COLUMN plan_expires_at;
+    INSERT INTO users(id,wechat_user_id,plan) VALUES
+      (200,'web_account_200','free'),
+      (201,'wx_single_200','free'),
+      (202,'wx_single_200_v2','free');
+    INSERT INTO companions(id,user_id,bot_id) VALUES (1,200,'web_200');
+    INSERT INTO wechat_accounts(account_id,user_id,wechat_user_id,bot_id,bot_token,is_active) VALUES
+      (200,200,'wx_single_200','bot_200','tok',1);
+    INSERT INTO companion_memories(id,companion_id,user_id,memory_type,memory_layer,memory_subject,content,memory_status)
+      VALUES (1,1,200,'fact','user_fact','user','已删旧事','deleted');
+    INSERT INTO companion_memories(id,companion_id,user_id,memory_type,memory_layer,memory_subject,content,memory_status,memory_evidence)
+      VALUES (2,1,200,'fact','user_fact','user','我喜欢晴天','active','[{"turn_id":1,"role":"user","quote":"我喜欢晴天"}]');
+    INSERT INTO companion_conversation_turns(id,companion_id,role,content) VALUES (1,1,'user','新对话保留测试');
+    INSERT INTO user_profiles(user_id,companion_id,user_name,notes) VALUES (200,1,'已清空旧名','只吃微辣不要香菜');
+    INSERT INTO memory_recall_barriers(companion_id,user_id,revision,summary_revision,clear_revision,revoked_at,turn_id_cutoff,clear_turn_id_cutoff)
+      VALUES (1,'200',1,1,1,CURRENT_TIMESTAMP,0,0);
+    INSERT INTO user_profile_evidence(companion_id,user_id,field,source_memory_ids,manual_revision) VALUES
+      (1,'200','user_name',NULL,0),
+      (1,'200','notes',NULL,1);
+  `);
+  await reopen('transfer_migrate');
+  const migratedTransferSnap = snapshot();
+  await reopen('transfer_repeat');
+  assert.deepEqual(snapshot(), migratedTransferSnap, 'repeated restart stays idempotent');
+  assert.equal(m.getAllActiveCompanions().length, 1);
+  assert.equal(m.getCompanionById(1).user_id, 201);
+  assert.equal(m.getMemoryRecallBarrier(1, 201).turn_id_cutoff, 0);
+  assert.deepEqual(m.getUserProfileForRecall(201, 1), { notes: '只吃微辣不要香菜' });
+  assert.equal(m.getConversationTurnsBetween(1, '2000-01-01', '2100-01-01').length, 1);
+  assert.deepEqual(m.getRecallableMemories(1, 201).map(r => r.content), ['我喜欢晴天']);
+
+  // Explicit rebind to another wechat user also preserves manual notes & turns without resurrecting revoked data.
+  m.rebindWechatAccount({ accountId: 200, wechatUserId: 'wx_single_200_v2', botId: 'bot_200_v2', botToken: 'tok2' });
+  assert.equal(m.getCompanionById(1).user_id, 202);
+  assert.equal(m.getMemoryRecallBarrier(1, 202).turn_id_cutoff, 0);
+  assert.deepEqual(m.getUserProfileForRecall(202, 1), { notes: '只吃微辣不要香菜' });
+  assert.equal(m.getConversationTurnsBetween(1, '2000-01-01', '2100-01-01').length, 1);
+  assert.deepEqual(m.getRecallableMemories(1, 202).map(r => r.content), ['我喜欢晴天']);
   console.log('M2-1C passed');
 } finally {
   if (db?.open) db.close();

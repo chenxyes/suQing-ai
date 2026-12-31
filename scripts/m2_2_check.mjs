@@ -99,6 +99,8 @@ try {
   dbMod.saveDailySchedule(compA.id, today, [{ time: nowHm, activity: '喝咖啡看推理小说', importance: 6 }], '惬意');
   dbMod.upsertUserProfile(compA.user_id, compA.id, { user_name: '阿明', user_occupation: '程序员' }, { manual: true });
   dbMod.createReminder(compA.id, { title: '早安提醒', reminder_type: 'custom', date: today, repeat_rule: 'once' });
+  const disabledRem = dbMod.createReminder(compA.id, { title: '已停用纪念日', reminder_type: 'anniversary', date: today, repeat_rule: 'once' });
+  db.prepare('UPDATE companion_reminders SET enabled = 0 WHERE id = ?').run(disabledRem.id);
   dbMod.upsertPreference({ companionId: compA.id, type: 'like', target: '抹茶拿铁', intensity: 4, reason: '自述喜欢' });
   dbMod.upsertShaping({ companionId: compA.id, kind: 'taboo', content: '别在工作日深夜催睡觉' });
   const shapingRow = dbMod.listShaping(compA.id)[0];
@@ -153,7 +155,10 @@ try {
   assert.equal(insp.status, 200);
   const sData = insp.json.data;
   assert.equal(sData.companion.id, compA.id);
-  assert.ok(sData.reminders.some(r => r.title === '早安提醒'), 'reminders includes newly created reminder');
+  const enabledRemSnap = sData.reminders.find(r => r.title === '早安提醒');
+  const disabledRemSnap = sData.reminders.find(r => r.title === '已停用纪念日');
+  assert.strictEqual(enabledRemSnap?.enabled, true, 'enabled reminder returns boolean true');
+  assert.strictEqual(disabledRemSnap?.enabled, false, 'disabled reminder returns boolean false');
   assert.equal(sData.user_profile.visible_to_prompt, true);
   assert.equal(sData.open_loops.general.length, 1);
   assert.equal(sData.open_loops.her_promises.length, 1);
@@ -266,6 +271,8 @@ try {
   const inspHtml = readFileSync(new URL('../public/app/state-inspector.html', import.meta.url), 'utf8');
   assert.ok(!/<script[^>]+src="https?:/i.test(inspHtml) && !/<link[^>]+href="https?:/i.test(inspHtml), 'state-inspector has no external CDN assets');
   assert.ok(inspHtml.includes('/state-inspector') && inspHtml.includes('/arc/reset') && inspHtml.includes('/date-session/active'));
+  assert.ok(inspHtml.includes("!r.enabled ? ' (停用)' : ''") && !inspHtml.includes('r.enabled === 0'),
+    'state-inspector renders disabled badge using boolean !r.enabled');
 
   const memHtml = readFileSync(new URL('../public/app/memories.html', import.meta.url), 'utf8');
   assert.ok(!/<script[^>]+src="https?:/i.test(memHtml) && !/<link[^>]+href="https?:/i.test(memHtml), 'memories has no external CDN assets');

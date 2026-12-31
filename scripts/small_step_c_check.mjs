@@ -275,6 +275,7 @@ await test('rebind merges clear counters and copies granular tombstones to the n
   db.prepare('INSERT INTO user_accounts(id,username,email,password_hash) VALUES(?,?,?,?)')
     .run(id,'fixture','fixture@example.invalid','fixture');
   db.prepare('INSERT INTO users(id,wechat_user_id) VALUES(?,?),(?,?)').run(id,'previous',target,'next');
+  const cleared = turn('旧已清空对话');
   m.clearMemories(id,id);
   const old = turn('我喜欢果汁');
   m.deleteMemory(fact(old).id,id);
@@ -285,9 +286,11 @@ await test('rebind merges clear counters and copies granular tombstones to the n
   const barrier = m.getMemoryRecallBarrier(id,target);
   assert.equal(barrier.revision,7);
   assert.equal(barrier.summary_revision,7);
-  assert.equal(barrier.clear_revision,4);
-  assert.equal(barrier.clear_turn_id_cutoff,last.id);
+  assert.equal(barrier.clear_revision,3);
+  assert.equal(barrier.turn_id_cutoff,cleared.id);
+  assert.equal(barrier.clear_turn_id_cutoff,cleared.id);
   assert.equal(db.prepare('SELECT turn_id FROM memory_revoked_turns WHERE companion_id=? AND user_id=?').pluck().get(id,String(target)),old.id);
+  assert.deepEqual(m.getConversationTurnsBetween(id,'2000-01-01','2100-01-01').map(row => row.id),[last.id]);
 });
 
 await test('reflection prompts exclude summaries and displayed facts do not become dependencies',async () => {
