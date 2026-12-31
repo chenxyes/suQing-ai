@@ -1238,7 +1238,7 @@ async function deliverProactiveText(companion, ctx, { reply, kind, effectiveKind
       if (chosenWorkMatId) refs.push(chosenWorkMatId);
       if (chosenFeedItem?.id) {
         refs.push(feedMaterialId(chosenFeedItem.id));
-        try { markCompanionFeedItemStatus(chosenFeedItem.id, 'used_chat'); } catch {}
+        try { markCompanionFeedItemStatus(chosenFeedItem.id, 'used_chat', companion.id); } catch {}
       }
       if (refs.length) {
         insertProactiveMaterialLog(companion.id, {

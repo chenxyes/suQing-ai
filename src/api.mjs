@@ -6354,7 +6354,7 @@ router.post('/companions/:id/social/drafts/:draftId/publish-sidecar',
     } catch (e) {
       if (e.code === 'FORBIDDEN') return err(res, e.message, 403);
       if (e.code === 'NOT_FOUND') return err(res, e.message, 404);
-      if (e.code === 'NOT_CONFIGURED' || e.code === 'NO_MEDIA') return err(res, e.message, 400);
+      if (e.code === 'NOT_CONFIGURED' || e.code === 'NO_MEDIA' || e.code === 'UNSUPPORTED_DRAFT_ONLY') return err(res, e.message, 400);
       return err(res, e.message || 'Sidecar 推送失败', 502);
     }
   },

@@ -5871,6 +5871,13 @@ function parseWardrobeRow(row) {
   };
 }
 
+function clearWardrobeStylistNote(companionId) {
+  if (!companionId) return;
+  try {
+    deleteAppSetting(`wardrobe_stylist_note:${companionId}`);
+  } catch { /* non-fatal when app_settings unavailable */ }
+}
+
 export function createWardrobeItem({
   companionId,
   slot = 'top',
@@ -5993,7 +6000,9 @@ export function createWardrobeItem({
     );
     return parseWardrobeRow(db.prepare('SELECT * FROM companion_wardrobe WHERE id = ?').get(info.lastInsertRowid));
   });
-  return tx();
+  const created = tx();
+  if (created && safeStatus === 'wearing') clearWardrobeStylistNote(companionId);
+  return created;
 }
 
 export function findWardrobeItemByPreset(companionId, preset = {}) {
@@ -6149,7 +6158,9 @@ export function wearWardrobeItem(companionId, itemId, { replaceAllWearing = fals
     `).run(effectiveSlot, companionId, itemId);
     return parseWardrobeRow(db.prepare('SELECT * FROM companion_wardrobe WHERE id = ?').get(itemId));
   });
-  return tx();
+  const worn = tx();
+  if (worn) clearWardrobeStylistNote(companionId);
+  return worn;
 }
 
 export function updateWardrobeItem(companionId, itemId, fields = {}) {
@@ -6208,12 +6219,17 @@ export function updateWardrobeItem(companionId, itemId, fields = {}) {
     wearWardrobeItem(companionId, itemId);
   } else if (fields.slot !== undefined && current.status === 'wearing' && fields.status === undefined) {
     clearExcessSlotItems(db, companionId, nextSlot, itemId);
+    clearWardrobeStylistNote(companionId);
+  } else if (fields.status !== undefined) {
+    clearWardrobeStylistNote(companionId);
   }
   return parseWardrobeRow(db.prepare('SELECT * FROM companion_wardrobe WHERE id = ?').get(itemId));
 }
 
 export function deleteWardrobeItem(companionId, itemId) {
-  return getDb().prepare('DELETE FROM companion_wardrobe WHERE companion_id = ? AND id = ?').run(companionId, itemId).changes;
+  const changes = getDb().prepare('DELETE FROM companion_wardrobe WHERE companion_id = ? AND id = ?').run(companionId, itemId).changes;
+  if (changes > 0) clearWardrobeStylistNote(companionId);
+  return changes;
 }
 
 // ─── companion_wardrobe_sets（赛博朋克式自由组合套装）────────────────────────────
@@ -6428,7 +6444,9 @@ export function wearWardrobeOutfitSet(companionId, setId) {
     const refreshedSet = getWardrobeOutfitSet(companionId, setId);
     return { set: refreshedSet, items: refreshedSet?.items || [] };
   });
-  return tx();
+  const worn = tx();
+  if (worn) clearWardrobeStylistNote(companionId);
+  return worn;
 }
 
 // ─── custom_pose_library & custom_outfit_presets（自定义图文姿势/服装灵感库）─────
@@ -8275,10 +8293,13 @@ export function listCompanionFeedItems(companionId, { status = null, limit = 20,
   });
 }
 
-export function markCompanionFeedItemStatus(id, status) {
+export function markCompanionFeedItemStatus(id, status, companionId = null) {
   const allowed = new Set(['fresh', 'used_chat', 'used_social', 'expired']);
   if (!allowed.has(status)) return false;
-  const info = getDb().prepare('UPDATE companion_feed_items SET status = ? WHERE id = ?').run(status, id);
+  const dbRef = getDb();
+  const info = companionId != null
+    ? dbRef.prepare('UPDATE companion_feed_items SET status = ? WHERE id = ? AND companion_id = ?').run(status, id, companionId)
+    : dbRef.prepare('UPDATE companion_feed_items SET status = ? WHERE id = ?').run(status, id);
   return info.changes > 0;
 }
 
@@ -8517,6 +8538,7 @@ export function hasSocialReplyLogForComment(companionId, externalCommentId) {
   const row = getDb().prepare(`
     SELECT id FROM companion_social_reply_logs
     WHERE companion_id = ? AND external_comment_id = ?
+      AND reply_status IN ('sent', 'ignored', 'pending')
     LIMIT 1
   `).get(companionId, String(externalCommentId));
   return Boolean(row);

@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, unlin
 import { generateImage } from './ai.mjs';
 import { deletePhotoFingerprintsByKind } from './db.mjs';
 import { getImageProviderCapabilities } from './providers/image.mjs';
+import { customProviderStatus, readProviderSetting } from './providers/custom.mjs';
 import { log } from './logger.mjs';
 
 const DEFAULT_ROOT = path.resolve(process.cwd(), 'data/companion_visuals');
@@ -44,9 +45,11 @@ function safeText(text, maxLen = 120) {
     .slice(0, maxLen);
 }
 
-function isImageProviderConfigured(provider = process.env.IMAGE_PROVIDER || 'zhipu') {
-  const name = String(provider || '').toLowerCase();
+export function isImageProviderConfigured(provider = readProviderSetting('IMAGE_PROVIDER') || 'zhipu') {
+  const name = String(provider || readProviderSetting('IMAGE_PROVIDER') || 'zhipu').toLowerCase();
+  if (name === 'custom') return customProviderStatus('image').configured;
   const keys = {
+    xai: ['XAI_API_KEY'],
     zhipu: ['ZHIPU_API_KEY'],
     qwen: ['QWEN_API_KEY', 'DASHSCOPE_API_KEY'],
     doubao: ['DOUBAO_API_KEY'],
@@ -55,7 +58,7 @@ function isImageProviderConfigured(provider = process.env.IMAGE_PROVIDER || 'zhi
     openrouter: ['OPENROUTER_API_KEY'],
     '302ai': ['AI302_API_KEY'],
   }[name] || [];
-  return keys.some(k => Boolean(process.env[k]));
+  return keys.some(k => Boolean(readProviderSetting(k)));
 }
 
 function companionDir(companionId) {

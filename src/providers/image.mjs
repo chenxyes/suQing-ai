@@ -35,11 +35,36 @@ function bestFitSize(size, { square, portrait, landscape }) {
   return h > w ? portrait : landscape;
 }
 
-async function zhipuGenerate(prompt, size) {
+const TEXT_ONLY_IMAGE_PROVIDERS = new Set(['zhipu', 'qwen', 'doubao', 'wenxin', 'openai']);
+
+function hasCallerReferenceInput(referenceImage) {
+  return Array.isArray(referenceImage) || referenceImage != null;
+}
+
+function extractImageCallOpts(thirdArg) {
+  const isObj = thirdArg && typeof thirdArg === 'object' && !Array.isArray(thirdArg);
+  return {
+    opts: isObj ? thirdArg : {},
+    refImage: isObj ? (thirdArg.referenceImage ?? null) : (thirdArg ?? null),
+  };
+}
+
+function resolveBuiltinKey(opts, envNames = []) {
+  if (opts?.strictApiKey) return String(opts.apiKey || '').trim();
+  if (opts?.apiKey && String(opts.apiKey).trim()) return String(opts.apiKey).trim();
+  for (const name of envNames) {
+    const val = String(process.env[name] || '').trim();
+    if (val) return val;
+  }
+  return '';
+}
+
+async function zhipuGenerate(prompt, size, thirdArg = null) {
+  const { opts } = extractImageCallOpts(thirdArg);
   size = bestFitSize(size, { square: '1024x1024', portrait: '864x1152', landscape: '1152x864' });
-  const key = process.env.ZHIPU_API_KEY;
+  const key = resolveBuiltinKey(opts, ['ZHIPU_API_KEY']);
   if (!key) throw new Error('ZHIPU_API_KEY 未配置');
-  const model = process.env.IMAGE_MODEL || process.env.ZHIPU_IMAGE_MODEL || 'cogview-4';
+  const model = String(opts.model || process.env.IMAGE_MODEL || process.env.ZHIPU_IMAGE_MODEL || 'cogview-4').trim();
   const resp = await fetch('https://open.bigmodel.cn/api/paas/v4/images/generations', {
     method: 'POST',
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
@@ -54,11 +79,12 @@ async function zhipuGenerate(prompt, size) {
 }
 
 // ─── 通义万相（DashScope，异步任务模式） ──────────────────────────────────
-async function qwenGenerate(prompt, size) {
+async function qwenGenerate(prompt, size, thirdArg = null) {
+  const { opts } = extractImageCallOpts(thirdArg);
   size = bestFitSize(size, { square: '1024x1024', portrait: '720x1280', landscape: '1280x720' });
-  const key = process.env.QWEN_API_KEY || process.env.DASHSCOPE_API_KEY;
+  const key = resolveBuiltinKey(opts, ['QWEN_API_KEY', 'DASHSCOPE_API_KEY']);
   if (!key) throw new Error('QWEN_API_KEY 未配置');
-  const model = process.env.IMAGE_MODEL || 'wanx-v1';
+  const model = String(opts.model || process.env.IMAGE_MODEL || 'wanx-v1').trim();
   // 1. 提交任务
   const create = await fetch(
     'https://dashscope.aliyuncs.com/api/v1/services/aigc/text2image/image-synthesis',
@@ -101,10 +127,11 @@ async function qwenGenerate(prompt, size) {
 }
 
 // ─── 豆包图像（火山方舟 OpenAI 兼容） ─────────────────────────────────────
-async function doubaoGenerate(prompt, size) {
-  const key = process.env.DOUBAO_API_KEY;
+async function doubaoGenerate(prompt, size, thirdArg = null) {
+  const { opts } = extractImageCallOpts(thirdArg);
+  const key = resolveBuiltinKey(opts, ['DOUBAO_API_KEY']);
   if (!key) throw new Error('DOUBAO_API_KEY 未配置');
-  const model = process.env.IMAGE_MODEL;
+  const model = String(opts.model || process.env.IMAGE_MODEL || '').trim();
   if (!model) throw new Error('豆包图像需 IMAGE_MODEL=接入点ID');
   const resp = await fetch('https://ark.cn-beijing.volces.com/api/v3/images/generations', {
     method: 'POST',
@@ -120,10 +147,11 @@ async function doubaoGenerate(prompt, size) {
 }
 
 // ─── 百度文心一格（千帆） ─────────────────────────────────────────────────
-async function wenxinGenerate(prompt, size) {
-  const key = process.env.WENXIN_API_KEY;
+async function wenxinGenerate(prompt, size, thirdArg = null) {
+  const { opts } = extractImageCallOpts(thirdArg);
+  const key = resolveBuiltinKey(opts, ['WENXIN_API_KEY']);
   if (!key) throw new Error('WENXIN_API_KEY 未配置');
-  const model = process.env.IMAGE_MODEL || 'irag-1.0';
+  const model = String(opts.model || process.env.IMAGE_MODEL || 'irag-1.0').trim();
   // 千帆 v2 OpenAI 兼容图像接口
   const resp = await fetch('https://qianfan.baidubce.com/v2/images/generations', {
     method: 'POST',
@@ -223,8 +251,8 @@ async function xaiGenerate(prompt, size, thirdArg = null) {
 // 配合 modalities: ['image', 'text']，响应里 message.images[].image_url.url 是结果。
 // 默认 model openai/gpt-5.4-image-2（ChatGPT 最新生图）；可换 google/gemini-2.5-flash-image 等。
 // v1.10.31 fallback chain：主 model → IMAGE_MODEL_FALLBACK_1 → IMAGE_MODEL_FALLBACK_2 / 内置默认
-async function openrouterCall(prompt, size, model, refImage = null) {
-  const key = process.env.OPENROUTER_API_KEY;
+async function openrouterCall(prompt, size, model, refImage = null, authOpts = {}) {
+  const key = resolveBuiltinKey(authOpts, ['OPENROUTER_API_KEY']);
   if (!key) throw new Error('OPENROUTER_API_KEY 未配置');
   const sizedPrompt = size ? `${prompt}\n\n[尺寸要求: ${size}]` : prompt;
 
@@ -275,8 +303,10 @@ async function openrouterCall(prompt, size, model, refImage = null) {
   throw new Error(`OpenRouter 响应无图像: ${JSON.stringify(data).slice(0, 300)}`);
 }
 
-async function openrouterGenerate(prompt, size, refImage = null) {
+async function openrouterGenerate(prompt, size, thirdArg = null) {
+  const { opts, refImage } = extractImageCallOpts(thirdArg);
   const chain = [
+    opts.model ? String(opts.model).trim() : null,
     process.env.IMAGE_MODEL || 'openai/gpt-5.4-image-2',
     process.env.IMAGE_MODEL_FALLBACK_1 || 'openai/gpt-5-image-mini',
     process.env.IMAGE_MODEL_FALLBACK_2 || 'google/gemini-2.5-flash-image',
@@ -284,7 +314,7 @@ async function openrouterGenerate(prompt, size, refImage = null) {
   let lastErr = null;
   for (const m of chain) {
     try {
-      const url = await openrouterCall(prompt, size, m, refImage);
+      const url = await openrouterCall(prompt, size, m, refImage, opts);
       if (chain.indexOf(m) > 0) log('warn', `[image] openrouter fallback 命中 model=${m}`);
       return url;
     } catch (e) {
@@ -297,8 +327,8 @@ async function openrouterGenerate(prompt, size, refImage = null) {
 
 // ─── 302.ai 中转（OpenAI 兼容；图走 chat/completions+modalities，结果以托管 URL 回，
 //     由上方 openrouter 同款的 markdown / 直链解析兜住）。OpenRouter 欠费时顶上。
-async function ai302Call(prompt, size, model, refImage = null) {
-  const key = process.env.AI302_API_KEY;
+async function ai302Call(prompt, size, model, refImage = null, authOpts = {}) {
+  const key = resolveBuiltinKey(authOpts, ['AI302_API_KEY']);
   if (!key) throw new Error('AI302_API_KEY 未配置');
   const sizedPrompt = size ? `${prompt}\n\n[尺寸要求: ${size}]` : prompt;
   const refList = Array.isArray(refImage) ? refImage.filter(Boolean) : (refImage ? [refImage] : []);
@@ -323,15 +353,17 @@ async function ai302Call(prompt, size, model, refImage = null) {
   throw new Error(`302 响应无图像: ${JSON.stringify(data).slice(0, 300)}`);
 }
 
-async function ai302Generate(prompt, size, refImage = null) {
+async function ai302Generate(prompt, size, thirdArg = null) {
+  const { opts, refImage } = extractImageCallOpts(thirdArg);
   const chain = [
+    opts.model ? String(opts.model).trim() : null,
     process.env.AI302_IMAGE_MODEL || 'gemini-2.5-flash-image',
     process.env.AI302_IMAGE_MODEL_FALLBACK || 'gemini-2.0-flash-preview-image-generation',
   ].filter((m, i, arr) => m && arr.indexOf(m) === i);
   let lastErr = null;
   for (const m of chain) {
     try {
-      const url = await ai302Call(prompt, size, m, refImage);
+      const url = await ai302Call(prompt, size, m, refImage, opts);
       if (chain.indexOf(m) > 0) log('warn', `[image] 302 fallback 命中 model=${m}`);
       return url;
     } catch (e) {
@@ -680,6 +712,9 @@ export async function imageGenerate(prompt, {
         editMode,
       });
     } else if (profileMeta.provider === 'openai') {
+      if (allowGenerationFallback === false && hasCallerReferenceInput(referenceImage)) {
+        throw new Error('image provider openai does not support reference-image editing and generation fallback is forbidden');
+      }
       rawUrl = await openaiGenerate(effectivePrompt, size, {
         apiKey: profileKey,
         strictApiKey: true,
@@ -688,9 +723,18 @@ export async function imageGenerate(prompt, {
         baseURL: profileMeta.base_url || undefined,
       });
     } else {
+      if (allowGenerationFallback === false && TEXT_ONLY_IMAGE_PROVIDERS.has(profileMeta.provider) && hasCallerReferenceInput(referenceImage)) {
+        throw new Error(`image provider ${profileMeta.provider} does not support reference-image editing and generation fallback is forbidden`);
+      }
       const fnProfile = REGISTRY[profileMeta.provider];
       if (!fnProfile) throw new Error(`未知生图引擎类型 ${profileMeta.provider}`);
-      rawUrl = await fnProfile(effectivePrompt, size, boundedRef);
+      rawUrl = await fnProfile(effectivePrompt, size, {
+        referenceImage: boundedRef,
+        allowGenerationFallback,
+        apiKey: profileKey,
+        strictApiKey: true,
+        model: effectiveModel,
+      });
     }
   } else {
     if (pid && pid !== 'default') {
@@ -699,6 +743,14 @@ export async function imageGenerate(prompt, {
     const ACTIVE = active();
     const fn = REGISTRY[ACTIVE];
     if (!fn) throw new Error(`未知 IMAGE_PROVIDER=${ACTIVE}。可选：${Object.keys(REGISTRY).join(', ')}`);
+    const hasCallerRefs = hasCallerReferenceInput(referenceImage);
+    if (allowGenerationFallback === false && TEXT_ONLY_IMAGE_PROVIDERS.has(ACTIVE) && hasCallerRefs) {
+      throw new Error(`image provider ${ACTIVE} does not support reference-image editing and generation fallback is forbidden`);
+    }
+    const rawRefList = Array.isArray(referenceImage) ? referenceImage : (referenceImage != null ? [referenceImage] : []);
+    if (allowGenerationFallback === false && hasCallerRefs && !rawRefList.some(x => typeof x === 'string' && x.trim())) {
+      throw new Error('image reference images invalid and generation fallback forbidden');
+    }
     log('debug', `[image] provider=${ACTIVE} size=${size}${model ? ` model=${model}` : ''}${referenceImage ? ' (i2i)' : ''}`);
     const thirdArg = ACTIVE === 'custom' || ACTIVE === 'xai'
       ? {
@@ -708,7 +760,11 @@ export async function imageGenerate(prompt, {
           ...(inputFidelity ? { inputFidelity } : {}),
           ...(background ? { background } : {}),
         }
-      : referenceImage;
+      : {
+          referenceImage,
+          allowGenerationFallback,
+          ...(model ? { model } : {}),
+        };
     rawUrl = await fn(prompt, size, thirdArg);
   }
 

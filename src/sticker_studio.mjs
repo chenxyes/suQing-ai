@@ -25,6 +25,34 @@ import { log } from './logger.mjs';
 import { reloadStickers, seedLegacyStickersIfNeeded } from './stickers.mjs';
 import { mirrorBufferToR2Quietly, deleteAsset, mimeFromFilename } from './storage.mjs';
 
+const stickerFileQueues = new Map();
+
+function withStickerFileLock(key, fn) {
+  const prev = stickerFileQueues.get(key) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  const tracked = next.finally(() => {
+    if (stickerFileQueues.get(key) === tracked) stickerFileQueues.delete(key);
+  });
+  stickerFileQueues.set(key, tracked);
+  return next;
+}
+
+export function normalizeStickerReferenceImage(refPathOrUrl) {
+  if (typeof refPathOrUrl !== 'string') return null;
+  const trimmed = refPathOrUrl.trim();
+  if (!trimmed) return null;
+  if (/^(data:image\/|https?:\/\/)/i.test(trimmed)) return trimmed;
+  if (!existsSync(trimmed)) return null;
+  try {
+    const buf = readFileSync(trimmed);
+    if (!buf.length) return null;
+    const mime = mimeFromFilename(trimmed) || 'image/png';
+    return `data:${mime};base64,${buf.toString('base64')}`;
+  } catch {
+    return null;
+  }
+}
+
 function getStickerPaths() {
   const stickersDir = seedLegacyStickersIfNeeded();
   return {
@@ -266,10 +294,16 @@ function readManifestRaw() {
   }
 }
 
+function writeJsonAtomic(filePath, payload) {
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now().toString(36)}.${crypto.randomBytes(2).toString('hex')}`;
+  writeFileSync(tmpPath, JSON.stringify(payload, null, 2) + '\n', 'utf-8');
+  renameSync(tmpPath, filePath);
+}
+
 function writeManifestRaw(data) {
   ensureDirs();
   const { manifestPath } = getStickerPaths();
-  writeFileSync(manifestPath, JSON.stringify({ stickers: data.stickers || [] }, null, 2) + '\n', 'utf-8');
+  writeJsonAtomic(manifestPath, { stickers: data.stickers || [] });
   reloadStickers();
 }
 
@@ -291,10 +325,10 @@ function readWishlistRaw() {
 function writeWishlistRaw(data) {
   ensureDirs();
   const { wishlistPath } = getStickerPaths();
-  writeFileSync(wishlistPath, JSON.stringify({
+  writeJsonAtomic(wishlistPath, {
     auto_approve: Boolean(data.auto_approve),
     wishes: Array.isArray(data.wishes) ? data.wishes : [],
-  }, null, 2) + '\n', 'utf-8');
+  });
 }
 
 export function normalizeTags(input) {
@@ -483,9 +517,11 @@ export async function importStickerFromBase64({
     created_at: new Date().toISOString(),
   };
 
-  const manifest = readManifestRaw();
-  manifest.stickers.unshift(entry);
-  writeManifestRaw(manifest);
+  await withStickerFileLock('manifest', () => {
+    const manifest = readManifestRaw();
+    manifest.stickers.unshift(entry);
+    writeManifestRaw(manifest);
+  });
   log('info', `[StickerStudio] uploaded id=${id} file=${outName} r2=${Boolean(r2?.storageRef)} tags=${finalTags.join(',')}`);
   return { ...entry, url: buildStickerPublicOrProxyUrl(outName, entry.public_url, { candidate: false }) };
 }
@@ -691,13 +727,13 @@ export async function fetchCuratedPacks(packIds = [], { perPack = 8 } = {}) {
   if (!selected.length) throw new Error('请至少选择一个精选表情包');
 
   const { stickersDir } = ensureDirs();
-  const manifest = readManifestRaw();
-  const existingFiles = new Set(manifest.stickers.map(s => s.file));
-  const existingIds = new Set(manifest.stickers.map(s => s.id));
+  const initialManifest = readManifestRaw();
+  const seenFiles = new Set(initialManifest.stickers.map(s => s.file));
+  const seenIds = new Set(initialManifest.stickers.map(s => s.id));
 
-  let added = 0;
   let skipped = 0;
   const errors = [];
+  const stagedEntries = [];
   const addedItems = [];
 
   for (const pack of selected) {
@@ -718,7 +754,7 @@ export async function fetchCuratedPacks(packIds = [], { perPack = 8 } = {}) {
       const id = `${slugBase}_${String(i + 1).padStart(2, '0')}`;
       const outName = `${id}${ext}`;
 
-      if (existingFiles.has(outName) || existingIds.has(id) || existsSync(path.join(stickersDir, outName))) {
+      if (seenFiles.has(outName) || seenIds.has(id) || existsSync(path.join(stickersDir, outName))) {
         skipped++;
         continue;
       }
@@ -746,26 +782,45 @@ export async function fetchCuratedPacks(packIds = [], { perPack = 8 } = {}) {
           r2_ref: r2?.storageRef || null,
           created_at: new Date().toISOString(),
         };
-        manifest.stickers.push(entry);
-        existingFiles.add(outName);
-        existingIds.add(id);
-        addedItems.push({ ...entry, url: buildStickerPublicOrProxyUrl(outName, entry.public_url, { candidate: false }) });
-        added++;
+        stagedEntries.push(entry);
+        seenFiles.add(outName);
+        seenIds.add(id);
       } catch (e) {
         errors.push(`${pack.name}/${origName}: ${e.message}`);
       }
     }
   }
 
-  writeManifestRaw(manifest);
+  let added = 0;
+  let total = initialManifest.stickers.length;
+  await withStickerFileLock('manifest', () => {
+    const manifest = readManifestRaw();
+    const freshFiles = new Set(manifest.stickers.map(s => s.file));
+    const freshIds = new Set(manifest.stickers.map(s => s.id));
+    for (const entry of stagedEntries) {
+      if (freshFiles.has(entry.file) || freshIds.has(entry.id)) {
+        skipped++;
+        continue;
+      }
+      manifest.stickers.push(entry);
+      freshFiles.add(entry.file);
+      freshIds.add(entry.id);
+      addedItems.push({ ...entry, url: buildStickerPublicOrProxyUrl(entry.file, entry.public_url, { candidate: false }) });
+      added++;
+    }
+    writeManifestRaw(manifest);
+    total = manifest.stickers.length;
+  });
   log('info', `[StickerStudio] fetched packs=${selected.map(p => p.id).join(',')} added=${added} skipped=${skipped} errors=${errors.length}`);
-  return { added, skipped, total: manifest.stickers.length, errors: errors.slice(0, 6), items: addedItems };
+  return { added, skipped, total, errors: errors.slice(0, 6), items: addedItems };
 }
 
 // ─── 3. AI 按人设/外貌生成专属 Q 版表情包 ───────────────────────────────────
 
-async function generateStickerImageBuffer({ companion = null, emotion = 'happy', promptHint = '', style = 'chibi' }) {
-  const { imageGenerate } = await import('./providers/image.mjs');
+export async function generateStickerImageBuffer({ companion = null, emotion = 'happy', promptHint = '', style = 'chibi', deps = {} }) {
+  const { imageGenerate } = deps.imageGenerate
+    ? { imageGenerate: deps.imageGenerate }
+    : await import('./providers/image.mjs');
   const { getVisualIdentity, buildIdentityPrompt, selectReferenceImage } = await import('./visual_identity.mjs');
   const { downloadImageWithGuards } = await import('./security/netguard.mjs');
 
@@ -779,7 +834,10 @@ async function generateStickerImageBuffer({ companion = null, emotion = 'happy',
       } else if (companion.persona_summary) {
         subjectDesc = `a cute anime character matching: ${String(companion.persona_summary).slice(0, 120)}`;
       }
-      refImage = selectReferenceImage(companion.id) || null;
+      const rawRef = deps.selectReferenceImage
+        ? deps.selectReferenceImage(companion.id)
+        : selectReferenceImage(companion.id);
+      refImage = normalizeStickerReferenceImage(rawRef);
     } catch { /* fallback to generic subject */ }
   }
 
@@ -832,8 +890,9 @@ export async function generateCustomSticker({
   promptHint = '',
   style = 'chibi',
   saveAsCandidate = false,
+  deps = {},
 } = {}) {
-  const { buf, ext, emotion: emoKey } = await generateStickerImageBuffer({ companion, emotion, promptHint, style });
+  const { buf, ext, emotion: emoKey } = await generateStickerImageBuffer({ companion, emotion, promptHint, style, deps });
   const { stickersDir, candidatesDir } = ensureDirs();
   const stamp = Date.now().toString(36);
   const rand = crypto.randomBytes(2).toString('hex');
@@ -876,9 +935,11 @@ export async function generateCustomSticker({
     r2_ref: r2?.storageRef || null,
     created_at: new Date().toISOString(),
   };
-  const manifest = readManifestRaw();
-  manifest.stickers.unshift(entry);
-  writeManifestRaw(manifest);
+  await withStickerFileLock('manifest', () => {
+    const manifest = readManifestRaw();
+    manifest.stickers.unshift(entry);
+    writeManifestRaw(manifest);
+  });
   log('info', `[StickerStudio] AI generated sticker id=${id} emotion=${emoKey} r2=${Boolean(r2?.storageRef)}`);
   return { ...entry, url: buildStickerPublicOrProxyUrl(outName, entry.public_url, { candidate: false }) };
 }
@@ -985,55 +1046,75 @@ async function searchCuratedCandidateForTag(tag) {
   return null;
 }
 
-export async function fulfillStickerWish(wishId, { strategy = 'auto', companion = null } = {}) {
-  const wl = readWishlistRaw();
-  const wish = wl.wishes.find(w => w.id === wishId);
-  if (!wish) throw new Error('心愿记录不存在');
+export async function fulfillStickerWish(wishId, { strategy = 'auto', companion = null, deps = {} } = {}) {
+  const initialWl = readWishlistRaw();
+  const initialWish = initialWl.wishes.find(w => w.id === wishId);
+  if (!initialWish) throw new Error('心愿记录不存在');
+  const wishTag = initialWish.tag;
 
   let candidate;
-  if (strategy === 'ai') {
-    candidate = await generateCustomSticker({ companion, emotion: wish.tag, tags: [wish.tag], saveAsCandidate: true });
+  if (deps.collectCandidate) {
+    candidate = await deps.collectCandidate(initialWish);
+  } else if (strategy === 'ai') {
+    candidate = await generateCustomSticker({ companion, emotion: wishTag, tags: [wishTag], saveAsCandidate: true, deps });
   } else if (strategy === 'curated') {
-    candidate = await searchCuratedCandidateForTag(wish.tag);
+    candidate = await searchCuratedCandidateForTag(wishTag);
     if (!candidate) throw new Error('精选图源暂未找到匹配候选，可试试「AI 画一张」');
   } else {
-    candidate = await searchCuratedCandidateForTag(wish.tag).catch(() => null);
+    candidate = await searchCuratedCandidateForTag(wishTag).catch(() => null);
     if (!candidate) {
-      candidate = await generateCustomSticker({ companion, emotion: wish.tag, tags: [wish.tag], saveAsCandidate: true });
+      candidate = await generateCustomSticker({ companion, emotion: wishTag, tags: [wishTag], saveAsCandidate: true, deps });
     }
   }
 
-  // 删除旧候选图避免残留
-  if (wish.candidate?.file && wish.candidate.file !== candidate.file) {
-    const oldPath = resolveStickerFilePath(wish.candidate.file, { candidate: true });
-    if (oldPath) { try { unlinkSync(oldPath); } catch { /* ignore */ } }
-    if (wish.candidate.r2_ref) deleteAsset(wish.candidate.r2_ref).catch(() => {});
-  }
+  let autoApprove = false;
+  let updatedWish = null;
+  await withStickerFileLock('wishlist', () => {
+    const wl = readWishlistRaw();
+    const wish = wl.wishes.find(w => w.id === wishId);
+    if (!wish) {
+      if (candidate?.file) {
+        const orphan = resolveStickerFilePath(candidate.file, { candidate: true });
+        if (orphan) { try { unlinkSync(orphan); } catch { /* ignore */ } }
+      }
+      if (candidate?.r2_ref) deleteAsset(candidate.r2_ref).catch(() => {});
+      throw new Error('心愿记录不存在');
+    }
 
-  wish.candidate = {
-    file: candidate.file,
-    public_url: candidate.public_url || null,
-    r2_ref: candidate.r2_ref || null,
-    tags: candidate.tags,
-    emotion: candidate.emotion,
-    description: candidate.description,
-    source: candidate.source,
-  };
-  wish.status = 'ready';
-  wish.updated_at = new Date().toISOString();
-  writeWishlistRaw(wl);
+    // 删除旧候选图避免残留
+    if (wish.candidate?.file && wish.candidate.file !== candidate.file) {
+      const oldPath = resolveStickerFilePath(wish.candidate.file, { candidate: true });
+      if (oldPath) { try { unlinkSync(oldPath); } catch { /* ignore */ } }
+      if (wish.candidate.r2_ref) deleteAsset(wish.candidate.r2_ref).catch(() => {});
+    }
 
-  if (wl.auto_approve) {
-    const approved = await approveStickerWish(wish.id);
+    wish.candidate = {
+      file: candidate.file,
+      public_url: candidate.public_url || null,
+      r2_ref: candidate.r2_ref || null,
+      tags: candidate.tags,
+      emotion: candidate.emotion,
+      description: candidate.description,
+      source: candidate.source,
+    };
+    wish.status = 'ready';
+    wish.updated_at = new Date().toISOString();
+    writeWishlistRaw(wl);
+    autoApprove = Boolean(wl.auto_approve);
+    updatedWish = { ...wish };
+  });
+
+  if (autoApprove) {
+    const approved = await approveStickerWish(wishId);
     return { auto_approved: true, sticker: approved };
   }
 
   return {
     auto_approved: false,
     wish: {
-      ...wish,
+      ...updatedWish,
       candidate: {
-        ...wish.candidate,
+        ...updatedWish.candidate,
         url: buildStickerPublicOrProxyUrl(candidate.file, candidate.public_url, { candidate: true }),
       },
     },
@@ -1041,22 +1122,29 @@ export async function fulfillStickerWish(wishId, { strategy = 'auto', companion 
 }
 
 export async function approveStickerWish(wishId, overrides = {}) {
-  const wl = readWishlistRaw();
-  const idx = wl.wishes.findIndex(w => w.id === wishId);
-  if (idx === -1) throw new Error('心愿记录不存在');
-  const wish = wl.wishes[idx];
-  if (!wish.candidate?.file) throw new Error('该心愿还没有候选表情图，请先收集一张');
+  const claimed = await withStickerFileLock('wishlist', () => {
+    const wl = readWishlistRaw();
+    const idx = wl.wishes.findIndex(w => w.id === wishId);
+    if (idx === -1) throw new Error('心愿记录不存在');
+    const wish = wl.wishes[idx];
+    if (!wish.candidate?.file) throw new Error('该心愿还没有候选表情图，请先收集一张');
 
-  const candPath = resolveStickerFilePath(wish.candidate.file, { candidate: true });
-  if (!candPath) throw new Error('候选图片已丢失，请重新收集');
+    const candPath = resolveStickerFilePath(wish.candidate.file, { candidate: true });
+    if (!candPath) throw new Error('候选图片已丢失，请重新收集');
 
-  const { stickersDir } = ensureDirs();
-  const ext = path.extname(wish.candidate.file) || '.png';
-  const id = `wish_${slugifyAscii(wish.tag, 'tag')}_${Date.now().toString(36)}`;
-  const destName = `${id}${ext}`;
-  const destPath = path.join(stickersDir, destName);
-  renameSync(candPath, destPath);
+    const { stickersDir } = ensureDirs();
+    const ext = path.extname(wish.candidate.file) || '.png';
+    const id = `wish_${slugifyAscii(wish.tag, 'tag')}_${Date.now().toString(36)}`;
+    const destName = `${id}${ext}`;
+    const destPath = path.join(stickersDir, destName);
+    renameSync(candPath, destPath);
 
+    wl.wishes.splice(idx, 1);
+    writeWishlistRaw(wl);
+    return { wish, id, destName, destPath };
+  });
+
+  const { wish, id, destName, destPath } = claimed;
   let r2 = null;
   try {
     const buf = readFileSync(destPath);
@@ -1085,12 +1173,12 @@ export async function approveStickerWish(wishId, overrides = {}) {
     created_at: new Date().toISOString(),
   };
 
-  const manifest = readManifestRaw();
-  manifest.stickers.unshift(entry);
-  writeManifestRaw(manifest);
+  await withStickerFileLock('manifest', () => {
+    const manifest = readManifestRaw();
+    manifest.stickers.unshift(entry);
+    writeManifestRaw(manifest);
+  });
 
-  wl.wishes.splice(idx, 1);
-  writeWishlistRaw(wl);
   log('info', `[StickerWish] approved wish=${wishId} -> sticker=${id} r2=${Boolean(r2?.storageRef)}`);
   return { ...entry, url: buildStickerPublicOrProxyUrl(destName, entry.public_url, { candidate: false }) };
 }

@@ -336,6 +336,12 @@ export async function publishDraftViaSidecar(companion, draft, config, { draftOn
   }
 
   if (config.mode === 'sau_cli') {
+    if (effectiveDraftOnly) {
+      throw Object.assign(
+        new Error('sau CLI 模式暂不支持仅保存草稿箱（draft_only=true），请关闭「仅存草稿」或切换为 HTTP Sidecar 模式'),
+        { code: 'UNSUPPORTED_DRAFT_ONLY', needs_human_action: false },
+      );
+    }
     const sauBin = resolveAllowedSauBin(config.sau_bin);
     const runExec = deps.execFile || execFileAsync;
     const tagsCsv = (Array.isArray(draft.hashtags) ? draft.hashtags : []).join(',');
@@ -361,7 +367,7 @@ export async function publishDraftViaSidecar(companion, draft, config, { draftOn
       return {
         ok: true,
         mode: 'sau_cli',
-        draft_only: effectiveDraftOnly,
+        draft_only: false,
         external_item_id: null,
         detail: 'sau CLI 上传完成',
       };

@@ -7,6 +7,7 @@
 ## [Unreleased] - 2026-12-29
 
 ### Fixed
+- **M3-2B（P1-29、P1-30、P1-32）** 表情包工坊参考图转 `data:` URL 并为 `manifest.json`/`wishlist.json` 读写加互斥锁与原子落盘；`isImageProviderConfigured` 补齐 `custom` 与 `xai`；衣橱换穿/脱下/套装/删除变更同步失效 `wardrobe_stylist_note` 缓存，`getWardrobeTryonItems` 遵守 `full_outfit`/`dress` 互斥，自主穿搭在 `preset_id` 失效时正常回退；抖音 Sidecar 保留告警并自动暂停巡检/发文、失败回复可重试、非人机错误 15 分钟指数退避、发稿失败计入日限额、`markCompanionFeedItemStatus` 校验伴侣归属且传 `topicHint` 不抢消费冲浪素材、视频合成改异步 `spawn` 并显式拒绝 `sau_cli` 假草稿；生图/视觉引擎透传分档密钥与模型、禁止不支持参考图的引擎在试穿场景降级文生图、修复视觉 429 降级与测试复用主 `VISION_MODEL` 及 `custom` 分支空地址问题。
 - **M3-2A（P1-27、P1-28）** 补齐账号与伴侣删除对 11 张非级联孤儿表（含 3 张懒建表存在性判断）、纯网页伴侣、离线 `user_memories` 归档及孤立机器人注销的完整清理；将 `/avatar`、`/social/reply-suggest`、`/stickers/upload` 纳入 10MB 请求白名单；`/api/health` 联合读取 `app_settings` 与全量 14 个聊天 Provider；切换视觉/语音 Provider 空模型时清除旧键；`reset-to-crush` 同步清理冲突弧并使用标准心情值，手动心情/好感度/送礼同步更新情绪状态；新增 `/api/auth/config` 动态下发 Turnstile，解除未配置密钥时的注册与找回阻塞。
 - **M2-2（P0-17）** 修复 `public/app/debug-prompt.html` 错误的 `localStorage` 键名与 `src/api.mjs::parsePromptSections` 非法 JS `\z` 正则（对齐最新 `buildSystemPrompt` 段落标题并脱敏）；新增 `GET /api/companions/:id/state-inspector` 统一状态快照与 `shaping`/`open-loops`/`date-session/active`/`current-works/retire`/`life-state`/`daily-schedule/regenerate`/`missed-messages`/`arc/reset` 8 项隔离干预接口；补齐 `/app/state-inspector.html` 面板、`dashboard` 入口与 `memories.html` 画像/提醒/批量清空操作。
 - **M3-1（P0-18、P0-19、P1-31、P2-17）** 修复 7 个 `/me/*`、`/wechat/*`、`/companions` 路由的多租户越权及 `/api/me/ai-usage` 鉴权崩溃（新增 `/api/admin/ai-usage`）；隔离自定义生图引擎配置与抖音 Sidecar 的环境变量密钥回退、拦截非官方/内网 SSRF 地址、禁止重定向泄露凭据、收紧 `sau_bin` 白名单与插件配置脱敏合并；修复 `netguard.mjs::readLimited` 超限截断丢块及流错误传播；补齐 `softAuth` 封禁校验、带连字符贴纸正则、`qwenGenerate` 超时与状态校验，以及未配置搜索服务时跳过热点冲浪前置 LLM 调用。
@@ -25,6 +26,7 @@
 - **记忆撤回、准入与手动记忆（P0-1 ~ P0-5）**：`src/db.mjs` 新增 `memory_revoked_turns`、`clear_revision` 和 `clear_turn_id_cutoff`，迁移时一次性保存可见性快照。按证据单条撤回时保留手动画像、其他日期摘要、当天正常对话和历史约定。摘要版本 `summary_revision` 与并发校验版本 `revision` 分开记录，保留并发写入检查和已有封锁。删除或编辑独立的 `manual` / `system_event` 记忆只撤回原内容及其派生记录，保留无关对话及升级前的日、周、月摘要。撤回无证据的旧事实会推进 `turn_id_cutoff`，阻止召回旧版摘要、范围起点不晚于截止轮次的日摘要及其派生周摘要和月摘要。`src/memory.mjs` 的 `extractAndUpdateUserProfile` 合并 `notes` 时保留原内容并保护手动条目。`src/memory_provenance.mjs` 按分句拦截问句、剥离先导词、仅对带明确纠错前缀且保留原陈述或话题的紧邻纠错放宽判定，支持仅含 `retract_memory_ids` 的撤回。`runDaily` 跳过纯助手轮次，避免助手内容反向污染记忆。`manual` 和非用户 `system_event` 贯通写入、索引、严格召回与归因，禁止 `system_event + user`。
 
 ### Added
+- **M3-2B** 新增 `node scripts/m3_2b_check.mjs`，离线验证贴纸锁与参考图编码、衣橱互斥与笔记清理、抖音巡检告警/退避/异步合成/`sau_cli` 契约，以及生图/视觉 Provider 密钥模型透传与降级隔离。
 - **M3-2A** 新增 `node scripts/m3_2a_check.mjs`，离线验证账号/伴侣删号级联 11 张表与 `user_memories` 清理、10MB 白名单、`/api/health`、Provider 空模型键清理、情绪同步及动态 Turnstile 配置。
 - **M2-2** 新增 `node scripts/m2_2_check.mjs`，基于临时数据库与进程内 Express 分发离线验证 `prompt-debug`、`state-inspector` 14 类状态快照、8 个干预端点多租户隔离及前端自托管契约。
 - **M3-1** 新增 `node scripts/m3_1_check.mjs`，基于临时数据库与进程内 Express 分发离线验证多租户越权隔离、外发密钥边界、SSRF 防护、流截断与 `P2-17` 回归。

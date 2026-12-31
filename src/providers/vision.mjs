@@ -119,8 +119,11 @@ function getActiveProviderName() {
 function getApiKeyForEntry(entry) {
   return entry ? readSetting(entry.apiKeyEnv) || null : null;
 }
-function getModelFor(entry) {
-  return readSetting('VISION_MODEL') || entry?.defaultModel || '';
+function getModelFor(entry, { useGlobalModelOverride = true } = {}) {
+  if (useGlobalModelOverride) {
+    return readSetting('VISION_MODEL') || entry?.defaultModel || '';
+  }
+  return entry?.defaultModel || '';
 }
 
 // 通用 OpenAI-Compatible vision call —— 国内大模型几乎都遵循这套格式
@@ -208,7 +211,8 @@ async function callVisionWithProvider(name, images, imageSize, prompt, opts = {}
   if (!entry) throw new Error(`未知 vision provider: ${name}`);
   const apiKey = getApiKeyForEntry(entry);
   if (!apiKey) throw new Error(`${entry.apiKeyEnv || name} 未配置`);
-  const model = getModelFor(entry);
+  const explicitModel = String(opts?.modelOverride || '').trim();
+  const model = explicitModel || getModelFor(entry, { useGlobalModelOverride: opts?.useGlobalModelOverride !== false });
   if (!model) throw new Error(`${entry.label || name} 未指定模型`);
   const signal = opts?.signal || (opts?.timeoutMs ? AbortSignal.timeout(opts.timeoutMs) : undefined);
   log('debug', `[vision] provider=${name} model=${model} size=${imageSize} count=${images.length}`);
@@ -253,12 +257,25 @@ export async function visionRecognize(imageBuffer, mimeType = 'image/jpeg', opts
     return await callVisionWithProvider(name, images, totalSize, prompt, opts);
   } catch (err) {
     // v1.10.26: 限额类错误 → 自动 fallback 到 VISION_FALLBACK_PROVIDER（默认 minimax）
-    const fallbackName = (process.env.VISION_FALLBACK_PROVIDER || 'minimax').toLowerCase();
+    const fallbackName = (readSetting('VISION_FALLBACK_PROVIDER') || 'minimax').toLowerCase();
     const isQuota = isQuotaLikeError(err);
     if (isQuota && fallbackName && fallbackName !== name && REGISTRY[fallbackName]) {
       log('warn', `[vision] 主 provider=${name} 触发限额/配额错误 (${String(err.message).slice(0, 120)}) → fallback ${fallbackName}`);
       try {
-        const result = await callVisionWithProvider(fallbackName, images, totalSize, prompt, opts);
+        const result = fallbackName === 'custom'
+          ? await customVision(imageBuffer, mimeType, {
+              prompt,
+              extraImages: opts?.extraImages,
+              temperature: opts?.temperature,
+              maxTokens: opts?.maxTokens,
+              signal: opts?.signal,
+              timeoutMs: opts?.timeoutMs || 55_000,
+            })
+          : await callVisionWithProvider(fallbackName, images, totalSize, prompt, {
+              ...opts,
+              useGlobalModelOverride: false,
+              modelOverride: readSetting('VISION_FALLBACK_MODEL') || '',
+            });
         log('info', `[vision] fallback ${fallbackName} 成功`);
         return result;
       } catch (err2) {
@@ -290,13 +307,9 @@ export function getActiveVisionProvider() {
  * 测试 vision provider 连通性。发一张 1×1 像素 PNG，要求一个词的描述。
  * 超时 15 秒。
  */
-export async function testVisionProvider(name) {
+export async function testVisionProvider(name, opts = {}) {
   const entry = REGISTRY[name];
   if (!entry) throw new Error(`未知 vision provider: ${name}`);
-  const apiKey = getApiKeyForEntry(entry);
-  if (!apiKey) throw new Error(`${entry.label} 的 ${entry.apiKeyEnv} 未配置`);
-  const model = getModelFor(entry);
-  if (!model) throw new Error(`${entry.label} 未指定模型`);
 
   // 透明 1×1 PNG (67 bytes base64)
   const pngBase64 =
@@ -307,27 +320,39 @@ export async function testVisionProvider(name) {
   const timeout = setTimeout(() => controller.abort(), 25_000);
   try {
     if (name === 'custom') {
+      if (!customProviderStatus('vision').configured) {
+        throw new Error(`${entry.label} 的 VISION_BASE_URL / VISION_API_KEY / VISION_MODEL 未配置完整`);
+      }
       await customVision(Buffer.from(pngBase64, 'base64'), 'image/png', {
         prompt: '请用一两个词描述这张测试图。',
         signal: controller.signal,
         timeoutMs: 25_000,
       });
-    } else if (entry.kind === 'anthropic-native') {
-      await anthropicVision({
-        apiKey,
-        model,
-        base64: pngBase64,
-        mimeType: 'image/png',
-        signal: controller.signal,
-      });
     } else {
-      await openaiCompatVision({
-        baseURL: entry.baseURL,
-        apiKey,
-        model,
-        dataUrl,
-        signal: controller.signal,
-      });
+      const apiKey = getApiKeyForEntry(entry);
+      if (!apiKey) throw new Error(`${entry.label} 的 ${entry.apiKeyEnv} 未配置`);
+      const explicitModel = String(opts?.model || '').trim();
+      const isActive = name === getActiveProviderName();
+      const model = explicitModel || getModelFor(entry, { useGlobalModelOverride: isActive });
+      if (!model) throw new Error(`${entry.label} 未指定模型`);
+
+      if (entry.kind === 'anthropic-native') {
+        await anthropicVision({
+          apiKey,
+          model,
+          base64: pngBase64,
+          mimeType: 'image/png',
+          signal: controller.signal,
+        });
+      } else {
+        await openaiCompatVision({
+          baseURL: entry.baseURL,
+          apiKey,
+          model,
+          dataUrl,
+          signal: controller.signal,
+        });
+      }
     }
     return { ok: true, provider: name, label: entry.label, latency_ms: Date.now() - t0 };
   } finally {

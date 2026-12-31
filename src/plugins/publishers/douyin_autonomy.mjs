@@ -64,6 +64,8 @@ function randomMsBetween(minMin, maxMin) {
   return mins * 60_000;
 }
 
+const commentFetchFailStreak = new Map();
+
 function currentActivityText(schedule, now = new Date()) {
   if (!schedule || !Array.isArray(schedule.items) || !schedule.items.length) return '';
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -149,6 +151,9 @@ export async function runAutonomousDouyinPostForCompanion(companion, {
   const state = getSocialAutonomyState(companion.id);
   const countToday = state?.post_count_date === todayKey ? (state.post_count_today || 0) : 0;
 
+  if (!force && state?.sidecar_alert) {
+    return { action: 'skipped', reason: 'sidecar_alert', alert: state.sidecar_alert };
+  }
   if (!force && countToday >= sidecar.config.daily_post_cap) {
     upsertSocialAutonomyState(companion.id, {
       next_post_check_at: nowMs + randomMsBetween(180, 300),
@@ -215,7 +220,7 @@ export async function runAutonomousDouyinPostForCompanion(companion, {
 
   const format = dec.format === 'voice_video' ? 'voice_video' : 'image_post';
   const topicHint = String(dec.topic_hint || '').trim().slice(0, 100);
-  const sourceFeedId = dec.source_feed_id ? Number(dec.source_feed_id) : (feedItems[0]?.id || null);
+  const sourceFeedId = dec.source_feed_id ? Number(dec.source_feed_id) : (topicHint ? null : (feedItems[0]?.id || null));
 
   // 1. 生成草稿
   const { draft } = await generateDouyinDraft(companion, {
@@ -256,6 +261,8 @@ export async function runAutonomousDouyinPostForCompanion(companion, {
       updateSocialDraft(finalDraft.id, { publish_error: String(e.message || 'Sidecar 发布失败').slice(0, 240) });
       upsertSocialAutonomyState(companion.id, {
         next_post_check_at: nowMs + randomMsBetween(180, 360),
+        post_count_today: countToday + 1,
+        post_count_date: todayKey,
         last_post_note: `草稿 #${finalDraft.id} 已备好，但 Sidecar 暂停：${String(e.message || '').slice(0, 80)}`,
         ...(e.needs_human_action ? { sidecar_alert: String(e.message || '').slice(0, 240) } : {}),
       });
@@ -315,6 +322,9 @@ export async function runAutonomousCommentPatrolForCompanion(companion, {
   const state = getSocialAutonomyState(companion.id);
   const repliedToday = state?.reply_count_date === todayKey ? (state.reply_count_today || 0) : 0;
 
+  if (!force && state?.sidecar_alert) {
+    return { action: 'skipped', reason: 'sidecar_alert', alert: state.sidecar_alert, processed: 0 };
+  }
   if (!force && repliedToday >= sidecar.config.daily_reply_cap) {
     upsertSocialAutonomyState(companion.id, {
       next_comment_check_at: nowMs + randomMsBetween(60, 120),
@@ -329,12 +339,22 @@ export async function runAutonomousCommentPatrolForCompanion(companion, {
   let fetched;
   try {
     fetched = await fetchUnrepliedCommentsViaSidecar(sidecar.config, { limit, deps: deps.sidecarDeps || deps });
+    commentFetchFailStreak.delete(companion.id);
   } catch (e) {
     if (e.needs_human_action) {
+      commentFetchFailStreak.delete(companion.id);
       upsertSocialAutonomyState(companion.id, {
         sidecar_alert: String(e.message || '').slice(0, 240),
         next_comment_check_at: nowMs + randomMsBetween(60, 120),
         last_comment_note: `评论巡检暂停：${String(e.message || '').slice(0, 80)}`,
+      });
+    } else {
+      const streak = (commentFetchFailStreak.get(companion.id) || 0) + 1;
+      commentFetchFailStreak.set(companion.id, streak);
+      const backoffMinutes = Math.min(120, 15 * (2 ** Math.min(streak - 1, 3)));
+      upsertSocialAutonomyState(companion.id, {
+        next_comment_check_at: nowMs + backoffMinutes * 60_000,
+        last_comment_note: `评论拉取失败，${backoffMinutes}分钟后重试：${String(e.message || '').slice(0, 80)}`,
       });
     }
     throw e;
@@ -352,6 +372,8 @@ export async function runAutonomousCommentPatrolForCompanion(companion, {
   let pendingCount = 0;
   let ignoredCount = 0;
   let dedupSkipped = 0;
+  let alertRaisedThisRun = false;
+  let replyFailedThisRun = false;
   const details = [];
   let runningTotal = repliedToday;
 
@@ -426,6 +448,7 @@ export async function runAutonomousCommentPatrolForCompanion(companion, {
         runningTotal++;
         details.push({ comment_id: cm.comment_id, status: 'sent', reply: cleanReply });
       } catch (e) {
+        replyFailedThisRun = true;
         if (sug.log_id) {
           updateSocialReplyLog(sug.log_id, {
             external_comment_id: cm.comment_id,
@@ -436,6 +459,7 @@ export async function runAutonomousCommentPatrolForCompanion(companion, {
           });
         }
         if (e.needs_human_action) {
+          alertRaisedThisRun = true;
           upsertSocialAutonomyState(companion.id, { sidecar_alert: String(e.message || '').slice(0, 240) });
           break;
         }
@@ -462,7 +486,7 @@ export async function runAutonomousCommentPatrolForCompanion(companion, {
     reply_count_today: runningTotal,
     reply_count_date: todayKey,
     last_comment_note: note,
-    ...(sentCount > 0 || fetched.items.length >= 0 ? { sidecar_alert: null } : {}),
+    ...(!alertRaisedThisRun && !replyFailedThisRun && (sentCount > 0 || fetched.items.length > 0 || force) ? { sidecar_alert: null } : {}),
   });
 
   log('info', `[DouyinComments] companion=${companion.id} ${note}`);

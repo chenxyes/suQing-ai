@@ -12,7 +12,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { log } from '../../logger.mjs';
 import {
   mirrorBufferToR2Quietly,
@@ -387,7 +387,8 @@ ${topicHint ? `用户给的灵感方向：${String(topicHint).slice(0, 120)}` : 
     .filter(Boolean)
     .slice(0, 3);
 
-  const usedFeedId = sourceFeedId || pubCtx.feedItems[0]?.id || null;
+  const hasTopicHint = Boolean(String(topicHint || '').trim());
+  const usedFeedId = sourceFeedId ? Number(sourceFeedId) : (hasTopicHint ? null : (pubCtx.feedItems[0]?.id || null));
   const draft = createSocialDraft(companion.id, {
     platform: 'douyin',
     format: effectiveFormat,
@@ -400,10 +401,42 @@ ${topicHint ? `用户给的灵感方向：${String(topicHint).slice(0, 120)}` : 
   });
 
   if (usedFeedId) {
-    try { markCompanionFeedItemStatus(usedFeedId, 'used_social'); } catch {}
+    try { markCompanionFeedItemStatus(usedFeedId, 'used_social', companion.id); } catch {}
   }
 
   return { draft, sanitized_warnings: warnings };
+}
+
+async function runFfmpegAsync(args, { timeoutMs = 60_000 } = {}) {
+  return await new Promise((resolve) => {
+    let settled = false;
+    let stderr = '';
+    const child = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch {}
+      if (!settled) {
+        settled = true;
+        resolve({ status: -1, stderr: `${stderr}\nffmpeg timed out after ${timeoutMs}ms`.trim() });
+      }
+    }, timeoutMs);
+    child.stderr?.on('data', chunk => {
+      if (stderr.length < 4000) stderr += chunk.toString('utf8');
+    });
+    child.on('error', err => {
+      clearTimeout(timer);
+      if (!settled) {
+        settled = true;
+        resolve({ status: -1, stderr: String(err?.message || err || '') });
+      }
+    });
+    child.on('close', code => {
+      clearTimeout(timer);
+      if (!settled) {
+        settled = true;
+        resolve({ status: typeof code === 'number' ? code : -1, stderr });
+      }
+    });
+  });
 }
 
 async function saveGeneratedImageToDisk(imageUrlOrDataUrl, targetFilePath) {
@@ -564,7 +597,9 @@ export async function renderDouyinDraftAssets(companion, draft, { deps = {} } = 
         '-movflags', '+faststart',
         videoAbs,
       ];
-      const run = spawnSync('ffmpeg', ffArgs, { encoding: 'utf8', timeout: 60_000 });
+      const run = deps.runFfmpeg
+        ? await deps.runFfmpeg(ffArgs)
+        : await runFfmpegAsync(ffArgs, { timeoutMs: 60_000 });
       if (run.status === 0 && existsSync(videoAbs)) {
         videoFile = videoName;
         await mirrorAsset(videoName, videoAbs);

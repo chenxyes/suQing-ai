@@ -73,8 +73,9 @@ function normalizeSqlDate(raw) {
 }
 
 function pickImageProviderKey(provider) {
-  const name = String(provider || process.env.IMAGE_PROVIDER || 'zhipu').toLowerCase();
+  const name = String(provider || readProviderSetting('IMAGE_PROVIDER') || 'zhipu').toLowerCase();
   const map = {
+    xai: ['XAI_API_KEY'],
     zhipu: ['ZHIPU_API_KEY'],
     qwen: ['QWEN_API_KEY', 'DASHSCOPE_API_KEY'],
     doubao: ['DOUBAO_API_KEY'],
@@ -89,9 +90,10 @@ function pickImageProviderKey(provider) {
 }
 
 export function isImageProviderConfigured(provider = readProviderSetting('IMAGE_PROVIDER') || 'zhipu') {
-  if (provider === 'custom') return customProviderStatus('image').configured;
-  const { keys } = pickImageProviderKey(provider);
-  return keys.some(k => !!process.env[k]);
+  const name = String(provider || readProviderSetting('IMAGE_PROVIDER') || 'zhipu').toLowerCase();
+  if (name === 'custom') return customProviderStatus('image').configured;
+  const { keys } = pickImageProviderKey(name);
+  return keys.some(k => Boolean(readProviderSetting(k)));
 }
 
 export function getPhotoLimits() {
