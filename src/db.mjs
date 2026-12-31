@@ -866,6 +866,21 @@ export function setCurrentWorkProgress(workId, note) {
   return getDb().prepare(`UPDATE companion_current_works SET progress_note = ? WHERE id = ?`).run(pn, workId).changes;
 }
 
+export function listRecentCurrentWorks(companionId, limit = 20) {
+  return getDb()
+    .prepare(`SELECT * FROM companion_current_works WHERE companion_id = ? ORDER BY COALESCE(finished_at, started_at) DESC, id DESC LIMIT ?`)
+    .all(companionId, Math.max(1, Math.min(100, Number(limit) || 20)));
+}
+
+export function retireCurrentWorkForCompanion(companionId, workId, status = 'finished') {
+  const targetStatus = status === 'dropped' ? 'dropped' : 'finished';
+  return getDb().prepare(`
+    UPDATE companion_current_works
+    SET status = ?, finished_at = COALESCE(finished_at, ?)
+    WHERE id = ? AND companion_id = ?
+  `).run(targetStatus, new Date().toISOString(), Number(workId), companionId).changes;
+}
+
 /**
  * 验证缓存：任意 companion 已 verified 的 (title,creator) → 免重搜（缓存即表本身，永不过期；只缓正结果）。
  *
@@ -951,6 +966,18 @@ export function setLifeStatePhase(stateId, phase, note) {
 /** 归档（到点结束 → 回健康基线；period 续期算 next_onset = PR-L2） */
 export function resolveLifeState(stateId) {
   return getDb().prepare(`UPDATE companion_life_state SET status = 'resolved', resolved_at = ? WHERE id = ?`).run(new Date().toISOString(), stateId).changes;
+}
+
+export function listRecentLifeStates(companionId, limit = 20) {
+  return getDb()
+    .prepare(`SELECT * FROM companion_life_state WHERE companion_id = ? ORDER BY COALESCE(resolved_at, created_at) DESC, id DESC LIMIT ?`)
+    .all(companionId, Math.max(1, Math.min(100, Number(limit) || 20)));
+}
+
+export function resolveLifeStateForCompanion(companionId, stateId) {
+  return getDb()
+    .prepare(`UPDATE companion_life_state SET status = 'resolved', resolved_at = ? WHERE id = ? AND companion_id = ?`)
+    .run(new Date().toISOString(), Number(stateId), companionId).changes;
 }
 
 /** arc 信号流水写入（静默失败，不阻塞主链路） */
@@ -1186,6 +1213,27 @@ export function getArcState(companionId) {
 export function setArcState(companionId, state, nowIso = new Date().toISOString()) {
   getDb().prepare('UPDATE companions SET arc_state = ?, arc_state_changed_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
     .run(String(state), nowIso, companionId);
+}
+
+/** 用户主动重置冲突弧（状态自查面板人工干预） */
+export function resetArcForCompanion(companionId, nowIso = new Date().toISOString()) {
+  const db = getDb();
+  return db.transaction(() => {
+    setArcState(companionId, 'normal', nowIso);
+    const resolvedEvents = db.prepare(`
+      UPDATE companion_relationship_events
+      SET repair_status = 'resolved',
+          resolved_at = COALESCE(resolved_at, ?),
+          state_after = 'normal'
+      WHERE companion_id = ? AND repair_status IN ('open', 'repairing')
+    `).run(nowIso, companionId).changes;
+    db.prepare(`
+      UPDATE companion_emotion_state
+      SET annoyance = 0, mood = 'neutral', mood_intensity = 0, updated_at = CURRENT_TIMESTAMP
+      WHERE companion_id = ?
+    `).run(companionId);
+    return { arc_state: 'normal', resolved_events: resolvedEvents, emotion_reset: true };
+  })();
 }
 
 /** 当前活跃事件（open / repairing），全局最多一个（防刷靠它去重） */
@@ -3395,6 +3443,12 @@ export function saveDailySchedule(companionId, dateKey, items, moodArc, moodSegm
   `).run(companionId, dateKey, JSON.stringify(items || []), moodArc || null, moodSegments ? JSON.stringify(moodSegments) : null);
 }
 
+export function deleteDailySchedule(companionId, dateKey) {
+  return getDb()
+    .prepare('DELETE FROM companion_daily_schedule WHERE companion_id = ? AND date_key = ?')
+    .run(companionId, dateKey).changes;
+}
+
 // 取最近 N 天的日程（不含今天），用于 prompt 注入"她的近期生活"
 export function getRecentSchedules(companionId, todayKey, days = 3) {
   const db = getDb();
@@ -4609,6 +4663,58 @@ export function resolveOpenLoop(loopId, resolvedText = null) {
 export function markOpenLoopFollowedUp(loopId) {
   const db = getDb();
   db.prepare(`UPDATE companion_open_loops SET followed_up_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(loopId);
+}
+
+export function listAllOpenLoops(companionId, limit = 80) {
+  return getDb()
+    .prepare(`SELECT * FROM companion_open_loops WHERE companion_id = ? ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, id DESC LIMIT ?`)
+    .all(companionId, Math.max(1, Math.min(200, Number(limit) || 80)));
+}
+
+export function updateOpenLoopForCompanion(companionId, loopId, { status, title, dueAt, resolvedText } = {}) {
+  const db = getDb();
+  const row = db.prepare(`SELECT * FROM companion_open_loops WHERE id = ? AND companion_id = ?`).get(Number(loopId), companionId);
+  if (!row) return null;
+  const sets = [];
+  const args = [];
+  if (status !== undefined) {
+    if (!['open', 'resolved', 'cancelled', 'expired'].includes(status)) {
+      throw new Error('open_loop status 无效');
+    }
+    sets.push('status = ?');
+    args.push(status);
+    if (status === 'resolved' || status === 'cancelled' || status === 'expired') {
+      sets.push('resolved_at = COALESCE(resolved_at, CURRENT_TIMESTAMP)');
+    } else if (status === 'open') {
+      sets.push('resolved_at = NULL');
+    }
+  }
+  if (title !== undefined) {
+    const clean = replaceUserWording(redactSensitiveInfo(String(title || '').trim()), companionUserAlias(companionId)).slice(0, 200);
+    if (!clean) throw new Error('约定标题不能为空');
+    sets.push('title = ?');
+    args.push(clean);
+  }
+  if (dueAt !== undefined) {
+    sets.push('due_at = ?');
+    args.push(dueAt ? String(dueAt).trim().slice(0, 40) : null);
+  }
+  if (resolvedText !== undefined) {
+    sets.push('resolved_text = ?');
+    args.push(resolvedText ? redactSensitiveInfo(String(resolvedText)).slice(0, 300) : null);
+  }
+  if (sets.length) {
+    sets.push('updated_at = CURRENT_TIMESTAMP');
+    db.prepare(`UPDATE companion_open_loops SET ${sets.join(', ')} WHERE id = ? AND companion_id = ?`)
+      .run(...args, Number(loopId), companionId);
+  }
+  return db.prepare(`SELECT * FROM companion_open_loops WHERE id = ? AND companion_id = ?`).get(Number(loopId), companionId);
+}
+
+export function deleteOpenLoopForCompanion(companionId, loopId) {
+  return getDb()
+    .prepare(`DELETE FROM companion_open_loops WHERE id = ? AND companion_id = ?`)
+    .run(Number(loopId), companionId).changes;
 }
 
 // stale: due_at 过期 7+ 天且未 resolve / 没 due_at 但创建 14+ 天的；定期 cron 跑

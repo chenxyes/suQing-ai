@@ -1065,12 +1065,14 @@ async function playThoughtAsVoice(text, btnEl) {
 // ─── 情绪趋势 ─────────────────────────────────────────────────────────────
 async function loadTrendSection(companionId) {
   try {
-    const token = localStorage.getItem('jwt_token') || sessionStorage.getItem('jwt_token') || '';
+    const token = (window.XiyuUI ? window.XiyuUI.getToken() : '') || localStorage.getItem('xiyu_token') || localStorage.getItem('jwt_token') || sessionStorage.getItem('jwt_token') || '';
     const emotionResp = await fetch(`/api/companions/${companionId}/emotion-trend?days=7`, { headers: { Authorization: `Bearer ${token}` } });
     const emotionData = emotionResp.ok ? (await emotionResp.json()).data : null;
 
     document.getElementById('trend-section').classList.remove('hidden');
     document.getElementById('link-debug-prompt').href = `/app/debug-prompt.html?id=${companionId}`;
+    const inspectorLink = document.getElementById('link-state-inspector');
+    if (inspectorLink) inspectorLink.href = `/app/state-inspector.html?id=${companionId}`;
 
     // Emotion chart
     if (emotionData && emotionData.points && emotionData.points.length > 0) {

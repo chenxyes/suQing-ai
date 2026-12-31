@@ -23,7 +23,7 @@ import {
   cleanupPlanMemories, getAllActiveCompanions, getConversationTurnsBetween,
   saveMemory, summaryMemoryExists, getDb, shanghaiDateKey, shanghaiBoundsForDateKey,
   getRecentSummaries, getRecallableMemories, getMemoryRecallBarrier, writeMemoryEmbedding,
-  saveDailySchedule, getDailySchedule, listOpenLoops, markMissedConsumedOlderThan,
+  saveDailySchedule, getDailySchedule, deleteDailySchedule, listOpenLoops, markMissedConsumedOlderThan,
   listEpisodicMemoriesOlderThan, compactMemories,
   cleanupProcessedMessages,                              // Issue #1 去重表清理
   cleanupAiUsageEvents,                                  // P1-7 成本明细清理
@@ -510,7 +510,7 @@ export async function ensureScheduleForCompanion(companionId, dateKey) {
   if (Date.now() - last < 30 * 60_000) return false;
   _ensureScheduleAttempts.set(key, Date.now());
   const db = getDb();
-  const comp = db.prepare(`SELECT id, user_id, name, age, role_title, personality_tags, hobbies FROM companions WHERE id = ?`).get(companionId);
+  const comp = db.prepare(`SELECT id, user_id, name, age, role_title, personality_tags, hobbies, safe_mode, presence_mode FROM companions WHERE id = ?`).get(companionId);
   if (!comp) return false;
   const weekdayNum = new Date(dateKey + 'T12:00:00+08:00').getDay();
   const weekdayLabel = WEEKDAY_LABELS[weekdayNum];
@@ -521,6 +521,26 @@ export async function ensureScheduleForCompanion(companionId, dateKey) {
   } catch (e) {
     log('warn', `[DailySchedule] 自愈补建失败 companion=${companionId}: ${e.message}`);
     return false;
+  }
+}
+
+export async function regenerateDailyScheduleForCompanion(companionId, dateKey = shanghaiDateKey()) {
+  deleteDailySchedule(companionId, dateKey);
+  _ensureScheduleAttempts.delete(`${companionId}:${dateKey}`);
+  const db = getDb();
+  const comp = db.prepare(`SELECT id, user_id, name, age, role_title, personality_tags, hobbies, safe_mode, presence_mode FROM companions WHERE id = ?`).get(companionId);
+  if (!comp) {
+    return { cleared: true, regenerated: false, date_key: dateKey, error: 'companion not found', schedule: null };
+  }
+  const weekdayNum = new Date(dateKey + 'T12:00:00+08:00').getDay();
+  const weekdayLabel = WEEKDAY_LABELS[weekdayNum];
+  try {
+    await generateScheduleFor(comp, dateKey, weekdayLabel, weekdayNum);
+    log('info', `[DailySchedule] 手动重生成 ${dateKey} companion=${companionId} ✓`);
+    return { cleared: true, regenerated: true, date_key: dateKey, schedule: getDailySchedule(companionId, dateKey) };
+  } catch (e) {
+    log('warn', `[DailySchedule] 手动重生成失败 companion=${companionId}: ${e.message}`);
+    return { cleared: true, regenerated: false, date_key: dateKey, error: e.message, schedule: null };
   }
 }
 
