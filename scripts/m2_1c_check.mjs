@@ -181,6 +181,13 @@ try {
       VALUES (1,1,200,'fact','user_fact','user','已删旧事','deleted');
     INSERT INTO companion_memories(id,companion_id,user_id,memory_type,memory_layer,memory_subject,content,memory_status,memory_evidence)
       VALUES (2,1,200,'fact','user_fact','user','我喜欢晴天','active','[{"turn_id":1,"role":"user","quote":"我喜欢晴天"}]');
+    INSERT INTO companion_memories(id,companion_id,user_id,memory_type,memory_layer,memory_subject,content,memory_status,source_memory_ids,source_recall_revision) VALUES
+      (3,1,200,'daily_summary','summary','shared','有效日摘要','active','[]',1),
+      (4,1,200,'weekly_summary','summary','shared','有效周摘要','active','[3]',1),
+      (5,1,200,'monthly_summary','summary','shared','有效月摘要','active','[4]',1),
+      (6,1,200,'daily_summary','summary','shared','失效旧日摘要','active','[]',0),
+      (7,1,200,'weekly_summary','summary','shared','失效旧周摘要','active','[6]',0),
+      (8,1,200,'weekly_summary','summary','shared','无来源旧周摘要','active',NULL,1);
     INSERT INTO companion_conversation_turns(id,companion_id,role,content) VALUES (1,1,'user','新对话保留测试');
     INSERT INTO user_profiles(user_id,companion_id,user_name,notes) VALUES (200,1,'已清空旧名','只吃微辣不要香菜');
     INSERT INTO memory_recall_barriers(companion_id,user_id,revision,summary_revision,clear_revision,revoked_at,turn_id_cutoff,clear_turn_id_cutoff)
@@ -196,17 +203,29 @@ try {
   assert.equal(m.getAllActiveCompanions().length, 1);
   assert.equal(m.getCompanionById(1).user_id, 201);
   assert.equal(m.getMemoryRecallBarrier(1, 201).turn_id_cutoff, 0);
+  assert.equal(m.getMemoryRecallBarrier(1, 201).summary_revision, 1);
   assert.deepEqual(m.getUserProfileForRecall(201, 1), { notes: '只吃微辣不要香菜' });
   assert.equal(m.getConversationTurnsBetween(1, '2000-01-01', '2100-01-01').length, 1);
-  assert.deepEqual(m.getRecallableMemories(1, 201).map(r => r.content), ['我喜欢晴天']);
+  assert.deepEqual(
+    m.getRecallableMemories(1, 201).map(r => r.content).sort(),
+    ['我喜欢晴天', '有效日摘要', '有效月摘要', '有效周摘要'].sort(),
+  );
+  for (const id of [3, 4, 5]) assert.equal(db.prepare('SELECT recall_blocked FROM companion_memories WHERE id=?').pluck().get(id), 0);
+  for (const id of [6, 7, 8]) assert.equal(db.prepare('SELECT recall_blocked FROM companion_memories WHERE id=?').pluck().get(id), 1);
 
-  // Explicit rebind to another wechat user also preserves manual notes & turns without resurrecting revoked data.
+  // Explicit rebind to another wechat user also preserves manual notes, valid summaries & turns without resurrecting revoked data.
   m.rebindWechatAccount({ accountId: 200, wechatUserId: 'wx_single_200_v2', botId: 'bot_200_v2', botToken: 'tok2' });
   assert.equal(m.getCompanionById(1).user_id, 202);
   assert.equal(m.getMemoryRecallBarrier(1, 202).turn_id_cutoff, 0);
+  assert.equal(m.getMemoryRecallBarrier(1, 202).summary_revision, 1);
   assert.deepEqual(m.getUserProfileForRecall(202, 1), { notes: '只吃微辣不要香菜' });
   assert.equal(m.getConversationTurnsBetween(1, '2000-01-01', '2100-01-01').length, 1);
-  assert.deepEqual(m.getRecallableMemories(1, 202).map(r => r.content), ['我喜欢晴天']);
+  assert.deepEqual(
+    m.getRecallableMemories(1, 202).map(r => r.content).sort(),
+    ['我喜欢晴天', '有效日摘要', '有效月摘要', '有效周摘要'].sort(),
+  );
+  for (const id of [3, 4, 5]) assert.equal(db.prepare('SELECT recall_blocked FROM companion_memories WHERE id=?').pluck().get(id), 0);
+  for (const id of [6, 7, 8]) assert.equal(db.prepare('SELECT recall_blocked FROM companion_memories WHERE id=?').pluck().get(id), 1);
   console.log('M2-1C passed');
 } finally {
   if (db?.open) db.close();

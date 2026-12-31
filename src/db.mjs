@@ -3831,13 +3831,22 @@ function createOrMoveWechatUser(db, { wechatUserId, displayName = null, avatarUr
       // equality from approving conversation-derived memories in either old scope.
       const oldBarrier = getMemoryRecallBarrier(companion.id, companion.user_id);
       const targetBarrier = getMemoryRecallBarrier(companion.id, user.id);
-      if (oldBarrier.revision || targetBarrier.revision
-        || oldBarrier.clear_revision || targetBarrier.clear_revision
-        || oldBarrier.turn_id_cutoff || targetBarrier.turn_id_cutoff
-        || oldBarrier.clear_turn_id_cutoff || targetBarrier.clear_turn_id_cutoff) {
+      const targetHasPriorBarrier = Boolean(
+        targetBarrier.revision || targetBarrier.summary_revision || targetBarrier.clear_revision
+        || targetBarrier.turn_id_cutoff || targetBarrier.clear_turn_id_cutoff
+        || db.prepare('SELECT 1 FROM memory_revoked_turns WHERE companion_id=? AND user_id=? LIMIT 1')
+          .get(companion.id, String(user.id)),
+      );
+      if (oldBarrier.revision || targetHasPriorBarrier
+        || oldBarrier.summary_revision || oldBarrier.clear_revision
+        || oldBarrier.turn_id_cutoff || oldBarrier.clear_turn_id_cutoff) {
         db.prepare(`INSERT OR IGNORE INTO memory_revoked_turns SELECT companion_id,?,turn_id,revoked_at
           FROM memory_revoked_turns WHERE companion_id=? AND user_id=?`).run(String(user.id),companion.id,String(companion.user_id));
-        recordMemoryRevocation(companion.id, user.id, { mode: 'transfer', mergeBarrier: oldBarrier });
+        recordMemoryRevocation(companion.id, user.id, {
+          mode: 'transfer',
+          mergeBarrier: oldBarrier,
+          preserveSummaryRevision: !targetHasPriorBarrier,
+        });
       }
       const mergedBarrier = getMemoryRecallBarrier(companion.id, user.id);
       db.prepare('DELETE FROM user_profiles WHERE user_id = ? AND companion_id = ?')
@@ -5023,6 +5032,7 @@ function recordMemoryRevocation(companionId, userId, options = {}) {
     for (const id of turns) revoke.run(companionId,owner,id,now);
   }
   const standaloneIndependent = mode === 'single_item' && !turns.size && independentOrigin;
+  const keepSummaryRevision = standaloneIndependent || (transfer && options.preserveSummaryRevision === true);
   const cutoff = clear || (mode === 'single_item' && !turns.size && !independentOrigin)
     ? db.prepare('SELECT COALESCE(MAX(id),0) FROM companion_conversation_turns WHERE companion_id=?').pluck().get(companionId) : 0;
   db.prepare('INSERT OR IGNORE INTO memory_recall_barriers (companion_id,user_id,revision,revoked_at,turn_id_cutoff) VALUES (?,?,0,?,0)')
@@ -5031,7 +5041,7 @@ function recordMemoryRevocation(companionId, userId, options = {}) {
   db.prepare(`UPDATE memory_recall_barriers SET revision=MAX(revision,?)+1, revoked_at=?,
     summary_revision=MAX(summary_revision,?)+?, clear_revision=MAX(clear_revision,?)+?, turn_id_cutoff=MAX(turn_id_cutoff,?),
     clear_turn_id_cutoff=MAX(clear_turn_id_cutoff,?) WHERE companion_id=? AND user_id=?`)
-    .run(merge?.revision ?? 0, now, merge?.summary_revision ?? merge?.revision ?? 0, Number(!standaloneIndependent),
+    .run(merge?.revision ?? 0, now, merge?.summary_revision ?? merge?.revision ?? 0, Number(!keepSummaryRevision),
       merge?.clear_revision ?? 0, Number(clear),
       Math.max(cutoff,merge?.turn_id_cutoff ?? 0), clear ? Math.max(cutoff,merge?.clear_turn_id_cutoff ?? 0) : (transfer ? (merge?.clear_turn_id_cutoff ?? 0) : 0),
       companionId,owner);
