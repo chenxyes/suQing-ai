@@ -86,7 +86,9 @@ export async function generateOfflineLetter(companion, { hint = '', accountId = 
 
   const emotion = getEmotionStateWithDefaults(companion.id);
   const missingLevel = getMissingLevel(emotion, companion.last_user_reply_at);
-  const stage = computeRelationshipStage(emotion.affection || 0, companion.stage);
+  const stage = Number(companion.safe_mode)
+    ? '朋友'
+    : (companion.relationship_stage || computeRelationshipStage(emotion.affection || 0, companion.relationship_stage));
 
   const prompt = buildLetterPrompt(companion, emotion, missingLevel, stage, hint);
 

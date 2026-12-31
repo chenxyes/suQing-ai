@@ -3486,7 +3486,7 @@ router.post('/companions/:id/visual-identity/lock',
     const srcPath = candidatePath(id, fname);
     if (!srcPath) return err(res, '候选图不存在或已过期', 404);
     resetVisualIdentity(id);
-    const saved = saveReferenceImage(id, srcPath);
+    const saved = saveReferenceImage(id, srcPath, c);
     if (!saved) return err(res, '保存 reference 失败', 500);
     const referencePublicUrl = await mirrorCompanionReferenceToR2(id, saved);
     log('info', `[API] identity locked companion=${id} fname=${fname} r2=${Boolean(referencePublicUrl)}`);
@@ -3525,7 +3525,7 @@ router.post('/companions/:id/visual-identity/upload-reference',
     const savedCand = saveCandidateImage(id, rawImage, 'upload');
     if (!savedCand?.absPath) return err(res, '图片数据无效', 400);
     if (replace) resetVisualIdentity(id);
-    const refPath = saveReferenceImage(id, savedCand.absPath);
+    const refPath = saveReferenceImage(id, savedCand.absPath, c);
     if (!refPath) return err(res, '保存人物参考图失败', 500);
     const referencePublicUrl = await mirrorCompanionReferenceToR2(id, refPath);
     log('info', `[API] custom visual reference uploaded companion=${id} replace=${replace} r2=${Boolean(referencePublicUrl)}`);

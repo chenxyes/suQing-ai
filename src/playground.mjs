@@ -59,6 +59,7 @@ import { getArcExpressionContext, runArcSignalTick } from './relationship_arc_ru
 import { recordUserReplied } from './proactive_engine.mjs';
 import { buildOpenLoopsHint } from './open_loops.mjs';
 import { buildWorksPromptHint } from './current_works.mjs';
+import { buildRealityFacts, isNightShanghai } from './utils/reality_facts.mjs';
 import { getActivePeriodContext, isPeriodHeavyWindow, isPmsActive } from './life_state.mjs';
 import { scrubPersonaLeak, scrubFabricatedIllness, scrubPeriodDisclosure } from './moderation.mjs';
 import { applyPersonaGuard } from './persona_guard.mjs';
@@ -341,6 +342,25 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
       }
     : null;
 
+  let groundedWorksHint = '';
+  let groundedEmotionHint = '';
+  let groundedArcDirective = '';
+  let groundedRealityFacts = '';
+  if (grounded) {
+    try { groundedWorksHint = buildWorksPromptHint(getActiveCurrentWorks(companion.id)); } catch {}
+    try {
+      const missingLevelG = getMissingLevel(emotionState, companion.last_user_reply_at);
+      groundedEmotionHint = Number(companion.safe_mode) ? '' : buildEmotionPromptHint(emotionState, {
+        missingLevel: missingLevelG,
+        bodyLowEnergy: isPeriodHeavyWindow(periodCtx),
+        pmsActive: isPmsActive(periodCtx),
+        arcActive: behaviorOn && (arcCtx.active || !!behaviorPlan),
+      });
+    } catch {}
+    groundedArcDirective = behaviorOn && !behaviorPlan && arcCtx.directive ? arcCtx.directive : '';
+    try { groundedRealityFacts = buildRealityFacts(new Date(), { includeNightSky: isNightShanghai() }); } catch {}
+  }
+
   const systemPrompt = grounded || crisisLevel === 'high' ? null : await buildLegacyWebPrompt();
   async function genReplyOnce() {
     if (grounded) {
@@ -350,6 +370,8 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
         personaFacts, preferences, dailySchedule,
         shapingHint: [shapingConfirmHint, shapingHint].filter(Boolean).join("\n"),
         wardrobeHint, presenceHint, dateModeHint,
+        worksHint: groundedWorksHint, emotionHint: groundedEmotionHint, arcDirective: groundedArcDirective,
+        shapingConfirmHint, realityFacts: groundedRealityFacts,
         dateSession: dateOutcome?.activeSession || null, relationshipEvent, photoState, inboundPhotoIdentity,
       });
       return result.reply;

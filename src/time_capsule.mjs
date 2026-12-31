@@ -67,7 +67,9 @@ export async function openOneCapsule(capsule, { accountId = null, extract = extr
   }
 
   const emotion = getEmotionStateWithDefaults(companion.id);
-  const stage = computeRelationshipStage(emotion.affection || 0, companion.stage);
+  const stage = Number(companion.safe_mode)
+    ? '朋友'
+    : (companion.relationship_stage || computeRelationshipStage(emotion.affection || 0, companion.relationship_stage));
   const prompt = buildReactionPrompt(companion, capsule, emotion, stage);
 
   try {

@@ -68,7 +68,7 @@ export function deliverAlbumPhoto(options) {
   return task;
 }
 
-async function deliver({ photoId, ctx, contextToken, triggerMessageId, reason = 'initial', deps = {} }) {
+async function deliver({ photoId, ctx, contextToken, triggerMessageId, reason = 'initial', category = null, deps = {} }) {
   const photo = getAlbumPhotoById(photoId);
   if (!photo || !['ready', 'degraded_ready'].includes(photo.generation_status)) return { ok: false, code: 'not_ready' };
   const row = createPhotoDelivery({ photoId, triggerMessageId, reason });
@@ -125,7 +125,17 @@ async function deliver({ photoId, ctx, contextToken, triggerMessageId, reason = 
     try {
       const loopId = getAlbumPhotoById(photoId)?.promise_loop_id;
       if (loopId) markHerPromiseDelivered(loopId);
-      if (!repeated) markPhotoSent(photo.companion_id, [photo.activity, photo.caption].filter(Boolean).join(' / '));
+      if (!repeated) {
+        markPhotoSent(photo.companion_id, [photo.activity, photo.caption].filter(Boolean).join(' / '));
+        insertPhotoLog(photo.companion_id, {
+          file: path.basename(photo.file_path || ''),
+          width: photo.width,
+          height: photo.height,
+          category: category || null,
+          shotMode: photo.shot_mode,
+          aspect: photo.aspect,
+        });
+      }
       saveMessage({ msgId: 'album_' + row.id, fromUser: photo.bot_id, toUser: photo.recipient_id,
         msgType: 'image', content: (repeated ? '重发照片：' : '照片：') + (photo.activity || photo.kind), direction: 'out' });
     } catch (e) { log('warn', '[Album] delivery history: ' + e.message); }
@@ -230,12 +240,27 @@ async function executeJob(photo, { generate, onProgress, ctx, contextToken, deps
     clearTimeout(progressTimer);
     clearTimeout(hardTimer);
   }
-  try {
-    insertPhotoLog(photo.companion_id, { file: path.basename(result.filePath), width: ready.width, height: ready.height,
-      category: result.category || photo.kind, shotMode: ready.shot_mode, aspect: ready.aspect });
-  } catch (e) { log('warn', '[Album] photo log: ' + e.message); }
+  if (ready.source_channel === 'web' && !ready.auto_send) {
+    try {
+      insertPhotoLog(photo.companion_id, {
+        file: path.basename(result.filePath),
+        width: ready.width,
+        height: ready.height,
+        category: result.category || null,
+        shotMode: ready.shot_mode,
+        aspect: ready.aspect,
+      });
+    } catch (e) { log('warn', '[Album] photo log: ' + e.message); }
+  }
   const delivery = ready.auto_send && !ready.is_superseded && withinWindow(ready)
-    ? await deliverAlbumPhoto({ photoId: ready.id, ctx, contextToken, deps, reason: reason || (noticed ? 'auto_makeup' : 'initial') })
+    ? await deliverAlbumPhoto({
+        photoId: ready.id,
+        ctx,
+        contextToken,
+        deps,
+        reason: reason || (noticed ? 'auto_makeup' : 'initial'),
+        category: result.category || null,
+      })
     : null;
   return { photo: ready, result, delivery };
 }

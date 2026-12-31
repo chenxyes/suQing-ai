@@ -32,6 +32,8 @@ import { claimDueBehaviorTask, isBehaviorTaskCurrent, finishBehaviorTask } from 
 import { buildBehaviorReplyHint } from './behavior_runtime.mjs';
 import { getActivePeriodContext, isPeriodHeavyWindow, isPmsActive } from './life_state.mjs';   // v1.22 PR-L3 经期情绪路由
 import { buildWorksPromptHint, buildProactiveWorkHint, isWorkPhotoEligible, worksSceneSeed, pickProactiveWork, workMaterialId, worksConfig } from './current_works.mjs';  // v1.21.4 PR-W2 表达层
+import { buildWardrobePromptBlock } from './wardrobe.mjs';
+import { buildPresenceModeHint, buildDateSessionPromptBlock, getFreshActiveDateSession } from './date_mode.mjs';
 import { pickProactiveCategory, cappedCategoryIds } from './photo_categories.mjs';  // v1.21.6 PR-A 照片品类加权采样（默认关）
 import { selectThoughtMaterial, thoughtSceneSeed } from './photo_thought.mjs';      // v1.21.6 PR-B 想到你素材选择
 import { filterForStorage } from './privacy_filter.mjs';                            // v1.21.6 PR-B 隐私命中判定
@@ -832,10 +834,16 @@ async function sendProactiveMessage(companion, kind, account, opts = {}) {
   try { proactiveActiveWorks = getActiveCurrentWorks(companion.id) || []; }
   catch (e) { log('warn', `[CurrentWorks] proactive 档案读取失败 companion=${companion.id}: ${e.message}`); }
   const worksHint = buildWorksPromptHint(proactiveActiveWorks);
+  let wardrobeHint = '';
+  try { wardrobeHint = buildWardrobePromptBlock(companion.id); } catch { /* fail-open */ }
+  let presenceHint = '';
+  try { presenceHint = buildPresenceModeHint(companion); } catch { /* fail-open */ }
+  let dateModeHint = '';
+  try { dateModeHint = buildDateSessionPromptBlock(getFreshActiveDateSession(companion.id)); } catch { /* fail-open */ }
   // ⚠ 必须是 let：下方 v1.20"事前反复读注入"会 systemPrompt += ——曾因 const 让活跃
   // 用户的 normal 主动消息全程静默炸掉（TypeError 被 tick catch 吃成 error 日志，进程
   // 不崩、冒烟不红，断供半天才被发现）。防回归断言在 proactive_dedup_smoke。
-  let systemPrompt = `${buildSystemPrompt(companion, { memories, userProfile, recentTurns, longTermDigest, promptMode: 'proactive', dailySchedule: proactiveDailySchedule, recentSchedules: proactiveRecent, personaFacts: proactivePersonaFacts, preferences: proactivePreferences, shapingHint: buildShapingPromptHint(listShaping(companion.id)), worksHint })}${stickerHint}${emotionHint}${arcHint}
+  let systemPrompt = `${buildSystemPrompt(companion, { memories, userProfile, recentTurns, longTermDigest, promptMode: 'proactive', dailySchedule: proactiveDailySchedule, recentSchedules: proactiveRecent, personaFacts: proactivePersonaFacts, preferences: proactivePreferences, shapingHint: buildShapingPromptHint(listShaping(companion.id)), worksHint, wardrobeHint, presenceHint, dateModeHint })}${stickerHint}${emotionHint}${arcHint}
 
 【今日特别提醒】今天的特殊日期：${timeContext.specialText}。可自然地融入，不要喊口号。`;
 

@@ -10,6 +10,7 @@ import { usesGroundedReplies, generateGroundedReply } from './reply_pipeline.mjs
  * Copyright (c) 2026 溪语 AI Contributors. MIT License.
  */
 
+import { parseDbTimestampMs } from './utils/time.mjs';
 import { availabilityWindowForReply, preserveAvailabilityWindow, reviewPressureTail } from './pressure_tail.mjs';
 import { parseMessage, sendTextMessage, sendTextMessageDetailed, sendMessageItemDetailed, sendTyping, sendMessageItem, rememberContextToken, peekSendQuota } from './ilink.mjs';
 import { stripCurrentTurnFromHistory, isProtocolDuplicate } from './inbound_dedup.mjs';   // v1.21.4 #279
@@ -1093,9 +1094,10 @@ async function runProcessUserTurnAttempt(turn, turnState) {
     // 一次 Inner OS 调用同时提供冲突弧信号和可选行为建议。
     // 冲突期间道歉短句（"对不起嘛"）靠 hasOpenArcEvent 放行
     let behaviorContext = null;
-    const history = grounded ? recentTurns : stripCurrentTurnFromHistory(
-      getRecentHistory(msg.fromUser, botId, 20),
-      userParts || [userText],
+    const history = grounded ? recentTurns : mergeWechatAndCompanionHistory(
+      stripCurrentTurnFromHistory(getRecentHistory(msg.fromUser, botId, 20), userParts || [userText]),
+      recentTurns,
+      20,
     );
     if (isBehaviorEnabled()) {
       try {
@@ -1342,6 +1344,31 @@ async function runProcessUserTurnAttempt(turn, turnState) {
       return outcome;
     }
 
+    let groundedWorksHint = '';
+    let groundedEmotionHint = '';
+    let groundedArcDirective = '';
+    let groundedShapingConfirmHint = '';
+    let groundedRealityFacts = '';
+    if (grounded) {
+      try { groundedWorksHint = buildWorksPromptHint(getActiveCurrentWorks(companion.id)); } catch {}
+      try {
+        const missingLevelG = getMissingLevel(emotionState, companion.last_user_reply_at);
+        const neglectStageG = getNeglectStage(companion.last_user_reply_at, companion.attachment_style);
+        const reunionHintG = (arcCtx.active || behaviorPlan) ? '' : buildReunionHint(neglectStageG, companion.attachment_style, companion.last_user_reply_at);
+        groundedEmotionHint = Number(companion.safe_mode) ? '' : buildEmotionPromptHint(emotionState, {
+          missingLevel: missingLevelG,
+          neglectStage: reunionHintG ? 'none' : neglectStageG,
+          dailySchedule,
+          arcActive: arcCtx.active || !!behaviorPlan,
+          bodyLowEnergy: isPeriodHeavyWindow(periodCtx),
+          pmsActive: isPmsActive(periodCtx),
+        });
+      } catch {}
+      groundedArcDirective = !behaviorPlan && arcCtx.directive ? arcCtx.directive : '';
+      try { groundedShapingConfirmHint = buildShapingConfirmHint(_taught); } catch {}
+      try { groundedRealityFacts = buildRealityFacts(new Date(), { includeNightSky: isNightShanghai() }); } catch {}
+    }
+
     async function generateDraft(albumTools) {
       const outcome = turnAlbumOutcomes.at(-1);
       if (grounded) {
@@ -1349,6 +1376,8 @@ async function runProcessUserTurnAttempt(turn, turnState) {
           arcState: arcCtx.arcState, accountId: binding.account_id || null, channel: 'wechat',
           personaFacts, preferences, dailySchedule, shapingHint, wardrobeHint, presenceHint, dateModeHint,
           dateSession: dateOutcome?.activeSession || null, relationshipEvent, albumTools, inboundPhotoIdentity,
+          worksHint: groundedWorksHint, emotionHint: groundedEmotionHint, arcDirective: groundedArcDirective,
+          shapingConfirmHint: groundedShapingConfirmHint, realityFacts: groundedRealityFacts,
           photoState: outcome ? { ...photoState, albumToolOutcome: outcome.status, albumResult: outcome.toolResult } : photoState });
       }
       const params = {
@@ -1666,6 +1695,41 @@ async function runProcessUserTurnAttempt(turn, turnState) {
   }
 }
 
+function mergeWechatAndCompanionHistory(wechatHist, turns, limit = 20) {
+  const wxList = Array.isArray(wechatHist) ? wechatHist : [];
+  const turnList = Array.isArray(turns) ? turns : [];
+  if (!turnList.length) return wxList.slice(-limit);
+  const toMs = (raw, fallback) => {
+    if (typeof parseDbTimestampMs === 'function') {
+      const v = parseDbTimestampMs(raw);
+      if (Number.isFinite(v)) return v;
+    }
+    return fallback;
+  };
+  const seen = new Set(
+    wxList.map((m) => `${m.direction === 'in' || m.role === 'user' ? 'user' : 'assistant'}:${String(m.content || '').trim()}`),
+  );
+  const tagged = wxList.map((m, idx) => ({
+    item: m,
+    ts: toMs(m.created_at, idx),
+    idx,
+  }));
+  let nextIdx = tagged.length;
+  for (const t of turnList) {
+    const role = t.role === 'user' ? 'user' : 'assistant';
+    const content = String(t.content || '').trim();
+    if (!content || seen.has(`${role}:${content}`)) continue;
+    seen.add(`${role}:${content}`);
+    tagged.push({
+      item: { direction: role === 'user' ? 'in' : 'out', role, content, created_at: t.created_at },
+      ts: toMs(t.created_at, nextIdx),
+      idx: nextIdx++,
+    });
+  }
+  tagged.sort((a, b) => (a.ts - b.ts) || (a.idx - b.idx));
+  return tagged.slice(-limit).map(x => x.item);
+}
+
 async function handleBindCodeMessage(ctx, msg, botId) {
   const bindCode = extractBindCode(msg.text);
   if (!bindCode) {
@@ -1827,3 +1891,5 @@ async function postProcess(companion, userMsg, botReply, memoryOptions = {}) {
   }
 
 }
+
+export { mergeWechatAndCompanionHistory };

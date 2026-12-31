@@ -9,7 +9,7 @@ import { shanghaiParts } from './utils/time.mjs';
 import path from 'node:path';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, unlinkSync, readdirSync } from 'node:fs';
 import { generateImage } from './ai.mjs';
-import { deletePhotoFingerprintsByKind } from './db.mjs';
+import { deleteAppSetting, deletePhotoFingerprintsByKind, getCompanionById } from './db.mjs';
 import { getImageProviderCapabilities } from './providers/image.mjs';
 import { customProviderStatus, readProviderSetting } from './providers/custom.mjs';
 import { log } from './logger.mjs';
@@ -223,17 +223,22 @@ export function resetVisualIdentity(companionId) {
     }
   } catch {}
   try { deletePhotoFingerprintsByKind(companionId, 'reference'); } catch { /* fail-open */ }
+  try { deleteAppSetting(`visual_ref_r2_ref:${companionId}`); } catch { /* fail-open */ }
+  try { deleteAppSetting(`visual_ref_public_url:${companionId}`); } catch { /* fail-open */ }
   return removed > 0;
 }
 
-export function saveReferenceImage(companionId, localPath) {
+export function saveReferenceImage(companionId, localPath, companion = null) {
   if (!companionId || !localPath || !existsSync(localPath)) return null;
   const { referencesDir } = ensureDirs(companionId);
+  const fullCompanion = companion || (() => {
+    try { return getCompanionById(companionId); } catch { return null; }
+  })();
   const identity = getVisualIdentity(companionId) || saveVisualIdentity(companionId, {
     version: 1,
     status: 'ready',
     createdAt: new Date().toISOString(),
-    identitySpec: buildVisualIdentitySpec({ companion: { id: companionId } }),
+    identitySpec: buildVisualIdentitySpec({ companion: fullCompanion || { id: companionId } }),
     referenceImages: [],
     notes: [],
   });

@@ -65,6 +65,18 @@ import { refreshLiveWeatherQuietly } from './utils/weather.mjs';
 
 const TICK_MS = 60_000;
 const ran = new Set();
+let _tickInFlight = false;
+
+export function isWithinMinuteWindow(nowMin, targetMin, windowMin = 15) {
+  return nowMin >= targetMin && nowMin < targetMin + windowMin;
+}
+
+function pruneOldRanKeys(activeDateKey) {
+  const prefix = `${activeDateKey}:`;
+  for (const k of ran) {
+    if (!k.startsWith(prefix)) ran.delete(k);
+  }
+}
 
 const MEMORY_ROOT = process.env.USER_MEMORIES_DIR
   || path.resolve(process.cwd(), 'data', 'user_memories');
@@ -78,96 +90,108 @@ export function startPlanTasks() {
   }, TICK_MS);
 }
 
-async function tick(now = new Date()) {
-  refreshLiveWeatherQuietly({ now });
-  const clock = shanghaiParts(now);
-  const weekday = new Date(clock.dateKey + 'T00:00:00Z').getUTCDay();
-  const parts = { ...clock, weekday, weekdayLabel: '周' + '日一二三四五六'[weekday] };
-  // 00:15 — 先生成昨日日总结，供 00:30 今日日程读取最近约定与上下文
-  await runOnce(parts, 'daily-summary', parts.hour === 0 && parts.minute === 15, () => runDaily(parts.dateKey));
-  // 00:30 — 为每个 companion 生成今日日程（消费 open_loops 今日约定 + 昨日日总结）
-  await runOnce(parts, 'daily-schedule', parts.hour === 0 && parts.minute === 30, () => runDailySchedules(parts.dateKey, parts.weekdayLabel, parts.weekday));
-  // 07:30 — 衣橱主理人晨间自主选穿搭（结合季节、今日日程与心情自己挑今天要穿的衣服）
-  await runOnce(parts, 'daily-ootd', parts.hour === 7 && parts.minute === 30, () => runDailyMorningOotdTick(now));
-  // #324 失忆修：次日 00:30 场景清场（current_scene 是当日态，跨日必清，防"昨天的图书馆"漏到今天）
-  await runOnce(parts, 'scene-reset', parts.hour === 0 && parts.minute === 30, () => resetScenesForNewDay());
-  // 02:00 — 日总结幂等补跑（若 00:15 已生成则 summaryMemoryExists 自动跳过）
-  await runOnce(parts, 'daily-summary-retry', parts.hour === 2 && parts.minute === 0, () => runDaily(parts.dateKey));
-  // 周日 02:30 — Pro 周总结
-  await runOnce(parts, 'weekly-summary', parts.weekday === 0 && parts.hour === 2 && parts.minute === 30, () => runWeekly(parts.dateKey));
-  // 每月 1 号 03:00 — Pro 月总结
-  await runOnce(parts, 'monthly-summary', parts.day === 1 && parts.hour === 3 && parts.minute === 0, () => runMonthly(parts.dateKey));
-  // 每小时整点 — 数据库清理（过期 session / 旧验证码记录 / 历史消息）
-  await runOnce(parts, `cleanup-${parts.hour}`, parts.minute === 5, () => runHourlyCleanup());
-  // 23:30 — 把今日日程中 importance>=6 的项归档为长期记忆
-  await runOnce(parts, 'archive-schedule', parts.hour === 23 && parts.minute === 30, () => runArchiveDailySchedule(parts.dateKey));
-  // 03:20 — 记忆衰减写回
-  await runOnce(parts, 'memory-decay', parts.hour === 3 && parts.minute === 20, () => runMemoryDecay());
-  // v1.8.0 #4: 03:30 — 清理过期 stale open loops
-  await runOnce(parts, 'cleanup-stale-loops', parts.hour === 3 && parts.minute === 30, async () => {
-    const m = await import('./open_loops.mjs');
-    m.cleanupStaleOpenLoops();
-  });
-  // 02:15 — 每日反思（在 daily summary 后运行）
-  await runOnce(parts, 'daily-reflection', parts.hour === 2 && parts.minute === 15, () => runDailyReflections(parts.dateKey));
-  // 周日 02:45 — 每周反思
-  await runOnce(parts, 'weekly-reflection', parts.weekday === 0 && parts.hour === 2 && parts.minute === 45, () => runWeeklyReflections(parts.dateKey));
-  // 02:20 — 每日日记（在反思 02:15 之后，复用同一批昨日对话）
-  await runOnce(parts, 'daily-diary', parts.hour === 2 && parts.minute === 20, () => runDailyDiaries(parts.dateKey));
-  // 周日 02:50 — 每周日记（紧随每周反思）
-  await runOnce(parts, 'weekly-diary', parts.weekday === 0 && parts.hour === 2 && parts.minute === 50, () => runWeeklyDiaries(parts.dateKey));
-  // v1.4.1: 02:35 — 「她今天想对你说的话」（紧跟日记，复用情绪 + 近 3 天对话）
-  await runOnce(parts, 'daily-thought', parts.hour === 2 && parts.minute === 35, () => runDailyThoughts(parts.dateKey));
-  // v1.5: 每小时第 10 分钟 — 扫描所有到期未开封的时光胶囊，让"现在的她"写感想
-  await runOnce(parts, `time-capsules-${parts.hour}`, parts.minute === 10, () => openMaturedCapsulesBatch({ limit: 20 }));
-  // v1.5: 02:25 — 反向日记（紧跟内省日记 02:20，复用昨日对话窗口）
-  await runOnce(parts, 'relational-diary', parts.hour === 2 && parts.minute === 25, () => runRelationalDiariesBatch());
-  // v1.5.2: 每半小时（:00 和 :30）— 7 维情绪定时重算（pure rule，0 LLM 成本）
-  // 让"她想你的程度"即使在用户不发消息时也按现实时间推进。
-  await runOnce(parts, `emotion-tick-${parts.hour}-${parts.minute}`,
-    parts.minute === 0 || parts.minute === 30,
-    () => runEmotionRecalcBatch());
-
-  // v1.21: 冲突弧时间结算搭同一节奏的便车（neglect 升级 / cold 超时 / withdrawing
-  // 硬上限 / scar 淡出都在这结算；消息到来时 bot.mjs 还会即时结算一次，无空窗）
-  await runOnce(parts, `arc-tick-${parts.hour}-${parts.minute}`,
-    parts.minute === 0 || parts.minute === 30,
-    () => runArcTimeTickBatch());
-
-  // v1.21.2 (#263 后续)：proactive 死人开关——每小时 :50 心跳。活跃用户>0 但
-  // proactive 成功=0 连续 2 周期 → CRITICAL + 运维邮件。纯报警零自愈，fail-open。
-  await runOnce(parts, `deadman-${parts.hour}`, parts.minute === 50,
-    () => checkProactiveDeadman());
-
-  // #310 对外通道心跳：每日 09:00 合成对话探针（默认配置 + ≥8 字 + probe 零持久化），断言
-  // playground 链路成功返回（≡200）；接线类失败→ops 告警。CI 通电冒烟拦合并前、本探针拦运行时。
-  await runOnce(parts, 'playground-probe', parts.hour === 9 && parts.minute === 0,
-    () => runPlaygroundProbe());
-
-  // v1.10.0 sleep tick：每分钟跑（轻量，no LLM）
+export async function tick(now = new Date(), { onRun } = {}) {
+  if (_tickInFlight) return { skipped: 'in_flight' };
+  _tickInFlight = true;
   try {
-    runSleepTick(now);
-  } catch (e) {
-    log('warn', `[Sleep] tick failed: ${e.message}`);
-  }
+    refreshLiveWeatherQuietly({ now });
+    const clock = shanghaiParts(now);
+    const weekday = new Date(clock.dateKey + 'T00:00:00Z').getUTCDay();
+    const parts = { ...clock, weekday, weekdayLabel: '周' + '日一二三四五六'[weekday] };
+    const nowMin = parts.hour * 60 + parts.minute;
+    pruneOldRanKeys(parts.dateKey);
 
-  // Phase 2 不定时自主冲浪检视（随机窗口到期才触发，fail-open，不阻塞主 tick）
-  runAutonomousSurfTick(now).catch(e => {
-    log('warn', `[Surf] tick failed: ${e.message}`);
-  });
-
-  // Phase 4 路线 1：自主发抖音 & 自动巡检回复评论（仅对显式开启 publisher.douyin_sidecar 的角色生效）
-  runAutonomousDouyinTick(now).catch(e => {
-    log('warn', `[DouyinAutonomy] tick failed: ${e.message}`);
-  });
-
-  // 数字衣橱快递拆箱巡检：每 10 分钟轻量查库（无到期包裹零 LLM 成本）
-  if (parts.minute % 10 === 0) {
-    runWardrobeDeliveryTick(now).catch(e => {
-      log('warn', `[Wardrobe] delivery tick failed: ${e.message}`);
+    const execJob = (name, shouldRun, fn) => runOnce(parts, name, shouldRun, async () => {
+      if (onRun) return await onRun(name);
+      return await fn();
     });
+
+    // 00:15 — 先生成昨日日总结，供 00:30 今日日程读取最近约定与上下文
+    await execJob('daily-summary', isWithinMinuteWindow(nowMin, 0 * 60 + 15, 15), () => runDaily(parts.dateKey));
+    // 00:30 — 为每个 companion 生成今日日程（消费 open_loops 今日约定 + 昨日日总结）
+    await execJob('daily-schedule', isWithinMinuteWindow(nowMin, 0 * 60 + 30, 15), () => runDailySchedules(parts.dateKey, parts.weekdayLabel, parts.weekday));
+    // 07:30 — 衣橱主理人晨间自主选穿搭（结合季节、今日日程与心情自己挑今天要穿的衣服）
+    await execJob('daily-ootd', isWithinMinuteWindow(nowMin, 7 * 60 + 30, 15), () => runDailyMorningOotdTick(now));
+    // #324 失忆修：次日 00:30 场景清场（current_scene 是当日态，跨日必清，防"昨天的图书馆"漏到今天）
+    await execJob('scene-reset', isWithinMinuteWindow(nowMin, 0 * 60 + 30, 15), () => resetScenesForNewDay());
+    // 02:00 — 日总结幂等补跑（若 00:15 已生成则 summaryMemoryExists 自动跳过）
+    await execJob('daily-summary-retry', isWithinMinuteWindow(nowMin, 2 * 60 + 0, 15), () => runDaily(parts.dateKey));
+    // 周日 02:30 — Pro 周总结
+    await execJob('weekly-summary', parts.weekday === 0 && isWithinMinuteWindow(nowMin, 2 * 60 + 30, 15), () => runWeekly(parts.dateKey));
+    // 每月 1 号 03:00 — Pro 月总结
+    await execJob('monthly-summary', parts.day === 1 && isWithinMinuteWindow(nowMin, 3 * 60 + 0, 15), () => runMonthly(parts.dateKey));
+    // 每小时整点 — 数据库清理（过期 session / 旧验证码记录 / 历史消息）
+    await execJob(`cleanup-${parts.hour}`, parts.minute >= 5 && parts.minute < 15, () => runHourlyCleanup());
+    // 23:30 — 把今日日程中 importance>=6 的项归档为长期记忆
+    await execJob('archive-schedule', isWithinMinuteWindow(nowMin, 23 * 60 + 30, 15), () => runArchiveDailySchedule(parts.dateKey));
+    // 03:20 — 记忆衰减写回
+    await execJob('memory-decay', isWithinMinuteWindow(nowMin, 3 * 60 + 20, 15), () => runMemoryDecay());
+    // v1.8.0 #4: 03:30 — 清理过期 stale open loops
+    await execJob('cleanup-stale-loops', isWithinMinuteWindow(nowMin, 3 * 60 + 30, 15), async () => {
+      const m = await import('./open_loops.mjs');
+      m.cleanupStaleOpenLoops();
+    });
+    // 02:15 — 每日反思（在 daily summary 后运行）
+    await execJob('daily-reflection', isWithinMinuteWindow(nowMin, 2 * 60 + 15, 15), () => runDailyReflections(parts.dateKey));
+    // 周日 02:45 — 每周反思
+    await execJob('weekly-reflection', parts.weekday === 0 && isWithinMinuteWindow(nowMin, 2 * 60 + 45, 15), () => runWeeklyReflections(parts.dateKey));
+    // 02:20 — 每日日记（在反思 02:15 之后，复用同一批昨日对话）
+    await execJob('daily-diary', isWithinMinuteWindow(nowMin, 2 * 60 + 20, 15), () => runDailyDiaries(parts.dateKey));
+    // 周日 02:50 — 每周日记（紧随每周反思）
+    await execJob('weekly-diary', parts.weekday === 0 && isWithinMinuteWindow(nowMin, 2 * 60 + 50, 15), () => runWeeklyDiaries(parts.dateKey));
+    // v1.4.1: 02:35 — 「她今天想对你说的话」（紧跟日记，复用情绪 + 近 3 天对话）
+    await execJob('daily-thought', isWithinMinuteWindow(nowMin, 2 * 60 + 35, 15), () => runDailyThoughts(parts.dateKey));
+    // v1.5: 每小时第 10 分钟 — 扫描所有到期未开封的时光胶囊，让"现在的她"写感想
+    await execJob(`time-capsules-${parts.hour}`, parts.minute >= 10 && parts.minute < 20, () => openMaturedCapsulesBatch({ limit: 20 }));
+    // v1.5: 02:25 — 反向日记（紧跟内省日记 02:20，复用昨日对话窗口）
+    await execJob('relational-diary', isWithinMinuteWindow(nowMin, 2 * 60 + 25, 15), () => runRelationalDiariesBatch());
+    // v1.5.2: 每半小时（:00 和 :30）— 7 维情绪定时重算（pure rule，0 LLM 成本）
+    // 让"她想你的程度"即使在用户不发消息时也按现实时间推进。
+    const halfHourBucket = parts.minute < 30 ? 0 : 30;
+    await execJob(`emotion-tick-${parts.hour}-${halfHourBucket}`, true, () => runEmotionRecalcBatch());
+
+    // v1.21: 冲突弧时间结算搭同一节奏的便车（neglect 升级 / cold 超时 / withdrawing
+    // 硬上限 / scar 淡出都在这结算；消息到来时 bot.mjs 还会即时结算一次，无空窗）
+    await execJob(`arc-tick-${parts.hour}-${halfHourBucket}`, true, () => runArcTimeTickBatch());
+
+    // v1.21.2 (#263 后续)：proactive 死人开关——每小时 :50 心跳。活跃用户>0 但
+    // proactive 成功=0 连续 2 周期 → CRITICAL + 运维邮件。纯报警零自愈，fail-open。
+    await execJob(`deadman-${parts.hour}`, parts.minute >= 50, () => checkProactiveDeadman());
+
+    // #310 对外通道心跳：每日 09:00 合成对话探针（默认配置 + ≥8 字 + probe 零持久化），断言
+    // playground 链路成功返回（≡200）；接线类失败→ops 告警。CI 通电冒烟拦合并前、本探针拦运行时。
+    await execJob('playground-probe', isWithinMinuteWindow(nowMin, 9 * 60 + 0, 15), () => runPlaygroundProbe());
+
+    // v1.10.0 sleep tick：每分钟跑（轻量，no LLM）
+    try {
+      runSleepTick(now);
+    } catch (e) {
+      log('warn', `[Sleep] tick failed: ${e.message}`);
+    }
+
+    // Phase 2 不定时自主冲浪检视（随机窗口到期才触发，fail-open，不阻塞主 tick）
+    runAutonomousSurfTick(now).catch(e => {
+      log('warn', `[Surf] tick failed: ${e.message}`);
+    });
+
+    // Phase 4 路线 1：自主发抖音 & 自动巡检回复评论（仅对显式开启 publisher.douyin_sidecar 的角色生效）
+    runAutonomousDouyinTick(now).catch(e => {
+      log('warn', `[DouyinAutonomy] tick failed: ${e.message}`);
+    });
+
+    // 数字衣橱快递拆箱巡检：每 10 分钟窗口幂等执行（无到期包裹零 LLM 成本）
+    const tenMinBucket = Math.floor(parts.minute / 10);
+    await execJob(`wardrobe-delivery-${parts.hour}-${tenMinBucket}`, true, () =>
+      runWardrobeDeliveryTick(now).catch(e => {
+        log('warn', `[Wardrobe] delivery tick failed: ${e.message}`);
+      }));
+    return { skipped: null, ranSize: ran.size };
+  } finally {
+    _tickInFlight = false;
   }
 }
+
+export const runPlanTasksTick = tick;
 
 // ─── v1.10.0 sleep ─────────────────────────────────────────────────────────
 export function runSleepTick(now) {

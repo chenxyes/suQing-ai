@@ -61,11 +61,13 @@ export function getOrRefreshTodaySchedule(companionId, now = Date.now()) {
     return row;
   }
   const todayKey = shanghaiDateKey(now);
-  // v1.10.6: 不对称抖动 —— 入睡偏晚（基准时间向前 15 / 向后 45 分钟），起床对称 ±10 分钟。
-  // 用户在 dashboard 设的 bed/wake 是基准，每天在此基础上波动，模拟真人作息不机械。
+  // v1.10.6: 不对称抖动 —— 默认 jitter_min=30 时入睡(-15..+45min)、起床(±10min)，
+  // 并尊重用户配置的 row.jitter_min（为 0 时零抖动）。
   const randMin = (lo, hi) => (Math.floor(Math.random() * (hi - lo + 1)) + lo) * 60_000;
-  const jitterBedMs  = randMin(-15, 45);
-  const jitterWakeMs = randMin(-10, 10);
+  const j = Number.isFinite(Number(row.jitter_min)) ? clamp(Number(row.jitter_min), 0, 90) : 30;
+  const wakeAmp = Math.round(j / 3);
+  const jitterBedMs  = j === 0 ? 0 : randMin(-Math.round(j * 0.5), Math.round(j * 1.5));
+  const jitterWakeMs = (j === 0 || wakeAmp === 0) ? 0 : randMin(-wakeAmp, wakeAmp);
 
   for (const key of [addDaysShanghai(todayKey, -1), todayKey, addDaysShanghai(todayKey, 1)]) {
     const bed = shanghaiTimestampForHHMM(row.bed_time, key);
@@ -168,22 +170,33 @@ export function maybeSleepBlock({ companionId, msgType, content, receivedAt = Da
   }
 }
 
+const wakingMin = (hhmm) => {
+  const m = hhmmToMin(hhmm);
+  return m < 5 * 60 ? m + 1440 : m;
+};
+
 /**
  * 记录学习样本：每天用户首条/末条消息时间。
  * locked 状态下也照样记（便于日后重学）。
+ * 凌晨 00:00–04:59 的夜间消息归入前一清醒日的 last_msg，不污染次日 first_msg。
  */
 export function recordUserActivitySample(companionId, ts) {
   const row = ensureSleepRow(companionId);
   const samples = parseSamples(row);
-  const dateKey = shanghaiDateKey(new Date(ts));
+  const naturalDateKey = shanghaiDateKey(new Date(ts));
   const hhmm = shanghaiHHMM(ts);
+  const minOfDay = hhmmToMin(hhmm);
+  const isLateNight = minOfDay < 5 * 60;
+  const dateKey = isLateNight ? addDaysShanghai(naturalDateKey, -1) : naturalDateKey;
   let entry = samples.find(s => s.date === dateKey);
   if (!entry) {
-    entry = { date: dateKey, first_msg: hhmm, last_msg: hhmm };
+    entry = isLateNight
+      ? { date: dateKey, first_msg: null, last_msg: hhmm }
+      : { date: dateKey, first_msg: hhmm, last_msg: hhmm };
     samples.push(entry);
   } else {
-    if (hhmm < entry.first_msg) entry.first_msg = hhmm;
-    if (hhmm > entry.last_msg)  entry.last_msg  = hhmm;
+    if (!isLateNight && (!entry.first_msg || hhmm < entry.first_msg)) entry.first_msg = hhmm;
+    if (!entry.last_msg || wakingMin(hhmm) > wakingMin(entry.last_msg)) entry.last_msg = hhmm;
   }
   // 只保留最近 14 天
   samples.sort((a, b) => a.date.localeCompare(b.date));
@@ -219,12 +232,11 @@ export function tryLockSchedule(companionId, now = Date.now()) {
   if (samples.length < 7) return { locked: false, reason: `need_samples ${samples.length}/7` };
   // 用最近 7 天
   const recent = samples.slice(-7);
-  const lastMins  = recent.map(s => hhmmToMin(s.last_msg));
-  // 处理跨午夜：last_msg 在 0:00-04:00 也算"昨晚"，加 1440 避免拉低中位数
-  const lastMinsAdj = lastMins.map(m => (m < 4 * 60 ? m + 1440 : m));
-  const firstMins = recent.map(s => hhmmToMin(s.first_msg));
+  const lastMinsAdj = recent.map(s => s.last_msg).filter(Boolean).map(wakingMin);
+  const firstMinsRaw = recent.map(s => s.first_msg).filter(Boolean).map(hhmmToMin);
+  const firstMins = firstMinsRaw.length ? firstMinsRaw : [8 * 60];
 
-  let bedMin  = median(lastMinsAdj);    // 比如 23:42 → 23:42（不调），02:10 → 26:10
+  let bedMin  = median(lastMinsAdj.length ? lastMinsAdj : [23 * 60 + 30]);
   let wakeMin = median(firstMins);      // 比如 08:05
   // 缓冲：她比你早起 10min、比你晚睡 30min
   bedMin  = bedMin  + 30;

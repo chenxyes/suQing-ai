@@ -118,20 +118,63 @@ export function getPhotoCooldownState(companion, { source = 'request' } = {}) {
 }
 
 export function countTodayPhotoMessages(companion) {
+  const companionId = companion?.id;
   const toUser = companion?.wechat_user_id;
-  if (!toUser) return 0;
+  if (!companionId && !toUser) return 0;
   try {
+    const db = getDb();
     const { startSql, endSql } = shanghaiDayBounds();
-    return getDb().prepare(`
-      SELECT COUNT(*) AS n
-      FROM wechat_messages
-      WHERE direction = 'out'
-        AND to_user = ?
-        AND msg_type = 'image'
-        AND content LIKE '照片：%'
-        AND created_at >= ?
-        AND created_at < ?
-    `).get(toUser, startSql, endSql)?.n ?? 0;
+    const startMs = Date.parse(startSql.replace(' ', 'T') + 'Z');
+    const endMs = Date.parse(endSql.replace(' ', 'T') + 'Z');
+
+    if (companionId) {
+      const deliveryCount = db.prepare(`
+        SELECT COUNT(DISTINCT photo_id) AS n
+        FROM companion_photo_deliveries
+        WHERE companion_id = ?
+          AND status = 'accepted'
+          AND COALESCE(accepted_at, created_at) >= ?
+          AND COALESCE(accepted_at, created_at) < ?
+      `).get(companionId, startMs, endMs)?.n ?? 0;
+
+      if (deliveryCount > 0) return deliveryCount;
+      if (toUser) {
+        const anyRecipientDelivery = db.prepare(`
+          SELECT 1 FROM companion_photo_deliveries
+          WHERE recipient_id = ?
+            AND status = 'accepted'
+            AND COALESCE(accepted_at, created_at) >= ?
+            AND COALESCE(accepted_at, created_at) < ?
+          LIMIT 1
+        `).get(toUser, startMs, endMs);
+        if (anyRecipientDelivery) return 0;
+      }
+    }
+
+    if (!toUser) return 0;
+    const botId = companion?.bot_id;
+    return botId
+      ? (db.prepare(`
+          SELECT COUNT(*) AS n
+          FROM wechat_messages
+          WHERE direction = 'out'
+            AND from_user = ?
+            AND to_user = ?
+            AND msg_type = 'image'
+            AND content LIKE '照片：%'
+            AND created_at >= ?
+            AND created_at < ?
+        `).get(botId, toUser, startSql, endSql)?.n ?? 0)
+      : (db.prepare(`
+          SELECT COUNT(*) AS n
+          FROM wechat_messages
+          WHERE direction = 'out'
+            AND to_user = ?
+            AND msg_type = 'image'
+            AND content LIKE '照片：%'
+            AND created_at >= ?
+            AND created_at < ?
+        `).get(toUser, startSql, endSql)?.n ?? 0);
   } catch (e) {
     log('warn', `[PhotoPlanner] daily count failed: ${e.message}`);
     return 0;
@@ -570,8 +613,9 @@ function buildPlannerPrompt({ companion, userText, recentMessages, trigger, proa
 
   // v1.10.21/34: 时间感 + 完整人设外观 + 美学层
   const now = new Date();
-  // 测试钩子：仅当显式设 PHOTO_TEST_HOUR(0-23) 才覆盖小时，用于评测不同时段；生产不设。
-  const _testH = Number(process.env.PHOTO_TEST_HOUR);
+  // 测试钩子：仅当显式设非空 PHOTO_TEST_HOUR(0-23) 才覆盖小时，用于评测不同时段；生产不设。
+  const _rawTestH = process.env.PHOTO_TEST_HOUR;
+  const _testH = (_rawTestH != null && String(_rawTestH).trim() !== '') ? Number(_rawTestH) : NaN;
   const h = Number.isInteger(_testH) && _testH >= 0 && _testH <= 23 ? _testH : (now.getUTCHours() + 8) % 24;
   const mm = String(now.getUTCMinutes()).padStart(2, '0');
   const dp = dayPartHint(h, weather);

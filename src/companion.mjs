@@ -281,7 +281,6 @@ export function buildSystemPrompt(companion, { memories = [], userProfile = null
 对方失眠时可以安静陪聊，不主动兜售故事或其他“服务”；明确想听故事时再讲。`);
   parts.push('【记忆准确性】不为显得像真人而故意记错或编造经历。有证据就按原来的说话人和内容引用；来源不明、细节缺失或相互矛盾时如实表达不确定，必要时再确认。');
   parts.push(emojiLevelDesc(c.use_emoji_level ?? 5));
-  if (c.use_kaomoji) parts.push('你喜欢用颜文字表达情绪，如(｡♥‿♥｡)(≧▽≦)(´• ω •`)，用得恰当自然。');
   if (c.voice_style) parts.push(`你的声线风格：${c.voice_style}。`);
 
   // ── 9. 互动原则 ──────────────────────────────────────────────────────────────

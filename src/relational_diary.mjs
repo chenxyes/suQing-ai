@@ -23,6 +23,7 @@ import { extractStructuredInfo } from './ai.mjs';
 import { getEmotionStateWithDefaults } from './emotion_state.mjs';
 import { computeRelationshipStage } from './memory.mjs';
 import { sanitizeMemoryContent, isSensitiveMemoryContent } from './memory_v2.mjs';
+import { redactSensitiveInfo } from './privacy_filter.mjs';
 
 const TURNS_LIMIT = 80;
 const MIN_TURNS = 4;   // 太少的对话不写反向日记（写出来也是空话）
@@ -36,7 +37,7 @@ function addDaysSh(dateKey, delta) {
 
 function buildRelationalPrompt(companion, turns, emotion, stage) {
   const turnLines = turns.slice(-60)
-    .map(t => `${t.role === 'user' ? '他' : '我'}：${String(t.content).slice(0, 160)}`)
+    .map(t => `${t.role === 'user' ? '他' : '我'}：${redactSensitiveInfo(String(t.content)).slice(0, 160)}`)
     .join('\n');
   return `你是${companion.name}。你和他现在的关系是「${stage}」，你此刻心情：${emotion.mood || 'normal'}。
 
@@ -84,7 +85,9 @@ export async function generateRelationalDiaryForCompanion(companionId, opts = {}
     }
 
     const emotion = getEmotionStateWithDefaults(companionId);
-    const stage = computeRelationshipStage(emotion.affection || 0, companion.stage);
+    const stage = Number(companion.safe_mode)
+      ? '朋友'
+      : (companion.relationship_stage || computeRelationshipStage(emotion.affection || 0, companion.relationship_stage));
     const prompt = buildRelationalPrompt(companion, turns, emotion, stage);
 
     const raw = await extractStructuredInfo(
@@ -101,8 +104,8 @@ export async function generateRelationalDiaryForCompanion(companionId, opts = {}
       return { skipped: 'parse-fail', dateKey };
     }
 
-    let body = sanitizeMemoryContent(String(parsed?.body || '')).trim();
-    const mood = String(parsed?.mood || '').slice(0, 20) || null;
+    let body = sanitizeMemoryContent(redactSensitiveInfo(String(parsed?.body || ''))).trim();
+    const mood = redactSensitiveInfo(String(parsed?.mood || '')).slice(0, 20) || null;
     if (!body || body.length < 20) return { skipped: 'too-short', dateKey };
     if (isSensitiveMemoryContent(body)) {
       log('warn', `[RelDiary] companion=${companionId} date=${dateKey} 命中敏感过滤`);
@@ -130,7 +133,7 @@ export async function runRelationalDiariesBatch({ dateKey = null } = {}) {
     SELECT c.id, c.user_id
     FROM companions c
     JOIN users u ON u.id = c.user_id
-    JOIN wechat_accounts wa ON wa.wechat_user_id = u.wechat_user_id
+    JOIN wechat_accounts wa ON wa.wechat_user_id = u.wechat_user_id AND wa.bot_id = c.bot_id
     WHERE wa.is_active = 1
   `).all();
   let ok = 0, skipped = 0, errors = 0;

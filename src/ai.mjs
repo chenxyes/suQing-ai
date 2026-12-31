@@ -296,11 +296,13 @@ export function resolveReplyTemperature(baseTemperature, safetyLevel) {
 
 // v1.13.x 真人感#1：删掉括号/星号「动作神态旁白」——真人发微信不会旁白自己的动作。
 // 角色扮演模式(prompt 含「进入角色扮演模式」)在调用处豁免，不进这里。
-function stripActionNarration(text) {
+// P2-2: 仅清理明确含动作/神态/心理描写的括号，保留正常中文解释（如“两个口味（草莓和抹茶）”）。
+export function stripActionNarration(text) {
   if (!text) return text;
   if (!text.includes('（') && !/\*[^*\n]/.test(text)) return text;
+  const actionCueRe = /笑|轻笑|偷笑|捂嘴|脸红|低头|抬头|眨眼|歪头|托腮|揉眼|叹气|撇嘴|鼓腮|摇头|点头|挥手|伸懒腰|凑近|抱|蹭|戳|瞪|盯|放下|拿起|转身|打哈欠|翻了个身|顿了顿|沉默|小声|嘟囔|擦汗|摸头|拍拍|拉袖子|拽|躲|缩|弯眼|眯眼|抿嘴|咬唇|深呼吸|耸肩|摊手|比心|捂脸|遮脸|发呆|愣住|一愣|回过神|想[了先]|想.+听|偷看|瞟|翻白眼|眼睛一亮|轻声|悄悄|默默|轻轻|缓缓|一边.+一边|看.{0,4}手机/;
   const cleaned = text
-    .replace(/（[^（）]{0,50}）/g, '')      // 全角括号动作旁白（限长，避免吞正常长句）
+    .replace(/（([^（）]{0,50})）/g, (full, inner) => (actionCueRe.test(inner.trim()) ? '' : full))
     .replace(/\*[^*\n]{1,50}\*/g, '');      // *斜体* 动作
   // 按气泡(||)重组，丢掉被洗空的气泡
   const segs = cleaned.split(/\s*(?:\|\||｜｜)\s*/).map(s => s.trim()).filter(Boolean);

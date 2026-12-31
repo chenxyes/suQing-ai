@@ -484,10 +484,21 @@
     document.getElementById('user-badge').textContent = user.username;
     document.getElementById('btn-logout').classList.remove('hidden');
     document.getElementById('btn-logout').addEventListener('click', () => {
+      localStorage.removeItem('xiyu_token');
       localStorage.removeItem('xiyu_user');
       localStorage.removeItem('xiyu_pending_companion');
       location.href = '/app/auth.html';
     });
+
+    const EDITABLE_STATE_KEYS = [
+      'role_title',
+      'clothing_style',
+      'personality_tags',
+      'speech_styles',
+      'reply_length',
+      'forbidden_topics',
+      'dislikes',
+    ];
 
     // ─── Wizard state ──────────────────────────────────────────────────────
     const state = {
@@ -622,8 +633,13 @@
         ? hobbiesRaw.split(/[，,、\s]+/).map(s => s.trim()).filter(Boolean).slice(0, 10)
         : [];
 
+      const statePayload = {};
+      for (const k of EDITABLE_STATE_KEYS) {
+        if (state[k] !== undefined) statePayload[k] = state[k];
+      }
+
       return {
-        ...state,
+        ...statePayload,
         name:             val('name', '溪语'),
         age:              val('age', 22),
         height:           val('height', 165),
@@ -729,8 +745,10 @@
 
     function populateForm(config) {
       if (!config) return;
-      // Pre-fill state from draft for chip selectors
-      Object.assign(state, config);
+      // 仅提取页面可编辑白名单字段，防止整行 DB 状态（好感/心情/场景等）覆盖写回
+      for (const k of EDITABLE_STATE_KEYS) {
+        if (config[k] !== undefined && config[k] !== null) state[k] = config[k];
+      }
       // Re-bind chips to reflect state
       refreshChipSelection();
       // Pre-fill text inputs

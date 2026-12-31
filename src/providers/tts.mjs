@@ -73,6 +73,7 @@ export const REGISTRY = {
     baseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     defaultModel: 'cosyvoice-v2',
     apiKeyEnv: 'DASHSCOPE_API_KEY',
+    fallbackApiKeyEnvs: ['QWEN_API_KEY'],
     defaultVoiceId: 'longxiaochun',
     label: '通义 CosyVoice / Qwen-TTS',
     kind: 'openai-compatible',
@@ -98,7 +99,16 @@ function getEntry(name) {
 }
 
 function getApiKey(entry) {
-  return entry ? readSetting(entry.apiKeyEnv) || null : null;
+  if (!entry) return null;
+  const primary = readSetting(entry.apiKeyEnv);
+  if (primary) return primary;
+  if (Array.isArray(entry.fallbackApiKeyEnvs)) {
+    for (const k of entry.fallbackApiKeyEnvs) {
+      const val = readSetting(k);
+      if (val) return val;
+    }
+  }
+  return null;
 }
 
 function getModelFor(entry) {

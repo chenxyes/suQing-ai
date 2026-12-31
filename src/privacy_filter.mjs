@@ -129,6 +129,8 @@ export function filterForStorage(text) {
 // 记忆/塑造留痕里，等于人设穿帮。prompt 层已改口，这里是最后一道闸。
 // 保护词：含"用户"但不是指代本人的固定词组（法律文书名/表单术语）。
 const USER_WORD_PROTECTED = ['用户协议', '用户名'];
+const USER_COMPOUND_BEFORE_RE = /(?:新|老|活跃|付费|免费|目标|核心|潜在|普通|注册|企业|终端|个人|海量|百万|千万|多名|部分|所有|全部|单个|每个|测试|种子|忠实|沉默|流失|新增|日活|月活|[BC]端)$/;
+const USER_COMPOUND_AFTER_RE = /^(?:协议|名|增长|体验|画像|研究|运营|群体|群|数|量|端|侧|手册|指南|中心|界面|反馈|留存|转化|调研|访谈|需求|故事|行为|数据|分析|规模|分层|粘性|流失|触达|体系|池|列表|id\b)/i;
 
 /**
  * 把抽取产物里的"用户"重写为称呼（教过的昵称）或"他"。
@@ -140,7 +142,12 @@ export function replaceUserWording(text, alias = '他') {
   const safe = alias && !String(alias).includes('用户') ? String(alias) : '他';
   // 占位符走 Unicode 私用区，正常文本不会出现
   USER_WORD_PROTECTED.forEach((w, i) => { out = out.split(w).join(String.fromCharCode(0xE000 + i)); });
-  out = out.split('用户').join(safe);
+  out = out.replace(/用户/g, (match, offset, str) => {
+    const before = str.slice(Math.max(0, offset - 6), offset);
+    const after = str.slice(offset + match.length, offset + match.length + 8);
+    if (USER_COMPOUND_BEFORE_RE.test(before) || USER_COMPOUND_AFTER_RE.test(after)) return match;
+    return safe;
+  });
   USER_WORD_PROTECTED.forEach((w, i) => { out = out.split(String.fromCharCode(0xE000 + i)).join(w); });
   return out;
 }
