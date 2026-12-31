@@ -36,6 +36,7 @@ function invokeApp(app, { method = 'GET', url, headers = {}, body = undefined } 
     const socket = new PassThrough();
     socket.remoteAddress = '127.0.0.1';
     const req = new http.IncomingMessage(socket);
+    req.once('end', () => { req.complete = true; });
     req.method = method;
     req.url = url;
     req.headers = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));

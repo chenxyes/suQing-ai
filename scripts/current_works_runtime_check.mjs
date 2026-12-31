@@ -19,7 +19,19 @@ const context = vm.createContext({ console, process: { env: {
   WORKS_MAX_ACTIVE: '1', WORKS_SERIES_DAYS_MIN: '10', WORKS_SERIES_DAYS_MAX: '10', WORKS_DROP_PROB: '0',
 } } });
 const deps = {
-  './db.mjs': m,
+  './db.mjs': {
+    findVerifiedWork: m.findVerifiedWork,
+    getActiveCurrentWorks: m.getActiveCurrentWorks,
+    insertCurrentWork: m.insertCurrentWork,
+    setCurrentWorkStatus: m.setCurrentWorkStatus,
+    setCurrentWorkProgress: m.setCurrentWorkProgress,
+    getAppSetting: m.getAppSetting,
+    setAppSetting: m.setAppSetting,
+    saveMemory: m.saveMemory,
+    getMemoryRecallBarrier: m.getMemoryRecallBarrier,
+    getRecentWorkTitles: m.getRecentWorkTitles,
+  },
+  './memory_indexing.mjs': { indexMemory: async () => true },
   './logger.mjs': { log() {} },
   './web_search.mjs': { webSearch: async () => { searchCalls++; return { ok: false, error: 'no_provider' }; } },
   './ai.mjs': {

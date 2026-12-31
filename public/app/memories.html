@@ -537,7 +537,7 @@ async function loadProfileAndReminders(cId) {
     const profEl = document.getElementById('userProfileSummary');
     profEl.innerHTML = rawEntries.length
       ? rawEntries.slice(0, 12).map(([k, v]) => `<div><span class="font-medium text-ink">${escHtml(k)}</span>: ${escHtml(typeof v === 'string' ? v : JSON.stringify(v))}</div>`).join('')
-      : '<div>暂无已提取的用户画像</div>';
+      : '<div>暂无已提取的个人画像</div>';
 
     const rems = Array.isArray(r.data.reminders) ? r.data.reminders : [];
     const remEl = document.getElementById('remindersSummary');

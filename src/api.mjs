@@ -3364,7 +3364,7 @@ router.post('/companions/:id/sleep/wake', requireAuth, async (req, res) => {
     (async () => {
       try {
         const { generateReply } = await import('./ai.mjs');
-        const { getCompanionById, saveConversationTurn } = await import('./db.mjs');
+        const { getCompanionById, getBotContextForCompanion, saveConversationTurn } = await import('./db.mjs');
         const { sendTextMessage } = await import('./ilink.mjs');
         const comp = getCompanionById(id);
         if (!comp || !comp.wechat_user_id) return;
@@ -5937,7 +5937,7 @@ router.delete('/companions/:id/date-session/active', requireAuth, (req, res) => 
   settleDateSessionRow(id, active.id, {
     status: 'abandoned',
     endReason: 'manual_reset',
-    summary: '用户在状态自查面板手动结束',
+    summary: '在状态自查面板手动结束',
   });
   return ok(res, { ended: true, session_id: active.id });
 });
@@ -7169,46 +7169,32 @@ router.post('/admin/regenerate-password', requireAdmin, (req, res) => {
 export function createApiApp() {
   const app = express();
 
-  const skipIfBodyParsed = (parser) => (req, res, next) => {
-    if (req._bodyParsed) return next();
-    return parser(req, res, (err) => {
-      if (err) return next(err);
-      req._bodyParsed = true;
-      return next();
-    });
-  };
-  const json10mb = skipIfBodyParsed(express.json({ limit: '10mb' }));
-  const raw42mb = skipIfBodyParsed(express.raw({ type: '*/*', limit: '42mb' }));
-  const jsonImportMax = skipIfBodyParsed(express.json({ limit: MAX_IMPORT_BYTES }));
-  const jsonDefault2mb = skipIfBodyParsed(express.json({ limit: '2mb' }));
-  const urlencodedDefault2mb = skipIfBodyParsed(express.urlencoded({ extended: false, limit: '2mb' }));
-
   if (process.env.TRUST_PROXY) {
     app.set('trust proxy', process.env.TRUST_PROXY === 'true' ? 'loopback' : process.env.TRUST_PROXY);
   }
 
   // Image/media upload endpoints require 10mb JSON bodies before the global 2mb limit.
-  app.post('/api/companions/:id/wardrobe', requireAuth, json10mb);
-  app.post('/api/companions/:id/avatar', requireAuth, json10mb);
-  app.post('/api/companions/:id/social/reply-suggest', requireAuth, json10mb);
-  app.post('/api/stickers/upload', requireAuth, json10mb);
-  app.post('/api/companions/:id/visual-identity/upload-reference', requireAuth, json10mb);
-  app.post('/api/companions/:id/user-visual-reference', requireAuth, json10mb);
-  app.post('/api/companions/:id/date-mode/cyber-photo', requireAuth, json10mb);
-  app.post('/api/companions/:id/social/chibi-refs/:role', requireAuth, json10mb);
-  app.post('/api/companions/:id/playground-chat', requireAuth, json10mb);
-  app.post('/api/wardrobe/catalog/poses', requireAuth, json10mb);
-  app.post('/api/wardrobe/catalog/expressions', requireAuth, json10mb);
-  app.post('/api/wardrobe/catalog/extract-preview', requireAuth, json10mb);
-  app.post('/api/wardrobe/catalog/extract-save', requireAuth, json10mb);
-  app.post('/api/companions/:id/wardrobe/:itemId/turntable-upload', requireAuth, raw42mb);
-  app.post('/api/companions/:id/wardrobe/:itemId/model-3d', requireAuth, raw42mb);
+  app.post('/api/companions/:id/wardrobe', requireAuth, express.json({ limit: '10mb' }));
+  app.post('/api/companions/:id/avatar', requireAuth, express.json({ limit: '10mb' }));
+  app.post('/api/companions/:id/social/reply-suggest', requireAuth, express.json({ limit: '10mb' }));
+  app.post('/api/stickers/upload', requireAuth, express.json({ limit: '10mb' }));
+  app.post('/api/companions/:id/visual-identity/upload-reference', requireAuth, express.json({ limit: '10mb' }));
+  app.post('/api/companions/:id/user-visual-reference', requireAuth, express.json({ limit: '10mb' }));
+  app.post('/api/companions/:id/date-mode/cyber-photo', requireAuth, express.json({ limit: '10mb' }));
+  app.post('/api/companions/:id/social/chibi-refs/:role', requireAuth, express.json({ limit: '10mb' }));
+  app.post('/api/companions/:id/playground-chat', requireAuth, express.json({ limit: '10mb' }));
+  app.post('/api/wardrobe/catalog/poses', requireAuth, express.json({ limit: '10mb' }));
+  app.post('/api/wardrobe/catalog/expressions', requireAuth, express.json({ limit: '10mb' }));
+  app.post('/api/wardrobe/catalog/extract-preview', requireAuth, express.json({ limit: '10mb' }));
+  app.post('/api/wardrobe/catalog/extract-save', requireAuth, express.json({ limit: '10mb' }));
+  app.post('/api/companions/:id/wardrobe/:itemId/turntable-upload', requireAuth, express.raw({ type: '*/*', limit: '42mb' }));
+  app.post('/api/companions/:id/wardrobe/:itemId/model-3d', requireAuth, express.raw({ type: '*/*', limit: '42mb' }));
 
   // Full memory migrations may exceed the ordinary chat/config body size.
   // Authenticate before allocating the larger import body; the default stays bounded.
-  app.post('/api/companions/import', requireAuth, jsonImportMax);
-  app.use(jsonDefault2mb);
-  app.use(urlencodedDefault2mb);   // 支付宝异步通知用 form 编码
+  app.post('/api/companions/import', requireAuth, express.json({ limit: MAX_IMPORT_BYTES }));
+  app.use(express.json({ limit: '2mb' }));
+  app.use(express.urlencoded({ extended: false, limit: '2mb' }));   // 支付宝异步通知用 form 编码
   app.use((req, _res, next) => { log('debug', `[API] ${req.method} ${req.path}`); next(); });
 
   // v1.11.0 安全(L1)：基础安全响应头。零风险的几个无条件加；前端已迁移至预编译

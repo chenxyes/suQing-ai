@@ -403,15 +403,15 @@ export async function playgroundChat(companion, userText, { probe = false, inbou
       state: { mood: companion.current_mood, affection_level: companion.affection_level, relationship_stage: companion.relationship_stage },
     };
   }
-  function applyOutboundGuards(r) {
-    r = safeOutboundReply(r);
-    r = scrubPersonaLeak(r, companion.name);
-    r = scrubConflictRedline(r, arcCtx.arcState, probe ? null : companion.id);
-    r = scrubPhotoImpersonation(r, companion.id, { allowOwnPhotoRecall: Boolean(inboundPhotoIdentity) });
+  function applyOutboundGuards(reply) {
+    reply = safeOutboundReply(reply);
+    reply = scrubPersonaLeak(reply, companion.name);
+    reply = scrubConflictRedline(reply, arcCtx.arcState, probe ? null : companion.id);
+    reply = scrubPhotoImpersonation(reply, companion.id, { allowOwnPhotoRecall: Boolean(inboundPhotoIdentity) });
     let activeLifeStates;
     try { activeLifeStates = getActiveLifeStates(companion.id); } catch {}
-    r = scrubFabricatedIllness(r, companion.id, { activeLifeStates });
-    return scrubPeriodDisclosure(r, { affectionLevel: companion.affection_level });
+    reply = scrubFabricatedIllness(reply, companion.id, { activeLifeStates });
+    return scrubPeriodDisclosure(reply, { affectionLevel: companion.affection_level });
   }
   reply = applyOutboundGuards(reply);
   const guarded = await applyPersonaGuard(reply, { companion, userMsg: text },
