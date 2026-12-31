@@ -16,6 +16,11 @@ import {
   getCompanionPluginConfig,
   upsertCompanionPluginConfig,
 } from '../db.mjs';
+import {
+  DOUYIN_SIDECAR_PLUGIN_ID,
+  saveDouyinSidecarConfig,
+  sanitizeSidecarConfigForClient,
+} from './publishers/sidecar_bridge.mjs';
 
 const _plugins = new Map();
 
@@ -36,20 +41,25 @@ export function listPlugins({ kind = null } = {}) {
   return kind ? all.filter(p => p.kind === kind) : all;
 }
 
+function sanitizeGenericPluginConfig(cfg) {
+  const safeConfig = {};
+  for (const [k, v] of Object.entries(cfg || {})) {
+    if (/(token|secret|key|password)/i.test(k)) {
+      safeConfig[`${k}_set`] = Boolean(v);
+    } else {
+      safeConfig[k] = v;
+    }
+  }
+  return safeConfig;
+}
+
 export function getCompanionPluginsStatus(companionId) {
   const saved = new Map(
     (companionId ? listCompanionPluginConfigs(companionId) : []).map(r => [r.plugin_id, r]),
   );
   return listPlugins().map(p => {
     const rec = saved.get(p.id);
-    const safeConfig = {};
-    for (const [k, v] of Object.entries(rec?.config || {})) {
-      if (/(token|secret|key|password)/i.test(k)) {
-        safeConfig[`${k}_set`] = Boolean(v);
-      } else {
-        safeConfig[k] = v;
-      }
-    }
+    const safeConfig = sanitizeGenericPluginConfig(rec?.config || {});
     return {
       id: p.id,
       name: p.name,
@@ -79,10 +89,41 @@ export function setCompanionPluginConfig(companionId, pluginId, { enabled, confi
   const nextEnabled = typeof enabled === 'boolean'
     ? enabled
     : (existing ? existing.enabled : Boolean(plugin.defaultEnabled));
-  const nextConfig = config && typeof config === 'object'
-    ? config
-    : (existing?.config || {});
-  return upsertCompanionPluginConfig(companionId, pluginId, { enabled: nextEnabled, config: nextConfig });
+
+  if (pluginId === DOUYIN_SIDECAR_PLUGIN_ID) {
+    const savedState = saveDouyinSidecarConfig(companionId, {
+      enabled: nextEnabled,
+      config: config && typeof config === 'object' ? config : {},
+    });
+    return {
+      companion_id: companionId,
+      plugin_id: pluginId,
+      ...sanitizeSidecarConfigForClient(savedState),
+    };
+  }
+
+  const prevConfig = existing?.config && typeof existing.config === 'object' ? existing.config : {};
+  let nextConfig = prevConfig;
+  if (config && typeof config === 'object') {
+    nextConfig = { ...prevConfig };
+    for (const [k, v] of Object.entries(config)) {
+      if (k.startsWith('clear_')) {
+        if (v === true) delete nextConfig[k.slice(6)];
+        continue;
+      }
+      if (/(token|secret|key|password)/i.test(k)) {
+        const clean = typeof v === 'string' ? v.trim() : v;
+        if (clean) nextConfig[k] = clean;
+        continue;
+      }
+      nextConfig[k] = v;
+    }
+  }
+  const stored = upsertCompanionPluginConfig(companionId, pluginId, { enabled: nextEnabled, config: nextConfig });
+  return {
+    ...stored,
+    config: sanitizeGenericPluginConfig(stored?.config || {}),
+  };
 }
 
 /** 清洗外部文本：去 HTML 标签、控制字符、折叠空白并截断 */

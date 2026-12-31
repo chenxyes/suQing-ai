@@ -28,6 +28,7 @@ Object.assign(process.env, {
   DB_PATH: path.join(dir, 'bot.db'),
   LOG_DIR: path.join(dir, 'logs'),
   SOCIAL_STUDIO_DIR: path.join(dir, 'social_studio'),
+  SIDECAR_ALLOW_LOCALHOST: 'true',
 });
 
 // 启动本地 Mock HTTP Sidecar 服务

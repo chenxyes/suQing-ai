@@ -131,13 +131,19 @@ export function requireAuth(req, res, next) {
 /**
  * 可选鉴权：有 token 就解，没就 next()，给那些既支持登录又支持游客的接口用。
  */
-export function softAuth(req, _res, next) {
+export function softAuth(req, res, next) {
   const bearer = req.get('authorization') || '';
   const m = bearer.match(/^Bearer\s+(.+)$/i);
   const token = m ? m[1].trim() : (req.get('x-auth-token') || '').trim();
   if (token) {
     const payload = verifyToken(token);
-    if (payload?.id) req.authUser = { id: Number(payload.id), username: payload.username || null };
+    if (payload?.id) {
+      const uid = Number(payload.id);
+      if (isAccountBanned(uid)) {
+        return res.status(403).json({ ok: false, success: false, message: '账号已被封禁' });
+      }
+      req.authUser = { id: uid, username: payload.username || null };
+    }
   }
   next();
 }

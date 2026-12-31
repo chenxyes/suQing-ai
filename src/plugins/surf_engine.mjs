@@ -208,7 +208,7 @@ export async function generateSurfThought(companion, item, { llm = null } = {}) 
   return cleaned.length >= 4 ? cleaned : sanitizeExternalText(`刚刷到「${item.title}」`, 120);
 }
 
-function getEnabledFeedPluginsForCompanion(companionId, { nowMs = Date.now(), lastItems = [] } = {}) {
+function getEnabledFeedPluginsForCompanion(companionId, { nowMs = Date.now(), lastItems = [], companion = null, ctx = {} } = {}) {
   const feeds = listPlugins({ kind: 'feed' });
   const latestByPlugin = new Map();
   for (const it of lastItems) {
@@ -219,6 +219,7 @@ function getEnabledFeedPluginsForCompanion(companionId, { nowMs = Date.now(), la
   }
   return feeds.filter(p => {
     if (!isPluginEnabledForCompanion(companionId, p.id)) return false;
+    if (typeof p.isAvailable === 'function' && !p.isAvailable(companion, ctx)) return false;
     const coolH = Number(p.cooldownHours || 0);
     if (coolH > 0 && latestByPlugin.has(p.id)) {
       const elapsedH = (nowMs - latestByPlugin.get(p.id)) / 3_600_000;
@@ -317,7 +318,12 @@ export async function runAutonomousSurfForCompanion(companion, { now = new Date(
 
   // 4. 筛选当前已启用且未在冷却中的 Feed 插件
   const recentItems = listCompanionFeedItems(companion.id, { limit: 30, includeExpired: true });
-  const availablePlugins = getEnabledFeedPluginsForCompanion(companion.id, { nowMs, lastItems: recentItems });
+  const availablePlugins = getEnabledFeedPluginsForCompanion(companion.id, {
+    nowMs,
+    lastItems: recentItems,
+    companion,
+    ctx: deps.pluginCtx || {},
+  });
   if (!availablePlugins.length) {
     upsertSurfState(companion.id, {
       next_surf_check_at: computeNextCheckAt(nowMs, 90, cfg),
@@ -386,7 +392,11 @@ export async function runManualSurfForCompanion(companion, { pluginId = null, qu
   const cfg = deps.cfg || surfConfig();
   const plugin = pluginId
     ? getPlugin(pluginId)
-    : listPlugins({ kind: 'feed' }).find(p => isPluginEnabledForCompanion(companion.id, p.id)) || listPlugins({ kind: 'feed' })[0];
+    : listPlugins({ kind: 'feed' }).find(
+        p => isPluginEnabledForCompanion(companion.id, p.id) && (typeof p.isAvailable !== 'function' || p.isAvailable(companion, deps.pluginCtx || {})),
+      )
+      || listPlugins({ kind: 'feed' }).find(p => isPluginEnabledForCompanion(companion.id, p.id))
+      || listPlugins({ kind: 'feed' })[0];
   if (!plugin || plugin.kind !== 'feed') {
     throw Object.assign(new Error(`未知或不可用的 Feed 插件: ${pluginId || '(none)'}`), { code: 'NOT_FOUND' });
   }

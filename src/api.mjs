@@ -1097,8 +1097,8 @@ router.delete('/me/account', requireAuth, async (req, res) => {
 // v1.3.4: 开源版无套餐分级；统一返回"开源"plan + 全部功能开放。
 // 老前端字段保留兼容（plan/is_pro/limits）。
 router.get('/me/plan', requireAuth, (req, res) => {
-  const accountId = intId(req.query.user_id ?? req.query.account_id ?? req.get('x-user-id'));
-  if (!accountId) return err(res, '缺少 user_id');
+  const accountId = Number(req.authUser?.id);
+  if (!accountId) return err(res, '缺少登录态', 401);
   const account = getUserAccountById(accountId);
   if (!account) return err(res, '用户不存在', 404);
   return ok(res, {
@@ -1305,10 +1305,8 @@ router.post('/billing/admin/grant-pro', (req, res) => {
 // user_id 来源优先级：query.user_id > query.account_id > x-user-id 头 > req.authUser.id（兜底）
 // 微信绑定仅作为附加信息；没绑微信但有 companion 也返回 companion（前端 memories/dashboard 能用）。
 router.get('/me/companion', requireAuth, (req, res) => {
-  const accountId = intId(
-    req.query.user_id ?? req.query.account_id ?? req.get('x-user-id') ?? req.authUser?.id,
-  );
-  if (!accountId) return authErr(res, '缺少 user_id');
+  const accountId = Number(req.authUser?.id);
+  if (!accountId) return authErr(res, '缺少登录态', 401);
 
   const account = getUserAccountById(accountId);
   if (!account) return authErr(res, '用户不存在', 404);
@@ -1334,8 +1332,8 @@ router.get('/me/companion', requireAuth, (req, res) => {
 
 // GET /api/me/wechat
 router.get('/me/wechat', requireAuth, (req, res) => {
-  const accountId = intId(req.query.user_id ?? req.query.account_id ?? req.get('x-user-id'));
-  if (!accountId) return err(res, '缺少 user_id');
+  const accountId = Number(req.authUser?.id);
+  if (!accountId) return err(res, '缺少登录态', 401);
 
   const account = getUserAccountById(accountId);
   if (!account) return err(res, '用户不存在', 404);
@@ -1362,9 +1360,9 @@ router.get('/me/wechat', requireAuth, (req, res) => {
 //   4. 前端继续 poll /wechat/bind-session/:id，看到 status='success' 就跳 dashboard
 router.post('/wechat/bind-session', requireAuth, async (req, res) => {
   noStore(res);
-  const accountId = intId(req.body?.user_id ?? req.body?.account_id ?? req.get('x-user-id'));
+  const accountId = Number(req.authUser?.id);
   const isRebind = req.body?.rebind === true || req.body?.rebind === 'true';
-  if (!accountId) return err(res, '缺少 user_id');
+  if (!accountId) return err(res, '缺少登录态', 401);
 
   const account = getUserAccountById(accountId);
   if (!account) return err(res, '用户不存在', 404);
@@ -1548,6 +1546,9 @@ router.get('/wechat/bind-session/:session_id', requireAuth, (req, res) => {
   const sessionId = typeof req.params.session_id === 'string' ? req.params.session_id.trim() : '';
   const session = sessionId ? getPendingBindSession(sessionId) : null;
   if (!session) return err(res, '绑定会话不存在或已过期', 404);
+  if (Number(session.user_id) !== Number(req.authUser?.id)) {
+    return err(res, '无权查看他人的绑定会话', 403);
+  }
 
   // 同步查 QR loop 当前状态作为补充信息
   const qrState = ilinkQrSessions.get(sessionId);
@@ -1585,7 +1586,7 @@ router.get('/wechat/bind-session/:session_id', requireAuth, (req, res) => {
 
 // POST /api/auth/wechat-bind
 router.post('/auth/wechat-bind', requireAuth, (req, res) => {
-  const accountId = intId(req.body?.user_id ?? req.body?.account_id);
+  const accountId = Number(req.authUser?.id);
   const sessionId = typeof req.body?.session_id === 'string' ? req.body.session_id.trim() : '';
   const receivedToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
   const directWechatUserId = typeof req.body?.wechat_user_id === 'string' ? req.body.wechat_user_id.trim() : '';
@@ -1594,12 +1595,18 @@ router.post('/auth/wechat-bind', requireAuth, (req, res) => {
     ? normalizeCompanionConfig(req.body.persona_config)
     : null;
 
-  if (!accountId) return authErr(res, '缺少 user_id');
+  if (!accountId) return authErr(res, '缺少登录态', 401);
   const account = getUserAccountById(accountId);
   if (!account) return authErr(res, '用户不存在', 404);
 
   const session = sessionId ? wechatLoginSessions.get(sessionId) : null;
   if (sessionId && !session) return authErr(res, '二维码会话不存在或已过期', 404);
+  if (session && session.accountId != null && Number(session.accountId) !== accountId) {
+    return authErr(res, '无权使用他人绑定会话', 403);
+  }
+  if (session && session.user_id != null && Number(session.user_id) !== accountId) {
+    return authErr(res, '无权使用他人绑定会话', 403);
+  }
   if (session && session.status !== 'confirmed') return authErr(res, '微信尚未确认登录', 409, { status: session.status });
   if (session && session.token && receivedToken !== session.token) return authErr(res, '绑定 token 无效', 401);
 
@@ -1608,6 +1615,16 @@ router.post('/auth/wechat-bind', requireAuth, (req, res) => {
 
   const { botId, token: botToken } = ilinkConfig();
   if (!botId || !botToken) return authErr(res, 'iLink 配置不完整', 500);
+
+  const existingOtherBinding = getDb().prepare(`
+    SELECT account_id FROM wechat_accounts
+    WHERE wechat_user_id = ? AND is_active = 1
+      AND account_id IS NOT NULL AND account_id <> ?
+    LIMIT 1
+  `).get(wechatUserId, accountId);
+  if (existingOtherBinding) {
+    return authErr(res, '该微信号已绑定其他账号', 403);
+  }
 
   try {
     if (isRebind) {
@@ -3115,32 +3132,41 @@ router.post('/companions', requireAuth, (req, res) => {
     }
   }
 
-  // 分支 B：显式 wechat_user_id 路径
-  // multi-tenant：bot_id 优先从入参取，否则从该 wechat 用户的活绑定里查
-  let botId = bot_id || '';
-  if (!botId) {
-    const row = getDb().prepare(`
-      SELECT bot_id FROM wechat_accounts
-      WHERE wechat_user_id = ? AND is_active = 1
-      ORDER BY updated_at DESC LIMIT 1
-    `).get(wechat_user_id);
-    botId = row?.bot_id || process.env.ILINK_BOT_ID || '';
+  // 分支 B：显式 wechat_user_id 路径（必须校验当前登录账号确实持有该微信绑定）
+  const accountId = Number(req.authUser?.id);
+  if (!accountId) return err(res, '缺少登录账号', 401);
+  const requestedBotId = typeof bot_id === 'string' ? bot_id.trim() : '';
+  const ownedBinding = requestedBotId
+    ? getDb().prepare(`
+        SELECT * FROM wechat_accounts
+        WHERE wechat_user_id = ? AND bot_id = ? AND account_id = ? AND is_active = 1
+        ORDER BY updated_at DESC LIMIT 1
+      `).get(wechat_user_id, requestedBotId, accountId)
+    : getDb().prepare(`
+        SELECT * FROM wechat_accounts
+        WHERE wechat_user_id = ? AND account_id = ? AND is_active = 1
+        ORDER BY updated_at DESC LIMIT 1
+      `).get(wechat_user_id, accountId);
+  if (!ownedBinding) {
+    return err(res, '当前账号未绑定该微信号，无权创建伴侣', 403);
   }
+  const botId = requestedBotId || ownedBinding.bot_id || '';
   if (!botId) return err(res, '缺少 bot_id');
-  // v1.3.4: 开源版无 companion 数量上限。自托管想加上限可在此处加 hard cap。
 
-  if ((guarded.nsfw_level ?? 0) >= 1) log('warn', `[API] nsfw_level=${guarded.nsfw_level} user=${wechat_user_id}`);
+  if ((guarded.nsfw_level ?? 0) >= 1) log('warn', `[API] nsfw_level=${guarded.nsfw_level} account=${accountId}`);
   try {
     const c = createCompanion(wechat_user_id, botId, normalizeCompanionConfig(guarded));
+    ensureCompanionOwnedByAccount(c.id, accountId, ownedBinding.id);
+    const updatedCompanion = getCompanionById(c.id) || c;
     getDb().prepare(`
       UPDATE wechat_accounts
       SET companion_id = ?, updated_at = CURRENT_TIMESTAMP
-      WHERE wechat_user_id = ? AND bot_id = ? AND is_active = 1
-    `).run(c.id, wechat_user_id, botId);
-    log('info', `[API] 创建 companion id=${c.id} user=${wechat_user_id}`);
+      WHERE id = ? AND account_id = ? AND is_active = 1
+    `).run(updatedCompanion.id, ownedBinding.id, accountId);
+    log('info', `[API] 创建 companion id=${updatedCompanion.id} account=${accountId}`);
     // 异步生成"元认知 / 人生背景"——不阻塞返回
-    asyncGeneratePersonaFacts(c);
-    return ok(res, c, 201);
+    asyncGeneratePersonaFacts(updatedCompanion);
+    return ok(res, updatedCompanion, 201);
   } catch (e) {
     if (e.code === 'EXISTS') return err(res, e.message, 409, { existing_id: e.id });
     log('error', `[API] createCompanion: ${e.message}`);
@@ -5811,6 +5837,7 @@ router.put('/companions/:id/plugins/:pluginId', requireAuth, (req, res) => {
     return ok(res, saved);
   } catch (e) {
     if (e.code === 'NOT_FOUND') return err(res, e.message, 404);
+    if (e.code === 'VALIDATION_ERROR' || e.statusCode === 400) return err(res, e.message || '插件配置无效', 400);
     log('error', `[API] update plugin 失败 companion=${id} plugin=${pluginId}: ${e.message}`);
     return err(res, '保存插件配置失败', 500);
   }
@@ -6193,11 +6220,10 @@ router.post('/companions/:id/social/comments/:logId/send', requireAuth, async (r
 // ─────────────────────────────────────────────────────────────────────────────
 
 // GET /api/me/ai-usage?days=7
-// v1.21.3: admin-only——token/成本/provider 是运营数据，对用户隐身（连她的
-// dashboard 也不再展示；普通用户感知里没有"计费的 AI"这回事）
-router.get('/me/ai-usage', requireAdmin, (req, res) => {
+router.get('/me/ai-usage', requireAuth, (req, res) => {
   noStore(res);
-  const accountId = req.authUser.id;
+  const accountId = Number(req.authUser?.id);
+  if (!accountId) return err(res, '缺少登录态', 401);
   const days = Math.min(90, Math.max(1, parseInt(req.query.days, 10) || 7));
 
   const history = getAccountUsageHistory(accountId, days);
@@ -6814,6 +6840,80 @@ router.get('/admin/stats/ai-usage', requireAdmin, (req, res) => {
   });
 });
 
+// GET /api/admin/ai-usage?days=7&account_id=...
+router.get('/admin/ai-usage', requireAdmin, (req, res) => {
+  noStore(res);
+  const days = Math.min(90, Math.max(1, parseInt(req.query.days, 10) || 7));
+  const accountId = req.query.account_id !== undefined ? intId(req.query.account_id) : null;
+  if (req.query.account_id !== undefined && !accountId) {
+    return err(res, 'account_id 无效');
+  }
+  const pricing = loadProviderPricing();
+  const providerName = (process.env.CHAT_PROVIDER || 'unknown').toLowerCase();
+
+  if (accountId) {
+    const history = getAccountUsageHistory(accountId, days);
+    const totals = history.reduce((acc, row) => {
+      acc.prompt_tokens     += row.prompt_tokens     || 0;
+      acc.completion_tokens += row.completion_tokens || 0;
+      acc.message_count     += row.message_count     || 0;
+      return acc;
+    }, { prompt_tokens: 0, completion_tokens: 0, message_count: 0 });
+    const { estimated_cost, currency } = estimateProviderCost({
+      provider: providerName,
+      model_type: 'chat',
+      prompt_tokens: totals.prompt_tokens,
+      completion_tokens: totals.completion_tokens,
+    }, pricing);
+    return ok(res, {
+      account_id: accountId,
+      admin: req.adminUser?.username || 'admin',
+      days,
+      totals: {
+        prompt_tokens:     totals.prompt_tokens,
+        completion_tokens: totals.completion_tokens,
+        total_tokens:      totals.prompt_tokens + totals.completion_tokens,
+        message_count:     totals.message_count,
+        estimated_cost,
+        currency,
+      },
+      by_day: history,
+    });
+  }
+
+  const db = getDb();
+  const since = new Date(Date.now() - days * 86400_000).toISOString().slice(0, 10);
+  const rows = db.prepare(`
+    SELECT account_id, day,
+           SUM(prompt_tokens) AS prompt_tokens,
+           SUM(completion_tokens) AS completion_tokens,
+           SUM(message_count) AS message_count
+    FROM ai_usage_daily
+    WHERE day >= ?
+    GROUP BY account_id, day
+    ORDER BY day DESC
+    LIMIT 500
+  `).all(since);
+  const totals = rows.reduce((acc, r) => {
+    acc.prompt_tokens     += r.prompt_tokens     || 0;
+    acc.completion_tokens += r.completion_tokens || 0;
+    acc.message_count     += r.message_count     || 0;
+    return acc;
+  }, { prompt_tokens: 0, completion_tokens: 0, message_count: 0 });
+  return ok(res, {
+    admin: req.adminUser?.username || 'admin',
+    days,
+    totals: {
+      prompt_tokens:     totals.prompt_tokens,
+      completion_tokens: totals.completion_tokens,
+      total_tokens:      totals.prompt_tokens + totals.completion_tokens,
+      message_count:     totals.message_count,
+      estimated_cost:    null,
+    },
+    by_day: rows,
+  });
+});
+
 // GET /api/admin/stats/cost?days=7 — P1-7 成本明细聚合（provider/model/capability/失败率/p95 延迟）
 router.get('/admin/stats/cost', requireAdmin, (req, res) => {
   noStore(res);
@@ -6869,10 +6969,8 @@ router.post('/admin/regenerate-password', requireAdmin, (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 // 创建并启动 Express
 // ─────────────────────────────────────────────────────────────────────────────
-export function startApiServer() {
-  refreshLiveWeatherQuietly();
-  const app  = express();
-  const port = Number(process.env.API_PORT) || 3000;
+export function createApiApp() {
+  const app = express();
 
   if (process.env.TRUST_PROXY) {
     app.set('trust proxy', process.env.TRUST_PROXY === 'true' ? 'loopback' : process.env.TRUST_PROXY);
@@ -6980,6 +7078,13 @@ export function startApiServer() {
     res.status(500).json({ ok: false, error: '服务器内部错误' });
   });
 
+  return app;
+}
+
+export function startApiServer() {
+  refreshLiveWeatherQuietly();
+  const app  = createApiApp();
+  const port = Number(process.env.API_PORT) || 3000;
   app.listen(port, '0.0.0.0', () => log('info', `[API] REST 服务已启动 port=${port}`));
   return app;
 }

@@ -156,7 +156,7 @@ export function pickSticker(tag) {
  * 返回 { text: 剥离后的纯文本, stickers: [{tag, picked}] }
  * 同时支持中文中括号【STICKER:xx】。
  */
-const STICKER_RE = /[\[【]STICKER:\s*([\w一-龥]+)\s*[\]】]/gi;
+const STICKER_RE = /[\[【]STICKER:\s*([\w\-\u4e00-\u9fa5]+)\s*[\]】]/gi;
 
 export function parseStickerMarkers(reply) {
   if (typeof reply !== 'string' || !reply) return { text: reply || '', stickers: [], missingTags: [] };
