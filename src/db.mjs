@@ -3974,6 +3974,84 @@ export function getCompanionByAccountId(accountId) {
   return parseCompanionRow(findCurrentCompanionForAccount(getDb(), accountId));
 }
 
+const COMPANION_ORPHAN_TABLES = Object.freeze([
+  'companion_daily_schedule',
+  'companion_persona_facts',
+  'companion_stage_milestones',
+  'companion_sleep_schedule',
+  'companion_missed_messages',
+  'companion_photo_log',
+  'companion_proactive_material_log',
+  'companion_achievements',
+  'memory_entities',
+  'memory_relations',
+  'annotation_corpus',
+]);
+
+const COMPANION_CASCADE_EXTRA_TABLES = Object.freeze([
+  'companion_memories',
+  'companion_gifts',
+  'companion_wardrobe',
+  'companion_date_sessions',
+  'companion_reminders',
+  'companion_conversation_turns',
+  'companion_image_reactions',
+  'user_profiles',
+  'user_profile_evidence',
+  'memory_revoked_turns',
+  'memory_recall_barriers',
+]);
+
+export function purgeCompanionOrphanTables(db, companionId, cleaned = {}) {
+  const existing = new Set(
+    db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all().map(r => r.name),
+  );
+  for (const tbl of COMPANION_ORPHAN_TABLES) {
+    if (!existing.has(tbl)) {
+      cleaned[tbl] = 0;
+      continue;
+    }
+    cleaned[tbl] = (cleaned[tbl] || 0) + db.prepare(`DELETE FROM ${tbl} WHERE companion_id = ?`).run(companionId).changes;
+  }
+  return cleaned;
+}
+
+export function purgeCompanionCascadeRows(db, companionId, cleaned = {}) {
+  const albumAssets = deleteCompanionAlbum(companionId, cleaned);
+  const existing = new Set(
+    db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all().map(r => r.name),
+  );
+  for (const tbl of COMPANION_CASCADE_EXTRA_TABLES) {
+    if (!existing.has(tbl)) continue;
+    cleaned[tbl] = (cleaned[tbl] || 0) + db.prepare(`DELETE FROM ${tbl} WHERE companion_id = ?`).run(companionId).changes;
+  }
+  purgeCompanionOrphanTables(db, companionId, cleaned);
+  const hasBindingCompanionId = db.pragma('table_info(wechat_accounts)').some(col => col.name === 'companion_id');
+  if (hasBindingCompanionId) {
+    cleaned.wechat_accounts_companion_id = (cleaned.wechat_accounts_companion_id || 0)
+      + db.prepare('UPDATE wechat_accounts SET companion_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE companion_id = ?').run(companionId).changes;
+  }
+  cleaned.companions = (cleaned.companions || 0)
+    + db.prepare('DELETE FROM companions WHERE id = ?').run(companionId).changes;
+  return albumAssets;
+}
+
+export function removeCompanionMemoryArchiveDir(companionId) {
+  const numId = Math.floor(Number(companionId));
+  if (!Number.isFinite(numId) || numId <= 0) return false;
+  const root = path.resolve(
+    process.env.USER_MEMORIES_DIR || path.resolve(process.cwd(), 'data', 'user_memories'),
+  );
+  const target = path.resolve(root, String(numId));
+  if (target !== path.join(root, String(numId))) return false;
+  try {
+    fs.rmSync(target, { recursive: true, force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function deleteCompanionForAccount(accountId, companionId) {
   const db = getDb();
   const tx = db.transaction(() => {
@@ -3997,25 +4075,74 @@ export function deleteCompanionForAccount(accountId, companionId) {
     }
 
     const cleaned = {};
-    const albumAssets = deleteCompanionAlbum(companionId, cleaned);
-    cleaned.companion_memories = db.prepare('DELETE FROM companion_memories WHERE companion_id = ?').run(companionId).changes;
-    cleaned.companion_gifts = db.prepare('DELETE FROM companion_gifts WHERE companion_id = ?').run(companionId).changes;
-    cleaned.companion_wardrobe = db.prepare('DELETE FROM companion_wardrobe WHERE companion_id = ?').run(companionId).changes;
-    cleaned.companion_date_sessions = db.prepare('DELETE FROM companion_date_sessions WHERE companion_id = ?').run(companionId).changes;
-    cleaned.companion_reminders = db.prepare('DELETE FROM companion_reminders WHERE companion_id = ?').run(companionId).changes;
-    cleaned.companion_conversation_turns = db.prepare('DELETE FROM companion_conversation_turns WHERE companion_id = ?').run(companionId).changes;
-    cleaned.companion_image_reactions = db.prepare('DELETE FROM companion_image_reactions WHERE companion_id = ?').run(companionId).changes;
-    cleaned.user_profiles = db.prepare('DELETE FROM user_profiles WHERE companion_id = ?').run(companionId).changes;
-
-    const hasBindingCompanionId = db.pragma('table_info(wechat_accounts)').some(col => col.name === 'companion_id');
-    cleaned.wechat_accounts_companion_id = hasBindingCompanionId
-      ? db.prepare('UPDATE wechat_accounts SET companion_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE companion_id = ?').run(companionId).changes
-      : 0;
-
-    cleaned.companions = db.prepare('DELETE FROM companions WHERE id = ?').run(companionId).changes;
+    const albumAssets = purgeCompanionCascadeRows(db, companionId, cleaned);
     return { companion, cleaned, albumAssets };
   });
   return tx();
+}
+
+export function deleteAccountWithData(accountId) {
+  const db = getDb();
+  const numAccId = Number(accountId);
+  return db.transaction(() => {
+    const bindings = db.prepare('SELECT id, wechat_user_id, bot_id, companion_id FROM wechat_accounts WHERE account_id = ?').all(numAccId);
+    const wechatUserIds = [...new Set(bindings.map(b => b.wechat_user_id).filter(Boolean))];
+    const candidateBotIds = [...new Set(bindings.map(b => b.bot_id).filter(Boolean))];
+    const webWechatId = `web_account_${numAccId}`;
+
+    const cidSet = new Set();
+    for (const row of db.prepare('SELECT id FROM companions WHERE owner_account_id = ?').all(numAccId)) {
+      cidSet.add(row.id);
+    }
+    for (const row of db.prepare(`
+      SELECT c.id FROM companions c
+      JOIN users u ON u.id = c.user_id
+      WHERE u.wechat_user_id = ?
+    `).all(webWechatId)) {
+      cidSet.add(row.id);
+    }
+    for (const b of bindings) {
+      if (b.companion_id) cidSet.add(b.companion_id);
+    }
+    if (wechatUserIds.length) {
+      const ph = wechatUserIds.map(() => '?').join(',');
+      for (const row of db.prepare(`
+        SELECT c.id FROM companions c
+        JOIN users u ON u.id = c.user_id
+        WHERE u.wechat_user_id IN (${ph})
+      `).all(...wechatUserIds)) {
+        cidSet.add(row.id);
+      }
+    }
+
+    const deletedCompanionIds = [...cidSet];
+    const cleaned = {};
+    const albumAssets = [];
+    for (const cid of deletedCompanionIds) {
+      albumAssets.push(...purgeCompanionCascadeRows(db, cid, cleaned));
+    }
+
+    if (wechatUserIds.length) {
+      const ph = wechatUserIds.map(() => '?').join(',');
+      db.prepare(`DELETE FROM wechat_messages WHERE from_user IN (${ph}) OR to_user IN (${ph})`).run(...wechatUserIds, ...wechatUserIds);
+    }
+    const allUserWechatKeys = [...new Set([...wechatUserIds, webWechatId])];
+    if (allUserWechatKeys.length) {
+      const uph = allUserWechatKeys.map(() => '?').join(',');
+      db.prepare(`DELETE FROM users WHERE wechat_user_id IN (${uph})`).run(...allUserWechatKeys);
+    }
+
+    db.prepare('DELETE FROM wechat_accounts WHERE account_id = ?').run(numAccId);
+    db.prepare('DELETE FROM pending_bind_sessions WHERE user_id = ?').run(numAccId);
+    db.prepare('DELETE FROM user_accounts WHERE id = ?').run(numAccId);
+
+    const botIdsToUnregister = candidateBotIds.filter((botId) => {
+      const activeElsewhere = db.prepare('SELECT 1 FROM wechat_accounts WHERE bot_id = ? AND is_active = 1 LIMIT 1').get(botId);
+      return !activeElsewhere;
+    });
+
+    return { deletedCompanionIds, wechatUserIds, botIdsToUnregister, albumAssets, cleaned };
+  })();
 }
 
 export function rebindWechatAccount(options) {

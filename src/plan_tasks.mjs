@@ -17,7 +17,7 @@
  */
 
 import { goodnightBelongDateKey, shanghaiParts } from './utils/time.mjs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   cleanupPlanMemories, getAllActiveCompanions, getConversationTurnsBetween,
@@ -965,6 +965,8 @@ async function summarize(kind, instruction, text) {
 // ─── 文件存储 ────────────────────────────────────────────────────────────────
 async function writeMemoryFile(companionId, kind, key, summary, meta = {}) {
   try {
+    const existsBefore = getDb().prepare('SELECT 1 FROM companions WHERE id = ?').get(companionId);
+    if (!existsBefore) return;
     const dir = path.join(MEMORY_ROOT, String(companionId), kind);
     await mkdir(dir, { recursive: true });
     const file = path.join(dir, `${key}.md`);
@@ -982,6 +984,10 @@ async function writeMemoryFile(companionId, kind, key, summary, meta = {}) {
       '',
     ].filter(Boolean).join('\n');
     await writeFile(file, front + summary.trim() + '\n', 'utf-8');
+    const existsAfter = getDb().prepare('SELECT 1 FROM companions WHERE id = ?').get(companionId);
+    if (!existsAfter) {
+      await unlink(file).catch(() => {});
+    }
   } catch (err) {
     log('warn', `[PlanTasks] writeMemoryFile 失败 companion=${companionId} ${kind} ${key}: ${err.message}`);
   }

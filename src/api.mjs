@@ -83,7 +83,7 @@ import { buildImageReactionText, computeRelationshipStage, extractImageMemories 
 import { refreshLiveWeatherQuietly, getCachedLiveWeather } from './utils/weather.mjs';
 import { deactivateSafeMode } from './minor_guard.mjs';
 import { generatePersonaFacts, generateAvatarCandidates, embedText } from './ai.mjs';
-import { getActiveChatProvider, getActiveAuxChatProvider, REGISTRY as CHAT_REGISTRY } from './providers/chat.mjs';
+import { getActiveChatProvider, getActiveAuxChatProvider, isChatProviderConfigured, REGISTRY as CHAT_REGISTRY } from './providers/chat.mjs';
 import { getReasoningTraces, isReasoningCaptureEnabled } from './reasoning_debug.mjs';
 import './plugins/builtins.mjs';
 import { getCompanionPluginsStatus, setCompanionPluginConfig } from './plugins/registry.mjs';
@@ -197,7 +197,7 @@ import {
   bindWechatAccount, rebindWechatAccount, getWechatAccountByAccountId, getCompanionByAccountId,
   createPendingBindSession, getPendingBindSession,
   findCurrentCompanionForAccount, consumeQrcodeBindSession, ensureCompanionOwnedByAccount,
-  deleteCompanionForAccount, deleteCompanionAlbum,
+  deleteCompanionForAccount, deleteAccountWithData, removeCompanionMemoryArchiveDir,
   deletePhotoFingerprintsByKind,
   getMemoriesV2, patchMemory, softDeleteMemory, archiveMemory, isCompanionOwnedByAccount,
   listCompanionFeedItems, getSurfState,
@@ -735,6 +735,19 @@ async function verifyTurnstile(token, remoteIp) {
   }
 }
 
+// GET /api/auth/config — 公开认证配置（供登录/注册/找回页动态判断是否开启 Turnstile）
+router.get('/auth/config', (_req, res) => {
+  const authMode = (process.env.AUTH_MODE || 'local').toLowerCase() === 'email' ? 'email' : 'local';
+  const secret = String(process.env.TURNSTILE_SECRET || '').trim();
+  const siteKey = String(process.env.TURNSTILE_SITE_KEY || '').trim();
+  const turnstileEnabled = Boolean(secret && siteKey);
+  return ok(res, {
+    auth_mode: authMode,
+    turnstile_enabled: turnstileEnabled,
+    turnstile_site_key: turnstileEnabled ? siteKey : '',
+  });
+});
+
 // POST /api/auth/send-code
 router.post('/auth/send-code',
   rateLimit({ scope: 'send-code', maxPerWindow: 10, windowMs: 60 * 60 * 1000, message: '验证码请求过于频繁，请 1 小时后再试' }),
@@ -1045,59 +1058,21 @@ async function deleteAlbumAssets(refs) {
 // DELETE /api/me/account — 彻底删除账号 + 所有关联数据
 router.delete('/me/account', requireAuth, async (req, res) => {
   const accountId = req.authUser.id;
-  const db = getDb();
+  const deleted = deleteAccountWithData(accountId);
+  await deleteAlbumAssets(deleted.albumAssets);
+  for (const cid of deleted.deletedCompanionIds) {
+    removeCompanionMemoryArchiveDir(cid);
+  }
 
-  const bindings = db.prepare('SELECT wechat_user_id FROM wechat_accounts WHERE account_id = ?').all(accountId);
-  const wechatUserIds = bindings.map(b => b.wechat_user_id).filter(Boolean);
-
-  const tx = db.transaction(() => {
-    // 无微信绑定的 Web 人设以及显式关联的人设也可能已有相册。
-    const owned = db.prepare(`
-      SELECT id FROM companions WHERE user_id=?
-      UNION SELECT companion_id FROM wechat_accounts
-        WHERE account_id=? AND is_active=1 AND companion_id IS NOT NULL
-    `).all(accountId, accountId);
-    const albumAssets = owned.flatMap(({ id }) => deleteCompanionAlbum(id));
-    if (wechatUserIds.length) {
-      const ph = wechatUserIds.map(() => '?').join(',');
-      // 找到所有关联 companions
-      const cids = db.prepare(`
-        SELECT c.id FROM companions c
-        JOIN users u ON u.id = c.user_id
-        WHERE u.wechat_user_id IN (${ph})
-      `).all(...wechatUserIds).map(r => r.id);
-      if (cids.length) {
-        for (const id of cids) albumAssets.push(...deleteCompanionAlbum(id));
-        const cph = cids.map(() => '?').join(',');
-        db.prepare(`DELETE FROM companion_memories WHERE companion_id IN (${cph})`).run(...cids);
-        db.prepare(`DELETE FROM companion_conversation_turns WHERE companion_id IN (${cph})`).run(...cids);
-        db.prepare(`DELETE FROM companion_gifts WHERE companion_id IN (${cph})`).run(...cids);
-        db.prepare(`DELETE FROM companion_wardrobe WHERE companion_id IN (${cph})`).run(...cids);
-        db.prepare(`DELETE FROM companion_date_sessions WHERE companion_id IN (${cph})`).run(...cids);
-        db.prepare(`DELETE FROM companion_reminders WHERE companion_id IN (${cph})`).run(...cids);
-        db.prepare(`DELETE FROM companion_image_reactions WHERE companion_id IN (${cph})`).run(...cids);
-        db.prepare(`DELETE FROM user_profiles WHERE companion_id IN (${cph})`).run(...cids);
-        db.prepare(`DELETE FROM companions WHERE id IN (${cph})`).run(...cids);
-      }
-      db.prepare(`DELETE FROM wechat_messages WHERE from_user IN (${ph}) OR to_user IN (${ph})`).run(...wechatUserIds, ...wechatUserIds);
-      db.prepare(`DELETE FROM users WHERE wechat_user_id IN (${ph})`).run(...wechatUserIds);
-    }
-    db.prepare('DELETE FROM wechat_accounts WHERE account_id = ?').run(accountId);
-    db.prepare('DELETE FROM pending_bind_sessions WHERE user_id = ?').run(accountId);
-    db.prepare('DELETE FROM user_accounts WHERE id = ?').run(accountId);
-    return albumAssets;
-  });
-  await deleteAlbumAssets(tx());
-
-  // 通知 pool 把对应 botId 摘掉
+  // 通知 pool 把对应已孤立的 botId 摘掉
   if (botPoolHandle?.unregisterBotAccount) {
-    for (const b of bindings) if (b.wechat_user_id) {
-      // bindings 里有 bot_id？让我们再查一次
+    for (const botId of deleted.botIdsToUnregister) {
+      try { botPoolHandle.unregisterBotAccount(botId); } catch {}
     }
   }
 
-  log('info', `[API] account deleted account=${accountId} bindings=${wechatUserIds.length}`);
-  return ok(res, { deleted: true });
+  log('info', `[API] account deleted account=${accountId} companions=${deleted.deletedCompanionIds.length} bindings=${deleted.wechatUserIds.length}`);
+  return ok(res, { deleted: true, cleaned: deleted.cleaned, unregistered_bots: deleted.botIdsToUnregister.length });
 });
 
 // GET /api/me/plan?user_id=...
@@ -2547,6 +2522,7 @@ router.post('/setup/provider-config',
       setAppSetting(PROVIDER_KEY, pName, { secret: 0 });
       if (capability === 'tts') setAppSetting(MODEL_KEY, trimmedModel, { secret: 0 });
       else if (trimmedModel) setAppSetting(MODEL_KEY, trimmedModel, { secret: 0 });
+      else deleteAppSetting(MODEL_KEY);
       const trimmedKey = typeof api_key === 'string' ? api_key.trim() : '';
       let keySaved = false;
       if (trimmedKey.length >= 8) {
@@ -2578,7 +2554,7 @@ router.post('/setup/provider-config',
         provider: pName,
         label: pEntry.label,
         model_saved: Boolean(trimmedModel),
-        model_cleared: capability === 'tts' && !trimmedModel,
+        model_cleared: !trimmedModel,
         key_saved: keySaved,
         voice_id_saved: voiceIdSaved,
         voice_id_cleared: capability === 'tts' && !trimmedVoice,
@@ -3217,6 +3193,7 @@ router.delete('/companions/:id', requireAuth, async (req, res) => {
   try {
     const result = deleteCompanionForAccount(accountId, id);
     await deleteAlbumAssets(result.albumAssets);
+    removeCompanionMemoryArchiveDir(id);
     log('info', `[API] 删除 companion id=${id} account=${accountId}`);
     return res.json({ ok: true, message: '人设已删除', cleaned: result.cleaned });
   } catch (e) {
@@ -3300,6 +3277,13 @@ router.get('/companions/:id/status', requireAuth, (req, res) => {
 });
 
 // PUT /api/companions/:id/mood
+const COMPANION_TO_EMOTION_MOOD = Object.freeze({
+  开心: 'happy',
+  平静: 'neutral',
+  委屈: 'sad',
+  想念: 'missing',
+  兴奋: 'excited',
+});
 router.put('/companions/:id/mood', requireAuth, (req, res) => {
   const id  = intId(req.params.id); if (!id) return err(res, 'id 无效');
   const c   = requireOwnedCompanion(req, res, id); if (!c) return;
@@ -3307,6 +3291,7 @@ router.put('/companions/:id/mood', requireAuth, (req, res) => {
   const allowed = ['开心','平静','委屈','想念','兴奋'];
   if (!mood || !allowed.includes(mood)) return err(res, `mood 必须是：${allowed.join('/')}`);
   patchCompanion(id, { current_mood: mood, mood_updated_at: new Date().toISOString() });
+  upsertEmotionState(id, { mood: COMPANION_TO_EMOTION_MOOD[mood] || 'neutral' });
   log('info', `[API] 手动设置心情 id=${id} mood=${mood}`);
   return ok(res, { companion_id: id, current_mood: mood });
 });
@@ -3646,17 +3631,25 @@ router.get('/companions/:id/user-visual-reference/image', requireAuth, async (re
 
 // POST /api/companions/:id/reset-to-crush  (v1.4.2)
 // 把 companion 一键拉回「她暗恋你」的默认起步状态。
-// 影响：affection=35 / stage='暧昧' / mood='shy' / dependency=40。
+// 影响：affection=35 / stage='暧昧' / current_mood='开心' / mood='happy' / dependency=40 / arc_state='normal'。
 // 不动：记忆 / 对话历史 / 日记 / 想念记录 —— 历史情感保留。
 router.post('/companions/:id/reset-to-crush', requireAuth, (req, res) => {
   const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
   const c  = requireOwnedCompanion(req, res, id); if (!c) return;
   try {
-    patchCompanion(id, { affection_level: 35, relationship_stage: '暧昧', current_mood: '害羞' });
-    // 顺手把情绪状态也拨回"暗恋"基线
-    upsertEmotionState(id, { mood: 'shy', dependency: 40, affection: 35, trust: 50 });
+    resetArcForCompanion(id);
+    patchCompanion(id, { affection_level: 35, relationship_stage: '暧昧', current_mood: '开心' });
+    // 顺手把情绪状态也拨回"暗恋"基线并清零烦恼与冲突弧
+    upsertEmotionState(id, { mood: 'happy', dependency: 40, affection: 35, trust: 50, annoyance: 0, mood_intensity: 0 });
     log('info', `[API] reset-to-crush id=${id}`);
-    return ok(res, { companion_id: id, affection_level: 35, relationship_stage: '暧昧', mood: 'shy' });
+    return ok(res, {
+      companion_id: id,
+      affection_level: 35,
+      relationship_stage: '暧昧',
+      current_mood: '开心',
+      mood: 'happy',
+      arc_state: 'normal',
+    });
   } catch (e) {
     log('error', `[API] reset-to-crush 失败 id=${id}: ${e.message}`);
     return err(res, e.message || '重置失败', 500);
@@ -3709,6 +3702,7 @@ router.put('/companions/:id/affection', requireAuth, (req, res) => {
   }
   const stage = computeRelationshipStage(newVal);
   patchCompanion(id, { affection_level: newVal, relationship_stage: stage });
+  upsertEmotionState(id, { affection: Math.round(newVal) });
   log('info', `[API] 调整好感度 id=${id} → ${newVal} stage=${stage}`);
   return ok(res, { companion_id: id, affection_level: newVal, relationship_stage: stage });
 });
@@ -3762,6 +3756,10 @@ router.post('/companions/:id/gifts', requireAuth, (req, res) => {
     relationship_stage: stage,
     current_mood: mood,
     mood_updated_at: new Date().toISOString(),
+  });
+  upsertEmotionState(id, {
+    affection: Math.round(newAffection),
+    mood: COMPANION_TO_EMOTION_MOOD[mood] || 'happy',
   });
 
   const reactionText = giftReactionText(c, gift, message);
@@ -7171,29 +7169,46 @@ router.post('/admin/regenerate-password', requireAdmin, (req, res) => {
 export function createApiApp() {
   const app = express();
 
+  const skipIfBodyParsed = (parser) => (req, res, next) => {
+    if (req._bodyParsed) return next();
+    return parser(req, res, (err) => {
+      if (err) return next(err);
+      req._bodyParsed = true;
+      return next();
+    });
+  };
+  const json10mb = skipIfBodyParsed(express.json({ limit: '10mb' }));
+  const raw42mb = skipIfBodyParsed(express.raw({ type: '*/*', limit: '42mb' }));
+  const jsonImportMax = skipIfBodyParsed(express.json({ limit: MAX_IMPORT_BYTES }));
+  const jsonDefault2mb = skipIfBodyParsed(express.json({ limit: '2mb' }));
+  const urlencodedDefault2mb = skipIfBodyParsed(express.urlencoded({ extended: false, limit: '2mb' }));
+
   if (process.env.TRUST_PROXY) {
     app.set('trust proxy', process.env.TRUST_PROXY === 'true' ? 'loopback' : process.env.TRUST_PROXY);
   }
 
   // Image/media upload endpoints require 10mb JSON bodies before the global 2mb limit.
-  app.post('/api/companions/:id/wardrobe', requireAuth, express.json({ limit: '10mb' }));
-  app.post('/api/companions/:id/visual-identity/upload-reference', requireAuth, express.json({ limit: '10mb' }));
-  app.post('/api/companions/:id/user-visual-reference', requireAuth, express.json({ limit: '10mb' }));
-  app.post('/api/companions/:id/date-mode/cyber-photo', requireAuth, express.json({ limit: '10mb' }));
-  app.post('/api/companions/:id/social/chibi-refs/:role', requireAuth, express.json({ limit: '10mb' }));
-  app.post('/api/companions/:id/playground-chat', requireAuth, express.json({ limit: '10mb' }));
-  app.post('/api/wardrobe/catalog/poses', requireAuth, express.json({ limit: '10mb' }));
-  app.post('/api/wardrobe/catalog/expressions', requireAuth, express.json({ limit: '10mb' }));
-  app.post('/api/wardrobe/catalog/extract-preview', requireAuth, express.json({ limit: '10mb' }));
-  app.post('/api/wardrobe/catalog/extract-save', requireAuth, express.json({ limit: '10mb' }));
-  app.post('/api/companions/:id/wardrobe/:itemId/turntable-upload', requireAuth, express.raw({ type: '*/*', limit: '42mb' }));
-  app.post('/api/companions/:id/wardrobe/:itemId/model-3d', requireAuth, express.raw({ type: '*/*', limit: '42mb' }));
+  app.post('/api/companions/:id/wardrobe', requireAuth, json10mb);
+  app.post('/api/companions/:id/avatar', requireAuth, json10mb);
+  app.post('/api/companions/:id/social/reply-suggest', requireAuth, json10mb);
+  app.post('/api/stickers/upload', requireAuth, json10mb);
+  app.post('/api/companions/:id/visual-identity/upload-reference', requireAuth, json10mb);
+  app.post('/api/companions/:id/user-visual-reference', requireAuth, json10mb);
+  app.post('/api/companions/:id/date-mode/cyber-photo', requireAuth, json10mb);
+  app.post('/api/companions/:id/social/chibi-refs/:role', requireAuth, json10mb);
+  app.post('/api/companions/:id/playground-chat', requireAuth, json10mb);
+  app.post('/api/wardrobe/catalog/poses', requireAuth, json10mb);
+  app.post('/api/wardrobe/catalog/expressions', requireAuth, json10mb);
+  app.post('/api/wardrobe/catalog/extract-preview', requireAuth, json10mb);
+  app.post('/api/wardrobe/catalog/extract-save', requireAuth, json10mb);
+  app.post('/api/companions/:id/wardrobe/:itemId/turntable-upload', requireAuth, raw42mb);
+  app.post('/api/companions/:id/wardrobe/:itemId/model-3d', requireAuth, raw42mb);
 
   // Full memory migrations may exceed the ordinary chat/config body size.
   // Authenticate before allocating the larger import body; the default stays bounded.
-  app.post('/api/companions/import', requireAuth, express.json({ limit: MAX_IMPORT_BYTES }));
-  app.use(express.json({ limit: '2mb' }));
-  app.use(express.urlencoded({ extended: false, limit: '2mb' }));   // 支付宝异步通知用 form 编码
+  app.post('/api/companions/import', requireAuth, jsonImportMax);
+  app.use(jsonDefault2mb);
+  app.use(urlencodedDefault2mb);   // 支付宝异步通知用 form 编码
   app.use((req, _res, next) => { log('debug', `[API] ${req.method} ${req.path}`); next(); });
 
   // v1.11.0 安全(L1)：基础安全响应头。零风险的几个无条件加；前端已迁移至预编译
@@ -7228,21 +7243,9 @@ export function createApiApp() {
   // wechat 字段只暴露 configured + source，绝不输出 token / botId
   app.get('/api/health', (_req, res) => {
     const chat = getActiveChatProvider();
-    // chat provider 是否已配置对应的 *_API_KEY
-    // 与 providers/chat.mjs / scripts/setup-wizard.mjs 的映射保持一致
-    const CHAT_KEY_ENV = {
-      deepseek: 'DEEPSEEK_API_KEY',
-      openai: 'OPENAI_API_KEY',
-      anthropic: 'ANTHROPIC_API_KEY',
-      xai: 'XAI_API_KEY',
-      zhipu: 'ZHIPU_API_KEY',
-      doubao: 'DOUBAO_API_KEY',
-      qwen: 'QWEN_API_KEY',
-      kimi: 'KIMI_API_KEY',
-      wenxin: 'WENXIN_API_KEY',
-    };
-    const chatKeyEnv = CHAT_KEY_ENV[String(chat?.id || '').toLowerCase()];
-    const chatConfigured = chatKeyEnv ? Boolean(process.env[chatKeyEnv]) : false;
+    const chatId = String(chat?.id || '').toLowerCase();
+    const chatKeyEnv = CHAT_REGISTRY[chatId]?.apiKeyEnv || null;
+    const chatConfigured = isChatProviderConfigured(chatId);
     const setupRequired = !chatConfigured;
     // v1.11.0 安全(L3)：HOSTED_MODE（SaaS 部署）下不向未授权方暴露 provider 技术栈
     // 与 env 名，对齐 /setup/status 的屏蔽策略（v1.10.20）。
@@ -7273,8 +7276,12 @@ export function createApiApp() {
   app.use('/api', router);
   app.use((_req, res) => res.status(404).json({ ok: false, error: 'not found' }));
   app.use((error, _req, res, _next) => {
-    log('error', `[API] 未捕获异常: ${error.message}`);
-    res.status(500).json({ ok: false, error: '服务器内部错误' });
+    const status = Number(error?.status || error?.statusCode) || 500;
+    log('error', `[API] 未捕获异常 status=${status}: ${error.message}`);
+    res.status(status).json({
+      ok: false,
+      error: status === 413 ? '请求体过大' : (status < 500 ? error.message : '服务器内部错误'),
+    });
   });
 
   return app;

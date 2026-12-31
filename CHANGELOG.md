@@ -7,6 +7,7 @@
 ## [Unreleased] - 2026-12-29
 
 ### Fixed
+- **M3-2A（P1-27、P1-28）** 补齐账号与伴侣删除对 11 张非级联孤儿表（含 3 张懒建表存在性判断）、纯网页伴侣、离线 `user_memories` 归档及孤立机器人注销的完整清理；将 `/avatar`、`/social/reply-suggest`、`/stickers/upload` 纳入 10MB 请求白名单；`/api/health` 联合读取 `app_settings` 与全量 14 个聊天 Provider；切换视觉/语音 Provider 空模型时清除旧键；`reset-to-crush` 同步清理冲突弧并使用标准心情值，手动心情/好感度/送礼同步更新情绪状态；新增 `/api/auth/config` 动态下发 Turnstile，解除未配置密钥时的注册与找回阻塞。
 - **M2-2（P0-17）** 修复 `public/app/debug-prompt.html` 错误的 `localStorage` 键名与 `src/api.mjs::parsePromptSections` 非法 JS `\z` 正则（对齐最新 `buildSystemPrompt` 段落标题并脱敏）；新增 `GET /api/companions/:id/state-inspector` 统一状态快照与 `shaping`/`open-loops`/`date-session/active`/`current-works/retire`/`life-state`/`daily-schedule/regenerate`/`missed-messages`/`arc/reset` 8 项隔离干预接口；补齐 `/app/state-inspector.html` 面板、`dashboard` 入口与 `memories.html` 画像/提醒/批量清空操作。
 - **M3-1（P0-18、P0-19、P1-31、P2-17）** 修复 7 个 `/me/*`、`/wechat/*`、`/companions` 路由的多租户越权及 `/api/me/ai-usage` 鉴权崩溃（新增 `/api/admin/ai-usage`）；隔离自定义生图引擎配置与抖音 Sidecar 的环境变量密钥回退、拦截非官方/内网 SSRF 地址、禁止重定向泄露凭据、收紧 `sau_bin` 白名单与插件配置脱敏合并；修复 `netguard.mjs::readLimited` 超限截断丢块及流错误传播；补齐 `softAuth` 封禁校验、带连字符贴纸正则、`qwenGenerate` 超时与状态校验，以及未配置搜索服务时跳过热点冲浪前置 LLM 调用。
 - **M2-3B（P1-9、P1-10、P1-12～14）** 收紧称呼、语气教学和未成年人敏感内容判定，网页当轮确认教学。核验反思权重为零时重要度为 2。导出时同步脱敏证据原文、话题和引文，导入区分显式空值和缺省字段。图谱按可召回证据过滤，删除或限制记忆时同步清理，记忆数只统计活跃项。
@@ -24,6 +25,7 @@
 - **记忆撤回、准入与手动记忆（P0-1 ~ P0-5）**：`src/db.mjs` 新增 `memory_revoked_turns`、`clear_revision` 和 `clear_turn_id_cutoff`，迁移时一次性保存可见性快照。按证据单条撤回时保留手动画像、其他日期摘要、当天正常对话和历史约定。摘要版本 `summary_revision` 与并发校验版本 `revision` 分开记录，保留并发写入检查和已有封锁。删除或编辑独立的 `manual` / `system_event` 记忆只撤回原内容及其派生记录，保留无关对话及升级前的日、周、月摘要。撤回无证据的旧事实会推进 `turn_id_cutoff`，阻止召回旧版摘要、范围起点不晚于截止轮次的日摘要及其派生周摘要和月摘要。`src/memory.mjs` 的 `extractAndUpdateUserProfile` 合并 `notes` 时保留原内容并保护手动条目。`src/memory_provenance.mjs` 按分句拦截问句、剥离先导词、仅对带明确纠错前缀且保留原陈述或话题的紧邻纠错放宽判定，支持仅含 `retract_memory_ids` 的撤回。`runDaily` 跳过纯助手轮次，避免助手内容反向污染记忆。`manual` 和非用户 `system_event` 贯通写入、索引、严格召回与归因，禁止 `system_event + user`。
 
 ### Added
+- **M3-2A** 新增 `node scripts/m3_2a_check.mjs`，离线验证账号/伴侣删号级联 11 张表与 `user_memories` 清理、10MB 白名单、`/api/health`、Provider 空模型键清理、情绪同步及动态 Turnstile 配置。
 - **M2-2** 新增 `node scripts/m2_2_check.mjs`，基于临时数据库与进程内 Express 分发离线验证 `prompt-debug`、`state-inspector` 14 类状态快照、8 个干预端点多租户隔离及前端自托管契约。
 - **M3-1** 新增 `node scripts/m3_1_check.mjs`，基于临时数据库与进程内 Express 分发离线验证多租户越权隔离、外发密钥边界、SSRF 防护、流截断与 `P2-17` 回归。
 - **M2-3B** 新增 `node scripts/m2_3b_check.mjs`，使用临时 SQLite 和进程内模型响应覆盖十项回归，无需联网或监听端口。

@@ -707,6 +707,19 @@ export async function chatComplete({
   }
 }
 
+export function isChatProviderConfigured(providerName = null) {
+  const name = String(providerName || getActiveProviderName() || 'deepseek').toLowerCase();
+  const entry = REGISTRY[name];
+  if (!entry) return false;
+  if (name === 'ollama') {
+    return Boolean(getDynamicModel(entry) || readSetting('CHAT_MODEL'));
+  }
+  if (name === 'openai-compatible') {
+    return Boolean(getApiKeyForEntry(entry) && getDynamicBaseURL(entry) && (getDynamicModel(entry) || readSetting('CHAT_MODEL')));
+  }
+  return Boolean(getApiKeyForEntry(entry));
+}
+
 export function getActiveChatProvider() {
   const providerInfo = readSettingWithSource('CHAT_PROVIDER');
   const name = providerInfo.value ? providerInfo.value.toLowerCase() : 'deepseek';
