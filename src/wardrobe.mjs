@@ -40,6 +40,7 @@ import { ensureVisualIdentity, buildIdentityPrompt } from './visual_identity.mjs
 import { ANTI_COLLAGE_PROMPT } from './photo_sender.mjs';
 import {
   getPoseById,
+  getOutfitPresetById,
   isGenericPoseExpression,
   pickNonRepeatingExpression,
   getMaxImageRefs,
@@ -601,7 +602,7 @@ export function matchWardrobeOutfitSetByText(companionId, text) {
 export function matchWardrobeItemByText(companionId, text) {
   const raw = String(text || '').trim();
   if (!companionId || !raw) return null;
-  const items = listWardrobeItems(companionId, { status: ['owned', 'wearing', 'tryon_only'], limit: 40 });
+  const items = listWardrobeItems(companionId, { status: ['owned', 'wearing', 'tryon_only'], limit: 2000 });
   if (!items.length) return null;
 
   let best = null;
@@ -1316,6 +1317,23 @@ function buildPass2OverlayPrompt({ pass2Bindings = [], overflowTextItems = [], p
 }
 
 /**
+ * 为缺失本地文件/公网链接、但绑定了 preset_id 的衣橱单品按需读取预设原图（如私有 R2）。
+ */
+export async function resolveWardrobePresetFallbackAsset(item) {
+  const presetId = String(item?.preset_id || '').trim();
+  if (!presetId) return null;
+  const preset = getOutfitPresetById(presetId);
+  if (!preset?.imageRef) return null;
+  const asset = await readAssetBuffer(preset.imageRef);
+  if (!asset?.buffer?.length) return null;
+  const rawCt = String(asset.contentType || '').trim();
+  const contentType = rawCt && rawCt.startsWith('image/')
+    ? rawCt
+    : (mimeFromFilePath(preset.imageRef) || 'image/webp');
+  return { buffer: asset.buffer, contentType };
+}
+
+/**
  * 网页端多件自由叠穿 / 单部位局部换装试穿生图：
  *  - Image 1 传完整未裁切的人物定妆照（杜绝盲裁切毁脸/毁发型）；
  *  - 若需携带商品图总数超出单轮上限（maxRefs，默认 8）且当前引擎支持多图编辑，自动触发 2-Pass 接力渲染：
@@ -1399,17 +1417,50 @@ export async function generateOutfitTryonImage(companion, targetItems = [], opti
   };
   const prioritizedItems = [...renderItems].sort((a, b) => priorityScore(a) - priorityScore(b));
 
+async function resolveWardrobeItemReferenceDataUrl(item) {
+  if (!item) return null;
+  if (item.source_image_path && existsSync(item.source_image_path)) {
+    try {
+      const rawItem = readFileSync(item.source_image_path);
+      return `data:${mimeFromFilePath(item.source_image_path)};base64,${rawItem.toString('base64')}`;
+    } catch (e) {
+      log('warn', `[Wardrobe] 读取商品参考图失败 item=#${item.id}: ${e.message}`);
+    }
+  }
+  if (item.preset_id) {
+    try {
+      const asset = await resolveWardrobePresetFallbackAsset(item);
+      if (asset?.buffer?.length) {
+        return `data:${asset.contentType};base64,${asset.buffer.toString('base64')}`;
+      }
+    } catch (e) {
+      log('warn', `[Wardrobe] 按 preset_id 读取商品参考图失败 item=#${item.id} preset=${item.preset_id}: ${e.message}`);
+    }
+  }
+  const pubUrl = String(item.source_public_url || '').trim();
+  if (pubUrl && /^https?:\/\//i.test(pubUrl)) {
+    try {
+      const resp = await fetch(pubUrl, { signal: AbortSignal.timeout(15_000) });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const buf = Buffer.from(await resp.arrayBuffer());
+      if (buf.length > 64) {
+        const ct = (resp.headers.get('content-type') || 'image/webp').split(';')[0].trim() || 'image/webp';
+        return `data:${ct};base64,${buf.toString('base64')}`;
+      }
+    } catch (e) {
+      log('warn', `[Wardrobe] 拉取公网商品参考图失败 item=#${item.id}: ${e.message}`);
+    }
+  }
+  return null;
+}
+
   const itemImageCache = new Map();
   const itemsWithImages = [];
   for (const it of prioritizedItems) {
-    if (it.source_image_path && existsSync(it.source_image_path)) {
-      try {
-        const rawItem = readFileSync(it.source_image_path);
-        itemImageCache.set(it.id, `data:${mimeFromFilePath(it.source_image_path)};base64,${rawItem.toString('base64')}`);
-        itemsWithImages.push(it);
-      } catch (e) {
-        log('warn', `[Wardrobe] 读取商品参考图失败 item=#${it.id}: ${e.message}`);
-      }
+    const dataUrl = await resolveWardrobeItemReferenceDataUrl(it);
+    if (dataUrl) {
+      itemImageCache.set(it.id, dataUrl);
+      itemsWithImages.push(it);
     }
   }
 

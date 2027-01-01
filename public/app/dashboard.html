@@ -16,7 +16,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="stylesheet" href="/app/tailwind.css?v=43" />
   <link rel="stylesheet" href="/app/glass.css?v=43" />
-  <link rel="stylesheet" href="/app/dashboard.css?v=47" />
+  <link rel="stylesheet" href="/app/dashboard.css?v=48" />
   <link rel="stylesheet" href="/app/stickers.css?v=35" />
   <script src="/app/theme.js" defer></script>
   <script src="/app/shared.js" defer></script>
@@ -718,14 +718,25 @@
                     <div id="wardrobe-preset-batch-bar" class="preset-batch-bar mb-2">
                       <span id="preset-batch-count" class="text-[11px] font-medium text-mute">点选卡片左上角可多选批量入柜</span>
                       <div class="flex items-center gap-1.5 flex-wrap">
-                        <button id="btn-preset-select-page" type="button" class="preset-batch-link">全选当前</button>
+                        <button id="btn-preset-select-page" type="button" class="preset-batch-link">全选当前页</button>
                         <button id="btn-preset-clear-picks" type="button" class="preset-batch-link hidden">清空</button>
                         <button id="btn-preset-batch-owned" type="button" disabled class="wardrobe-mini-btn is-ghost">💎 批量入衣柜</button>
                         <button id="btn-preset-batch-set" type="button" disabled class="wardrobe-mini-btn is-primary">🧩 入柜并存为套装</button>
                       </div>
                     </div>
+                    <div class="wardrobe-search-row mb-2">
+                      <div class="wardrobe-search-box">
+                        <span class="text-[11px] text-mute" aria-hidden="true">🔍</span>
+                        <input id="wardrobe-preset-search" type="search" placeholder="搜索灵感服装名称、色系、面料或编号…" class="wardrobe-search-input" />
+                        <button id="btn-preset-clear-search" type="button" class="hidden text-[11px] text-mute hover:text-ink px-1" aria-label="清空搜索">✕</button>
+                      </div>
+                      <span id="wardrobe-preset-result-hint" class="text-[10.5px] text-mute shrink-0"></span>
+                    </div>
                     <div id="wardrobe-preset-filters" class="preset-filter-bar mb-2.5"></div>
                     <div id="wardrobe-preset-grid" class="preset-grid"></div>
+                    <div id="wardrobe-preset-more-wrap" class="wardrobe-load-more-wrap hidden">
+                      <button id="btn-preset-load-more" type="button" class="wardrobe-load-more-btn">显示更多灵感服装</button>
+                    </div>
                   </div>
 
                   <!-- 可折叠：送礼/入库抽屉（默认收起，不遮挡展柜视野） -->
@@ -779,35 +790,52 @@
                   <!-- 今日上身陈列台（有在穿单品时自动点亮） -->
                   <div id="wardrobe-ootd-stage" class="wardrobe-ootd hidden"></div>
 
-                  <!-- 试穿姿势选择器（同时作用于单品试穿与整套叠穿大片） -->
-                  <div id="wardrobe-pose-wrap" class="pose-strip mb-2.5">
-                    <div class="pose-strip-head">
-                      <div class="flex items-center gap-2 min-w-0 flex-wrap">
-                        <span class="text-[11px] font-bold text-ink">✨ 试穿姿势库</span>
-                        <span id="wardrobe-pose-hint" class="text-[10.5px] text-mute">当前：随机自然（按心情与款式自动发挥）</span>
+                  <!-- 试穿姿势 & 表情紧凑已选摘要条（点击「选姿势 / 选表情」打开宽屏 5-6 列网格弹窗，避免长条滑动） -->
+                  <div class="pose-summary-grid mb-2.5">
+                    <div id="wardrobe-pose-wrap" class="pose-summary-card">
+                      <div class="pose-summary-main">
+                        <div id="pose-summary-thumb" class="pose-summary-thumb">🎲</div>
+                        <div class="min-w-0 flex-1">
+                          <div class="flex items-center gap-1.5">
+                            <span class="text-[11.5px] font-bold text-ink">✨ 试穿姿势</span>
+                            <span id="solo-pose-count-badge" class="pose-count-badge"></span>
+                          </div>
+                          <p id="wardrobe-pose-hint" class="text-[10.5px] text-mute truncate mt-0.5">当前：随机自然（按心情与款式自动发挥）</p>
+                        </div>
                       </div>
-                      <label class="pose-upload-btn" title="上传自己收藏的穿搭姿势实图，生图时按该图动作与构图摆拍">
-                        ＋ 上传姿势图
-                        <input id="input-upload-solo-pose" type="file" accept="image/*" class="sr-only" />
-                      </label>
+                      <div class="pose-summary-actions">
+                        <button id="btn-open-solo-pose-gallery" type="button" class="pose-picker-open-btn">🎭 选姿势</button>
+                        <button id="btn-reset-solo-pose" type="button" class="pose-mini-action-btn" title="恢复随机自然姿势">🎲</button>
+                        <label class="pose-upload-btn" title="上传自己收藏的穿搭姿势实图，生图时按该图动作与构图摆拍">
+                          ＋ 上传
+                          <input id="input-upload-solo-pose" type="file" accept="image/*" class="sr-only" />
+                        </label>
+                      </div>
+                      <div id="wardrobe-pose-bar" class="hidden" role="radiogroup" aria-label="试穿姿势选择"></div>
                     </div>
-                    <div id="wardrobe-pose-bar" class="pose-pill-bar" role="radiogroup" aria-label="试穿姿势选择"></div>
-                  </div>
 
-                  <!-- 试穿表情选择器（PoseWear 95 款 3D 素模表情 + 自定义上传表情图） -->
-                  <div id="wardrobe-expr-wrap" class="pose-strip mb-2.5">
-                    <div class="pose-strip-head">
-                      <div class="flex items-center gap-2 min-w-0 flex-wrap">
-                        <span class="text-[11px] font-bold text-ink">😊 试穿表情库</span>
-                        <span id="wardrobe-expr-hint" class="text-[10.5px] text-mute">当前：随机自然（按心情自动匹配 PoseWear 表情）</span>
+                    <div id="wardrobe-expr-wrap" class="pose-summary-card">
+                      <div class="pose-summary-main">
+                        <div id="expr-summary-thumb" class="pose-summary-thumb">🎲</div>
+                        <div class="min-w-0 flex-1">
+                          <div class="flex items-center gap-1.5">
+                            <span class="text-[11.5px] font-bold text-ink">😊 试穿表情</span>
+                            <span id="expr-count-badge" class="pose-count-badge"></span>
+                          </div>
+                          <p id="wardrobe-expr-hint" class="text-[10.5px] text-mute truncate mt-0.5">当前：随机自然（按心情自动匹配 PoseWear 表情）</p>
+                        </div>
                       </div>
-                      <label class="pose-upload-btn" title="上传自己收藏的表情参考图，生图时按该图五官神态生成">
-                        ＋ 上传表情图
-                        <input id="input-upload-expression" type="file" accept="image/*" class="sr-only" />
-                      </label>
+                      <div class="pose-summary-actions">
+                        <button id="btn-open-expr-gallery" type="button" class="pose-picker-open-btn">😊 选表情</button>
+                        <button id="btn-reset-expr" type="button" class="pose-mini-action-btn" title="恢复随机自然表情">🎲</button>
+                        <label class="pose-upload-btn" title="上传自己收藏的表情参考图，生图时按该图五官神态生成">
+                          ＋ 上传
+                          <input id="input-upload-expression" type="file" accept="image/*" class="sr-only" />
+                        </label>
+                      </div>
+                      <div id="wardrobe-expr-cats" class="hidden" role="tablist" aria-label="表情情绪分类"></div>
+                      <div id="wardrobe-expr-bar" class="hidden" role="radiogroup" aria-label="试穿表情选择"></div>
                     </div>
-                    <div id="wardrobe-expr-cats" class="preset-filter-bar mb-1.5" role="tablist" aria-label="表情情绪分类"></div>
-                    <div id="wardrobe-expr-bar" class="pose-pill-bar" role="radiogroup" aria-label="试穿表情选择"></div>
                   </div>
 
                   <!-- 分层展示架筛选条（季节大类 + 部位与套装子类） -->
@@ -849,11 +877,22 @@
                     </div>
                   </div>
 
+                  <div class="wardrobe-search-row mb-2">
+                    <div class="wardrobe-search-box">
+                      <span class="text-[11px] text-mute" aria-hidden="true">🔍</span>
+                      <input id="wardrobe-cabinet-search" type="search" placeholder="在衣橱藏品中搜索名称、颜色、材质、部位…" class="wardrobe-search-input" />
+                      <button id="btn-cabinet-clear-search" type="button" class="hidden text-[11px] text-mute hover:text-ink px-1" aria-label="清空搜索">✕</button>
+                    </div>
+                    <span id="wardrobe-cabinet-result-hint" class="text-[10.5px] text-mute shrink-0"></span>
+                  </div>
                   <div id="wardrobe-shelf-bar" class="wardrobe-shelf-bar" role="tablist" aria-label="衣橱分类展架"></div>
 
-                  <!-- 2~3 列精品玻璃展示格 -->
+                  <!-- 4~5 列紧凑精品玻璃展示格（支持分页加载） -->
                   <div id="wardrobe-list" class="wardrobe-grid">
                     <div class="wardrobe-empty-slot">展开后点亮展示柜…</div>
+                  </div>
+                  <div id="wardrobe-list-more-wrap" class="wardrobe-load-more-wrap hidden">
+                    <button id="btn-wardrobe-load-more" type="button" class="wardrobe-load-more-btn">显示更多衣橱藏品</button>
                   </div>
                 </div>
               </div>
@@ -981,19 +1020,27 @@
                   <p id="datemode-status-msg" class="text-[11px] text-mute"></p>
                 </div>
 
-                <!-- 双人合影姿势库（同时作用于约会打卡照与赛博同框合影） -->
-                <div class="pose-strip mb-3">
-                  <div class="pose-strip-head">
-                    <div class="flex items-center gap-2 min-w-0 flex-wrap">
-                      <span class="text-[11px] font-bold text-ink">💕 双人约会合影姿势</span>
-                      <span id="datemode-pose-hint" class="text-[10.5px] text-mute">当前：自动自然（按场景发挥）</span>
+                <!-- 双人合影姿势库（紧凑摘要条 + 点击打开宽屏双人姿势库弹窗） -->
+                <div class="pose-summary-card is-compact mb-3">
+                  <div class="pose-summary-main">
+                    <div id="couple-pose-summary-thumb" class="pose-summary-thumb">🎲</div>
+                    <div class="min-w-0 flex-1">
+                      <div class="flex items-center gap-1.5">
+                        <span class="text-[11.5px] font-bold text-ink">💕 双人约会合影姿势</span>
+                        <span id="couple-pose-count-badge" class="pose-count-badge"></span>
+                      </div>
+                      <p id="datemode-pose-hint" class="text-[10.5px] text-mute truncate mt-0.5">当前：自动自然（按场景发挥）</p>
                     </div>
+                  </div>
+                  <div class="pose-summary-actions">
+                    <button id="btn-open-couple-pose-gallery" type="button" class="pose-picker-open-btn">💑 选双人姿势</button>
+                    <button id="btn-reset-couple-pose" type="button" class="pose-mini-action-btn" title="恢复自动自然">🎲</button>
                     <label class="pose-upload-btn" title="上传自己收藏的双人合影姿势参考图">
-                      ＋ 上传双人姿势图
+                      ＋ 上传
                       <input id="input-upload-couple-pose" type="file" accept="image/*" class="sr-only" />
                     </label>
                   </div>
-                  <div id="datemode-pose-bar" class="pose-pill-bar" role="radiogroup" aria-label="双人约会合影姿势选择"></div>
+                  <div id="datemode-pose-bar" class="hidden" role="radiogroup" aria-label="双人约会合影姿势选择"></div>
                 </div>
 
                 <!-- Layer 2：本人形象照 & 双人赛博合影 -->
@@ -1497,6 +1544,46 @@
         <button id="btn-share-card" class="flex-1 py-3 text-[14px] font-semibold rounded-full bg-cloud text-ink hover:bg-line">分享</button>
       </div>
       <p class="mt-3 text-[12px] text-mute text-center">长按图片可以保存到手机相册分享朋友圈</p>
+    </div>
+  </div>
+
+  <!-- 宽屏素材库选择弹窗（试穿姿势 / 试穿表情 / 双人合影姿势共用，5-6 列网格式视觉挑选 + 搜索 + 分页） -->
+  <div id="asset-gallery-modal" class="gallery-modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="gallery-modal-title">
+    <div class="gallery-modal-card">
+      <div class="gallery-modal-head">
+        <div class="min-w-0">
+          <h3 id="gallery-modal-title" class="text-[15px] font-bold text-ink truncate">✨ 挑选试穿姿势</h3>
+          <p id="gallery-modal-subtitle" class="text-[11px] text-mute mt-0.5 truncate">点击任意卡片立即选用</p>
+        </div>
+        <div class="flex items-center gap-2 shrink-0 flex-wrap">
+          <button id="btn-gallery-auto" type="button" class="wardrobe-mini-btn is-ghost">🎲 恢复随机自然</button>
+          <label id="gallery-upload-wrap" for="input-upload-solo-pose" class="pose-upload-btn">
+            <span id="gallery-upload-label">＋ 上传参考图</span>
+          </label>
+          <button id="btn-close-gallery-modal" type="button" class="gallery-close-btn" aria-label="关闭素材库弹窗">✕</button>
+        </div>
+      </div>
+
+      <div class="gallery-modal-toolbar">
+        <div class="gallery-search-box">
+          <span class="text-[12px] text-mute" aria-hidden="true">🔍</span>
+          <input id="gallery-search-input" type="search" placeholder="搜索名称、标签、动作或编号…" class="gallery-search-input" />
+          <button id="btn-gallery-clear-search" type="button" class="hidden text-[11px] text-mute hover:text-ink px-1" aria-label="清空搜索">✕</button>
+        </div>
+        <select id="gallery-sub-filter" class="gallery-sub-select hidden" aria-label="细分标签筛选">
+          <option value="all">全部风格标签</option>
+        </select>
+        <span id="gallery-count-info" class="text-[11px] text-mute shrink-0"></span>
+      </div>
+
+      <div id="gallery-primary-tabs" class="gallery-primary-tabs" role="tablist" aria-label="主分类筛选"></div>
+
+      <div class="gallery-modal-body">
+        <div id="gallery-modal-grid" class="gallery-modal-grid"></div>
+        <div id="gallery-load-more-wrap" class="gallery-load-more-wrap hidden">
+          <button id="btn-gallery-load-more" type="button" class="gallery-load-more-btn">展开更多</button>
+        </div>
+      </div>
     </div>
   </div>
 

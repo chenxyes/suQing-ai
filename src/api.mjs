@@ -3840,7 +3840,7 @@ router.get('/companions/:id/wardrobe', requireAuth, async (req, res) => {
   const occasion = typeof req.query.occasion === 'string' && WARDROBE_OCCASIONS.includes(req.query.occasion.trim())
     ? req.query.occasion.trim()
     : null;
-  const lim = Math.min(Math.max(Number(req.query.limit) || 80, 1), 200);
+  const lim = Math.min(Math.max(Number(req.query.limit) || 80, 1), 2000);
   const items = listWardrobeItems(id, { status, slot, seasonGroup, occasion, limit: lim });
   const outfitSets = listWardrobeOutfitSets(id, { seasonGroup, occasion });
   const activeOutfit = {};
@@ -4931,11 +4931,25 @@ router.get('/companions/:id/wardrobe/:itemId/image', requireAuth, async (req, re
   if (!item) return err(res, '衣橱单品不存在', 404);
   const kind = req.query.kind === 'tryon' ? 'tryon' : 'source';
   const rawPath = kind === 'tryon' ? item.tryon_image_path : item.source_image_path;
-  const { resolveWardrobeImagePath } = await import('./wardrobe.mjs');
+  const { resolveWardrobeImagePath, resolveWardrobePresetFallbackAsset } = await import('./wardrobe.mjs');
   const safePath = resolveWardrobeImagePath(id, rawPath);
-  if (!safePath) return err(res, '图片不存在', 404);
-  res.setHeader('Cache-Control', 'no-cache');
-  return res.sendFile(path.basename(safePath), { root: path.dirname(safePath) });
+  if (safePath) {
+    res.setHeader('Cache-Control', 'no-cache');
+    return res.sendFile(path.basename(safePath), { root: path.dirname(safePath) });
+  }
+  if (kind === 'source' && item.preset_id) {
+    try {
+      const fallback = await resolveWardrobePresetFallbackAsset(item);
+      if (fallback?.buffer?.length) {
+        res.setHeader('Content-Type', fallback.contentType || 'image/webp');
+        res.setHeader('Cache-Control', 'private, max-age=3600');
+        return res.send(fallback.buffer);
+      }
+    } catch (e) {
+      log('warn', `[API] wardrobe preset image fallback failed item=${itemId}: ${e.message}`);
+    }
+  }
+  return err(res, '图片不存在', 404);
 });
 
 // ─── 衣橱 3D 旋转展示（Veo 360° 环拍 + Flow 视频直传 + .glb 3D 模型）──────────
