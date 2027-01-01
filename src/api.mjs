@@ -199,6 +199,7 @@ import {
   findCurrentCompanionForAccount, consumeQrcodeBindSession, ensureCompanionOwnedByAccount,
   deleteCompanionForAccount, deleteAccountWithData, removeCompanionMemoryArchiveDir,
   deletePhotoFingerprintsByKind,
+  listAlbumPhotosPage, getAlbumPhotoForCompanion,
   getMemoriesV2, patchMemory, softDeleteMemory, archiveMemory, isCompanionOwnedByAccount,
   listCompanionFeedItems, getSurfState,
   listSocialDrafts, getSocialDraftById, updateSocialDraft, listSocialReplyLogs, getSocialAutonomyState,
@@ -5346,6 +5347,179 @@ router.get('/companions/:id/date-mode/image/:fname', requireAuth, async (req, re
     } catch { /* fall through */ }
   }
   return err(res, '图片不存在', 404);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 苏晴网页相册（Phase 2：时间轴 / 分类筛选 / 原图下载 / 同步清理 / 早期旧照纳管）
+// ─────────────────────────────────────────────────────────────────────────────
+
+const ALBUM_CATEGORIES = new Set(['all', 'selfie', 'wardrobe', 'scenery', 'date', 'legacy']);
+
+// GET /api/companions/:id/album
+router.get('/companions/:id/album', requireAuth, async (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+
+  const rawCat = typeof req.query.category === 'string' ? req.query.category.trim().toLowerCase() : 'all';
+  const category = ALBUM_CATEGORIES.has(rawCat) ? rawCat : 'all';
+  const limit = Math.min(Math.max(Math.trunc(Number(req.query.limit) || 60), 1), 120);
+  const offset = Math.max(Math.trunc(Number(req.query.offset) || 0), 0);
+
+  const page = listAlbumPhotosPage({ companionId: id, category, limit, offset });
+  const { classifyAlbumCategory, scanLegacyGeneratedPhotos } = await import('./photo_album.mjs');
+  const { listPoses, listExpressions } = await import('./pose_outfit_library.mjs');
+  const { isR2Configured } = await import('./storage.mjs');
+
+  const poseLabels = new Map(listPoses().map(p => [p.id, p.label]));
+  const exprLabels = new Map(listExpressions().map(e => [e.id, e.label]));
+  const legacyScan = scanLegacyGeneratedPhotos(id);
+
+  const items = page.items.map(row => ({
+    id: row.id,
+    kind: row.kind,
+    category: classifyAlbumCategory(row),
+    is_legacy: String(row.request_id || '').startsWith('legacy:'),
+    source_channel: row.source_channel,
+    generation_status: row.generation_status,
+    degraded_reason: row.degraded_reason || null,
+    pose_id: row.pose_id || null,
+    pose_label: row.pose_id ? (poseLabels.get(row.pose_id) || row.pose_id) : null,
+    expression_id: row.expression_id || null,
+    expression_label: row.expression_id ? (exprLabels.get(row.expression_id) || row.expression_id) : null,
+    shot_mode: row.shot_mode || null,
+    aspect: row.aspect || null,
+    activity: row.activity || null,
+    caption: row.caption || null,
+    width: row.width || null,
+    height: row.height || null,
+    created_at: row.created_at,
+    ready_at: row.ready_at || null,
+    delivered_count: Number(row.delivered_count) || 0,
+    last_delivered_at: row.last_delivered_at || null,
+    has_r2: Boolean(row.r2_key),
+    public_url: row.public_url || null,
+    image_url: `/api/companions/${id}/album/${encodeURIComponent(row.id)}/image`,
+    download_url: `/api/companions/${id}/album/${encodeURIComponent(row.id)}/image?download=1`,
+  }));
+
+  return ok(res, {
+    companion: {
+      id: c.id,
+      name: c.name || '苏晴',
+      avatar_url: c.avatar_url || null,
+    },
+    items,
+    total: page.total,
+    has_more: page.hasMore,
+    counts: page.counts,
+    legacy_status: {
+      total_files: legacyScan.totalFiles,
+      unimported_count: legacyScan.unimportedCount,
+      missing_r2_count: legacyScan.missingR2Count,
+    },
+    r2_configured: isR2Configured(),
+  });
+});
+
+// GET /api/companions/:id/album/:photoId/image
+router.get('/companions/:id/album/:photoId/image', requireAuth, async (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  const photoId = typeof req.params.photoId === 'string' ? req.params.photoId.trim() : '';
+  if (!photoId || photoId.length > 128) return err(res, 'photoId 无效');
+
+  const photo = getAlbumPhotoForCompanion(id, photoId);
+  if (!photo) return err(res, '照片不存在', 404);
+
+  const { readAlbumPhotoBuffer } = await import('./photo_album.mjs');
+  let asset;
+  try {
+    asset = await readAlbumPhotoBuffer(photo);
+  } catch (e) {
+    log('warn', `[API] album image read failed companion=${id} photo=${photoId}: ${e.message}`);
+    return err(res, '图片读取失败', 502);
+  }
+  if (!asset?.buffer?.length) return err(res, '原图文件不存在', 404);
+
+  res.setHeader('Content-Type', asset.contentType || 'image/png');
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  if (req.query.download === '1' || req.query.download === 'true') {
+    const ymd = shanghaiDateKey(new Date(photo.created_at || Date.now()));
+    const extMatch = String(asset.fileName || '').match(/\.(png|jpe?g|webp|gif)$/i);
+    const ext = extMatch
+      ? extMatch[1].toLowerCase()
+      : (asset.contentType === 'image/jpeg' ? 'jpg' : asset.contentType === 'image/webp' ? 'webp' : 'png');
+    const shortId = photo.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12) || 'photo';
+    const downloadName = `suqing_${ymd}_${shortId}.${ext}`;
+    res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
+  }
+  return res.send(asset.buffer);
+});
+
+// POST /api/companions/:id/album/batch-delete
+router.post('/companions/:id/album/batch-delete', requireAuth, async (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  const rawIds = Array.isArray(req.body?.photo_ids) ? req.body.photo_ids : [];
+  const photoIds = [...new Set(rawIds
+    .map(v => (typeof v === 'string' ? v.trim() : ''))
+    .filter(v => v && v.length <= 128))];
+  if (!photoIds.length) return err(res, '请至少选择 1 张照片再删除', 400);
+
+  const { ALBUM_BATCH_DELETE_MAX, deleteAlbumPhotosBatchWithAssets } = await import('./photo_album.mjs');
+  if (photoIds.length > ALBUM_BATCH_DELETE_MAX) {
+    return err(res, `单次最多批量删除 ${ALBUM_BATCH_DELETE_MAX} 张照片，请分批提交`, 400);
+  }
+  const out = await deleteAlbumPhotosBatchWithAssets(id, photoIds);
+  log('info', `[API] album batch delete companion=${id} deleted=${out.deletedCount} partial=${out.cleanupPartial}`);
+  return ok(res, {
+    deleted_count: out.deletedCount,
+    deleted_ids: out.deletedIds,
+    failed_local_count: out.failedLocalCount,
+    failed_r2_count: out.failedR2Count,
+    preserved_shared_count: out.preservedSharedCount,
+    cleanup_partial: out.cleanupPartial,
+  });
+});
+
+// POST /api/companions/:id/album/import-legacy
+router.post('/companions/:id/album/import-legacy', requireAuth, async (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+
+  const { importLegacyGeneratedPhotos } = await import('./photo_album.mjs');
+  const out = await importLegacyGeneratedPhotos(id, { uploadToR2: true });
+  log('info', `[API] album import legacy companion=${id} scanned=${out.scanned} imported=${out.imported} backfilled=${out.backfilled} r2=${out.r2Uploaded}`);
+  return ok(res, {
+    scanned: out.scanned,
+    imported: out.imported,
+    backfilled: out.backfilled,
+    skipped: out.skipped,
+    failed: out.failed,
+    r2_uploaded: out.r2Uploaded,
+  });
+});
+
+// DELETE /api/companions/:id/album/:photoId
+router.delete('/companions/:id/album/:photoId', requireAuth, async (req, res) => {
+  const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
+  const c = requireOwnedCompanion(req, res, id); if (!c) return;
+  const photoId = typeof req.params.photoId === 'string' ? req.params.photoId.trim() : '';
+  if (!photoId || photoId.length > 128) return err(res, 'photoId 无效');
+
+  const { deleteAlbumPhotoWithAssets } = await import('./photo_album.mjs');
+  const out = await deleteAlbumPhotoWithAssets(id, photoId);
+  if (!out) return err(res, '照片不存在', 404);
+  log('info', `[API] album photo deleted companion=${id} photo=${photoId} local=${out.localStatus} r2=${out.r2Status}`);
+  return ok(res, {
+    deleted: true,
+    photo_id: photoId,
+    deleted_local: out.deletedLocal,
+    deleted_r2: out.deletedR2,
+    local_status: out.localStatus,
+    r2_status: out.r2Status,
+    cleanup_partial: out.cleanupPartial,
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

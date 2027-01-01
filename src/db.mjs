@@ -733,6 +733,311 @@ export function deleteCompanionAlbum(companionId, cleaned = {}) {
   return assets.flatMap(row => [row.file_path, row.r2_key && `r2://${row.r2_key}`]).filter(Boolean);
 }
 
+const ALBUM_CATEGORY_SQL = Object.freeze({
+  all: '1=1',
+  selfie: "kind = 'selfie' AND request_id NOT LIKE 'legacy:%'",
+  wardrobe: "kind IN ('wardrobe_tryon','today_ootd','delivery_unbox') AND request_id NOT LIKE 'legacy:%'",
+  scenery: "kind = 'scenery' AND request_id NOT LIKE 'legacy:%'",
+  date: "kind = 'date_photo' AND request_id NOT LIKE 'legacy:%'",
+  legacy: "request_id LIKE 'legacy:%'",
+});
+const VALID_ALBUM_KINDS = new Set(['selfie', 'scenery', 'wardrobe_tryon', 'today_ootd', 'delivery_unbox', 'date_photo']);
+
+export function listAlbumPhotosPage({ companionId, category = 'all', limit = 60, offset = 0 } = {}) {
+  const db = getDb();
+  const safeCategory = Object.hasOwn(ALBUM_CATEGORY_SQL, category) ? category : 'all';
+  const safeLimit = Math.min(Math.max(Math.trunc(Number(limit) || 60), 1), 120);
+  const safeOffset = Math.max(Math.trunc(Number(offset) || 0), 0);
+  const catClause = ALBUM_CATEGORY_SQL[safeCategory];
+
+  const items = db.prepare(`
+    SELECT p.*,
+      (SELECT COUNT(*) FROM companion_photo_deliveries d WHERE d.photo_id = p.id AND d.status = 'accepted') AS delivered_count,
+      (SELECT MAX(d.accepted_at) FROM companion_photo_deliveries d WHERE d.photo_id = p.id AND d.status = 'accepted') AS last_delivered_at
+    FROM companion_photo_album p
+    WHERE p.companion_id = ? AND p.generation_status IN ('ready','degraded_ready') AND (${catClause})
+    ORDER BY p.created_at DESC, p.rowid DESC
+    LIMIT ? OFFSET ?
+  `).all(companionId, safeLimit, safeOffset);
+
+  const countRow = db.prepare(`
+    SELECT
+      COUNT(*) AS all_count,
+      COALESCE(SUM(CASE WHEN kind = 'selfie' AND request_id NOT LIKE 'legacy:%' THEN 1 ELSE 0 END), 0) AS selfie_count,
+      COALESCE(SUM(CASE WHEN kind IN ('wardrobe_tryon','today_ootd','delivery_unbox') AND request_id NOT LIKE 'legacy:%' THEN 1 ELSE 0 END), 0) AS wardrobe_count,
+      COALESCE(SUM(CASE WHEN kind = 'scenery' AND request_id NOT LIKE 'legacy:%' THEN 1 ELSE 0 END), 0) AS scenery_count,
+      COALESCE(SUM(CASE WHEN kind = 'date_photo' AND request_id NOT LIKE 'legacy:%' THEN 1 ELSE 0 END), 0) AS date_count,
+      COALESCE(SUM(CASE WHEN request_id LIKE 'legacy:%' THEN 1 ELSE 0 END), 0) AS legacy_count
+    FROM companion_photo_album
+    WHERE companion_id = ? AND generation_status IN ('ready','degraded_ready')
+  `).get(companionId) || {};
+
+  const counts = {
+    all: Number(countRow.all_count) || 0,
+    selfie: Number(countRow.selfie_count) || 0,
+    wardrobe: Number(countRow.wardrobe_count) || 0,
+    scenery: Number(countRow.scenery_count) || 0,
+    date: Number(countRow.date_count) || 0,
+    legacy: Number(countRow.legacy_count) || 0,
+  };
+  const total = counts[safeCategory] ?? counts.all;
+  return {
+    items,
+    total,
+    counts,
+    hasMore: safeOffset + items.length < total,
+  };
+}
+
+export function getAlbumPhotoForCompanion(companionId, photoId) {
+  if (!companionId || !photoId) return null;
+  return getDb().prepare(`
+    SELECT p.*,
+      (SELECT COUNT(*) FROM companion_photo_deliveries d WHERE d.photo_id = p.id AND d.status = 'accepted') AS delivered_count,
+      (SELECT MAX(d.accepted_at) FROM companion_photo_deliveries d WHERE d.photo_id = p.id AND d.status = 'accepted') AS last_delivered_at
+    FROM companion_photo_album p
+    WHERE p.companion_id = ? AND p.id = ?
+  `).get(companionId, String(photoId)) || null;
+}
+
+export function listAlbumFileAndR2Index(companionId) {
+  if (!companionId) return [];
+  return getDb().prepare(`
+    SELECT id, request_id, file_path, r2_key, generation_status
+    FROM companion_photo_album
+    WHERE companion_id = ?
+  `).all(companionId);
+}
+
+export function findAlbumPhotoByLegacyKey(companionId, requestId, filePath = null) {
+  if (!companionId || !requestId) return null;
+  return getDb().prepare(`
+    SELECT * FROM companion_photo_album
+    WHERE companion_id = ? AND (request_id = ? OR (? IS NOT NULL AND file_path = ?))
+    LIMIT 1
+  `).get(companionId, requestId, filePath || null, filePath || null) || null;
+}
+
+const ALBUM_DELETED_LEGACY_MAX = 2000;
+
+export function getDeletedLegacyPhotoNames(companionId) {
+  if (!companionId) return new Set();
+  try {
+    const row = getDb().prepare('SELECT value FROM app_settings WHERE key = ?')
+      .get(`album_deleted_legacy:${companionId}`);
+    if (!row?.value) return new Set();
+    const parsed = JSON.parse(row.value);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.map(v => (typeof v === 'string' ? path.basename(v.trim()) : '')).filter(Boolean));
+  } catch {
+    return new Set();
+  }
+}
+
+function recordDeletedLegacyPhotoNames(db, companionId, names = []) {
+  const incoming = names
+    .map(v => (typeof v === 'string' ? path.basename(v.trim()) : ''))
+    .filter(Boolean);
+  if (!companionId || !incoming.length) return;
+  const key = `album_deleted_legacy:${companionId}`;
+  let current = [];
+  try {
+    const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key);
+    if (row?.value) {
+      const parsed = JSON.parse(row.value);
+      if (Array.isArray(parsed)) {
+        current = parsed.map(v => (typeof v === 'string' ? path.basename(v.trim()) : '')).filter(Boolean);
+      }
+    }
+  } catch {
+    current = [];
+  }
+  const seen = new Set(current);
+  let changed = false;
+  for (const name of incoming) {
+    if (!seen.has(name)) {
+      seen.add(name);
+      current.push(name);
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  const capped = current.length > ALBUM_DELETED_LEGACY_MAX ? current.slice(-ALBUM_DELETED_LEGACY_MAX) : current;
+  db.prepare(`
+    INSERT INTO app_settings (key, value, value_type, secret, updated_at)
+    VALUES (?, ?, 'json', 0, CURRENT_TIMESTAMP)
+    ON CONFLICT(key) DO UPDATE SET
+      value = excluded.value,
+      value_type = 'json',
+      secret = 0,
+      updated_at = CURRENT_TIMESTAMP
+  `).run(key, JSON.stringify(capped));
+}
+
+export function backfillLegacyAlbumPhotoR2({
+  companionId, photoId, r2Key, publicUrl = null, width = null, height = null, aspect = null, shotMode = null,
+}) {
+  if (!companionId || !photoId || !r2Key) return null;
+  return getDb().prepare(`
+    UPDATE companion_photo_album
+    SET r2_key = ?,
+        public_url = COALESCE(?, public_url),
+        width = COALESCE(width, ?),
+        height = COALESCE(height, ?),
+        aspect = COALESCE(aspect, ?),
+        shot_mode = COALESCE(shot_mode, ?),
+        updated_at = ?
+    WHERE id = ? AND companion_id = ? AND (r2_key IS NULL OR r2_key = '')
+    RETURNING *
+  `).get(r2Key, publicUrl || null, width ?? null, height ?? null, aspect || null, shotMode || null, Date.now(), String(photoId), companionId) || null;
+}
+
+export function hasAnyAlbumPhotoByR2Key(companionId, r2Key) {
+  if (!companionId || !r2Key) return false;
+  return !!getDb().prepare(
+    'SELECT 1 FROM companion_photo_album WHERE companion_id = ? AND r2_key = ? LIMIT 1'
+  ).get(companionId, String(r2Key));
+}
+
+export function upsertLegacyAlbumPhoto({
+  companionId, fileName, filePath, kind = 'selfie', r2Key = null, publicUrl = null,
+  width = null, height = null, aspect = null, shotMode = null, activity = null, caption = null,
+  createdAt = Date.now(),
+}) {
+  const db = getDb();
+  const requestId = `legacy:${fileName}`;
+  const safeKind = VALID_ALBUM_KINDS.has(kind) ? kind : 'selfie';
+  const safeCreatedAt = Number.isFinite(Number(createdAt)) ? Number(createdAt) : Date.now();
+  const now = Date.now();
+
+  return db.transaction(() => {
+    const existing = findAlbumPhotoByLegacyKey(companionId, requestId, filePath);
+    if (existing) {
+      if (!existing.r2_key && r2Key) {
+        const updated = db.prepare(`
+          UPDATE companion_photo_album
+          SET r2_key = ?,
+              public_url = COALESCE(?, public_url),
+              width = COALESCE(width, ?),
+              height = COALESCE(height, ?),
+              aspect = COALESCE(aspect, ?),
+              shot_mode = COALESCE(shot_mode, ?),
+              updated_at = ?
+          WHERE id = ? AND companion_id = ?
+          RETURNING *
+        `).get(r2Key, publicUrl || null, width ?? null, height ?? null, aspect || null, shotMode || null, now, existing.id, companionId);
+        return { status: 'backfilled', photo: updated };
+      }
+      return { status: 'skipped', photo: existing };
+    }
+
+    const id = crypto.randomUUID();
+    const inserted = db.prepare(`
+      INSERT INTO companion_photo_album (
+        id, companion_id, recipient_id, bot_id, source_channel, trigger_message_id, request_id,
+        revision, is_superseded, auto_send, generation_status, kind, combo_key, item_ids_json,
+        pose_id, expression_id, shot_mode, aspect, activity, caption, prompt_summary,
+        file_path, r2_key, public_url, width, height, created_at, ready_at, updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      RETURNING *
+    `).get(
+      id, companionId, '', '', 'web', null, requestId,
+      1, 0, 0, 'ready', safeKind, null, '[]',
+      null, null, shotMode || null, aspect || null, activity || null, caption || null, null,
+      filePath, r2Key || null, publicUrl || null, width ?? null, height ?? null,
+      safeCreatedAt, safeCreatedAt, now,
+    );
+    return { status: 'imported', photo: inserted };
+  })();
+}
+
+export function deleteAlbumPhotoById(companionId, photoId) {
+  if (!companionId || !photoId) return null;
+  const db = getDb();
+  const idStr = String(photoId);
+  return db.transaction(() => {
+    const row = db.prepare('SELECT * FROM companion_photo_album WHERE companion_id = ? AND id = ?').get(companionId, idStr);
+    if (!row) return null;
+
+    let sharedLocal = false;
+    let localPathToDelete = row.file_path || null;
+    if (localPathToDelete) {
+      const otherAlbumFile = db.prepare(
+        'SELECT 1 FROM companion_photo_album WHERE companion_id = ? AND id <> ? AND file_path = ? LIMIT 1'
+      ).get(companionId, idStr, localPathToDelete);
+      const wardrobeSourceFile = db.prepare(
+        'SELECT 1 FROM companion_wardrobe WHERE companion_id = ? AND source_image_path = ? LIMIT 1'
+      ).get(companionId, localPathToDelete);
+      if (otherAlbumFile || wardrobeSourceFile) {
+        sharedLocal = true;
+        localPathToDelete = null;
+      }
+    }
+
+    let sharedR2 = false;
+    let r2KeyToDelete = row.r2_key || null;
+    if (r2KeyToDelete) {
+      const otherAlbumR2 = db.prepare(
+        'SELECT 1 FROM companion_photo_album WHERE companion_id = ? AND id <> ? AND r2_key = ? LIMIT 1'
+      ).get(companionId, idStr, r2KeyToDelete);
+      const wardrobeSourceR2 = db.prepare(
+        `SELECT 1 FROM companion_wardrobe
+         WHERE companion_id = ?
+           AND ((? IS NOT NULL AND source_public_url = ?) OR instr(COALESCE(source_public_url, ''), ?) > 0)
+         LIMIT 1`
+      ).get(companionId, row.public_url || null, row.public_url || null, r2KeyToDelete);
+      if (otherAlbumR2 || wardrobeSourceR2) {
+        sharedR2 = true;
+        r2KeyToDelete = null;
+      }
+    }
+
+    if (row.file_path || row.public_url) {
+      const fp = row.file_path || null;
+      const pub = row.public_url || null;
+      db.prepare(`
+        UPDATE companion_wardrobe
+        SET tryon_image_path = CASE WHEN ? IS NOT NULL AND tryon_image_path = ? THEN NULL ELSE tryon_image_path END,
+            tryon_public_url = CASE WHEN ? IS NOT NULL AND tryon_public_url = ? THEN NULL ELSE tryon_public_url END,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE companion_id = ?
+          AND ((? IS NOT NULL AND tryon_image_path = ?) OR (? IS NOT NULL AND tryon_public_url = ?))
+      `).run(fp, fp, pub, pub, companionId, fp, fp, pub, pub);
+
+      db.prepare(`
+        UPDATE companion_wardrobe_sets
+        SET cover_image_path = CASE WHEN ? IS NOT NULL AND cover_image_path = ? THEN NULL ELSE cover_image_path END,
+            cover_public_url = CASE WHEN ? IS NOT NULL AND cover_public_url = ? THEN NULL ELSE cover_public_url END,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE companion_id = ?
+          AND ((? IS NOT NULL AND cover_image_path = ?) OR (? IS NOT NULL AND cover_public_url = ?))
+      `).run(fp, fp, pub, pub, companionId, fp, fp, pub, pub);
+    }
+
+    db.prepare(`
+      DELETE FROM companion_photo_fingerprints
+      WHERE companion_id = ? AND (photo_id = ? OR (? IS NOT NULL AND file_path = ?))
+    `).run(companionId, idStr, row.file_path || null, row.file_path || null);
+
+    if (row.file_path) {
+      db.prepare(`
+        DELETE FROM companion_photo_fingerprint_sources
+        WHERE companion_id = ? AND file_path = ?
+      `).run(companionId, row.file_path);
+    }
+
+    if (String(row.request_id || '').startsWith('legacy:')) {
+      recordDeletedLegacyPhotoNames(db, companionId, [
+        row.request_id.slice('legacy:'.length),
+        row.file_path ? path.basename(row.file_path) : '',
+      ]);
+    }
+
+    db.prepare('DELETE FROM companion_photo_album WHERE companion_id = ? AND id = ?').run(companionId, idStr);
+    return { photo: row, localPathToDelete, r2KeyToDelete, sharedLocal, sharedR2 };
+  })();
+}
+
 // ─── v1.21.2 PR-D: 照片尺寸流水（比例防回归——'1:1 错了大半个月才被肉眼发现，
 // 下次要自己跳出来'）。arc-digest 读它出各机位比例分布。───────────────────────
 function migratePhotoLog() {
@@ -770,7 +1075,7 @@ export function listPhotoLogs(companionId, { limit = 1000 } = {}) {
   try {
     migratePhotoLog();
     return getDb().prepare(`
-      SELECT file, shot_mode, category, width, height, created_at
+      SELECT file, shot_mode, aspect, category, width, height, created_at
       FROM companion_photo_log
       WHERE companion_id = ?
       ORDER BY created_at DESC, id DESC

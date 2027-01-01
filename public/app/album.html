@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <script>(function(){try{var p=localStorage.getItem('xiyu_theme')||'auto';var d=p==='dark'||(p==='auto'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.setAttribute('data-theme',d?'dark':'light');}catch(e){}})();</script>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#FFB6D9" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0F0F12" media="(prefers-color-scheme: dark)" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>她的相册 · 溪语AI</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+  <link rel="icon" type="image/png" sizes="64x64" href="/favicon-64.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+  <link rel="stylesheet" href="/app/tailwind.css?v=36" />
+  <link rel="stylesheet" href="/app/glass.css?v=36" />
+  <link rel="stylesheet" href="/app/album.css?v=1" />
+  <script src="/app/theme.js" defer></script>
+  <script src="/app/album.js?v=1" defer></script>
+</head>
+<body class="min-h-screen bg-cloud font-sans text-ink antialiased album-body">
+  <a href="#album-main" class="skip-link">跳到相册内容</a>
+
+  <!-- 顶部半透明黏性导航栏 -->
+  <header class="album-header sticky top-0 z-30">
+    <div class="album-header-inner">
+      <div class="album-header-left">
+        <a href="/app/dashboard.html" class="album-back-link">← 返回控制台</a>
+        <span class="album-divider">/</span>
+        <h1 class="album-title">📸 她的相册</h1>
+        <span id="album-companion-name" class="album-name-pill">苏晴</span>
+        <span id="album-total-pill" class="album-count-pill">0 张</span>
+      </div>
+
+      <div class="album-header-right">
+        <button id="btn-import-legacy" type="button" class="album-accent-btn hidden" title="将早期未入库的本地照片纳管到时间轴并补传 Cloudflare R2">
+          📥 纳管早期旧照
+        </button>
+
+        <div class="album-seg album-density-seg" role="group" aria-label="网格密度">
+          <button type="button" data-density="comfortable" class="album-seg-btn active">舒适</button>
+          <button type="button" data-density="compact" class="album-seg-btn">紧凑</button>
+        </div>
+
+        <button id="btn-toggle-select" type="button" class="album-top-btn">☑️ 多选</button>
+        <a href="/app/wardrobe.html" class="album-top-btn" title="前往赛博沉浸试衣间">🪞 试衣间</a>
+        <button id="btn-refresh" type="button" class="album-icon-btn" title="刷新相册" aria-label="刷新相册">↻</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="album-main" class="album-main">
+    <!-- 分类筛选栏与状态反馈 -->
+    <section class="album-toolbar" aria-label="照片分类筛选">
+      <div id="album-category-bar" class="album-seg album-cat-bar" role="tablist" aria-label="相册分类">
+        <button type="button" role="tab" aria-selected="true" data-cat="all" class="album-seg-btn active">
+          全部 <span class="album-tab-badge" data-badge="all">0</span>
+        </button>
+        <button type="button" role="tab" aria-selected="false" data-cat="selfie" class="album-seg-btn">
+          🤳 自拍 <span class="album-tab-badge" data-badge="selfie">0</span>
+        </button>
+        <button type="button" role="tab" aria-selected="false" data-cat="wardrobe" class="album-seg-btn">
+          👗 穿搭试穿 <span class="album-tab-badge" data-badge="wardrobe">0</span>
+        </button>
+        <button type="button" role="tab" aria-selected="false" data-cat="scenery" class="album-seg-btn">
+          🌄 风景 <span class="album-tab-badge" data-badge="scenery">0</span>
+        </button>
+        <button type="button" role="tab" aria-selected="false" data-cat="date" class="album-seg-btn">
+          💑 约会合影 <span class="album-tab-badge" data-badge="date">0</span>
+        </button>
+        <button type="button" role="tab" aria-selected="false" data-cat="legacy" class="album-seg-btn">
+          🎞️ 早期旧照 <span class="album-tab-badge" data-badge="legacy">0</span>
+        </button>
+      </div>
+
+      <div id="album-status-msg" class="album-status-msg hidden" role="status" aria-live="polite"></div>
+    </section>
+
+    <!-- 加载骨架 -->
+    <div id="album-loading" class="album-card album-empty-card">
+      <div class="album-spinner" aria-hidden="true"></div>
+      <p class="album-empty-sub">正在整理相册时间轴…</p>
+    </div>
+
+    <!-- 未绑定伴侣 -->
+    <div id="album-no-companion" class="hidden album-card album-empty-card">
+      <div class="album-empty-icon">📸</div>
+      <p class="album-empty-title">还没有绑定伴侣角色</p>
+      <p class="album-empty-sub">先在控制台创建或绑定你的伴侣，她的每张自拍、穿搭与合影都会自动收藏到这里。</p>
+      <a href="/app/dashboard.html" class="album-primary-btn">返回控制台</a>
+    </div>
+
+    <!-- 空相册 / 空分类 -->
+    <div id="album-empty" class="hidden album-card album-empty-card">
+      <div class="album-empty-icon" id="album-empty-icon">🎞️</div>
+      <p class="album-empty-title" id="album-empty-title">这一分类暂时还没有照片</p>
+      <p class="album-empty-sub" id="album-empty-sub">在微信和她聊天要照片、去赛博试衣间换装，或者点击上方纳管早期旧照即可充实相册。</p>
+      <div id="album-empty-actions" class="album-empty-actions"></div>
+    </div>
+
+    <!-- 时间轴瀑布流容器 -->
+    <div id="album-timeline" class="album-timeline"></div>
+
+    <!-- 分页加载更多 -->
+    <div id="album-load-more-wrap" class="hidden album-load-more-wrap">
+      <button id="btn-load-more" type="button" class="album-ghost-btn">加载更多照片</button>
+    </div>
+  </main>
+
+  <!-- 多选模式底部悬浮操作栏 -->
+  <div id="album-batch-bar" class="album-batch-bar hidden" role="region" aria-label="批量操作">
+    <span id="album-batch-count" class="album-batch-count">已选 0 张</span>
+    <div class="album-batch-actions">
+      <button id="btn-select-all" type="button" class="album-ghost-btn">全选已加载</button>
+      <button id="btn-clear-select" type="button" class="album-ghost-btn">清空</button>
+      <button id="btn-batch-delete" type="button" class="album-danger-btn" disabled>🗑️ 批量删除</button>
+      <button id="btn-exit-select" type="button" class="album-ghost-btn">完成</button>
+    </div>
+  </div>
+
+  <!-- 全屏灯箱大图 + 信息抽屉 -->
+  <div id="album-lightbox" class="album-lightbox hidden" role="dialog" aria-modal="true" aria-label="照片大图预览">
+    <div class="album-lb-topbar">
+      <div class="album-lb-title-group">
+        <span id="lb-cat-pill" class="album-lb-pill">自拍</span>
+        <span id="lb-date-label" class="album-lb-date"></span>
+        <span id="lb-caption-label" class="album-lb-caption"></span>
+      </div>
+      <div class="album-lb-actions">
+        <button id="btn-lb-info" type="button" class="album-lb-btn" aria-pressed="true" title="切换照片详情">ⓘ 详情</button>
+        <button id="btn-lb-download" type="button" class="album-lb-btn">⬇️ 下载原图</button>
+        <button id="btn-lb-delete" type="button" class="album-lb-btn is-danger">🗑️ 删除</button>
+        <button id="btn-lb-close" type="button" class="album-lb-close" aria-label="关闭大图">✕</button>
+      </div>
+    </div>
+
+    <div class="album-lb-body">
+      <div class="album-lb-stage">
+        <button id="btn-lb-prev" type="button" class="album-lb-nav is-prev" aria-label="上一张">‹</button>
+        <div class="album-lb-img-wrap">
+          <img id="lb-img" class="album-lb-img" alt="相册原图预览" />
+        </div>
+        <button id="btn-lb-next" type="button" class="album-lb-nav is-next" aria-label="下一张">›</button>
+      </div>
+
+      <aside id="lb-inspector" class="album-lb-inspector" aria-label="照片详情">
+        <h2 class="album-inspector-heading">照片信息</h2>
+        <dl id="lb-meta-list" class="album-meta-list"></dl>
+      </aside>
+    </div>
+  </div>
+
+  <!-- 删除确认弹窗 -->
+  <div id="album-confirm-modal" class="album-modal hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="album-modal-card">
+      <h2 id="confirm-title" class="album-modal-title">确认彻底删除？</h2>
+      <p id="confirm-desc" class="album-modal-desc">
+        删除后将同步清理相册记录、本地原图文件与 Cloudflare R2 对象（衣橱单品源图不受影响），且无法恢复。
+      </p>
+      <div class="album-modal-actions">
+        <button id="btn-confirm-cancel" type="button" class="album-ghost-btn">取消</button>
+        <button id="btn-confirm-ok" type="button" class="album-danger-btn">确认彻底删除</button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
