@@ -2,6 +2,9 @@
 import { readFile } from 'node:fs/promises';
 import { getAppSetting, getDb, setAppSetting } from '../db.mjs';
 import { log } from '../logger.mjs';
+import { assertSafeOutboundUrl, validateOutboundHostDns } from '../security/netguard.mjs';
+
+const NATIVE_FETCH = globalThis.fetch;
 export const CUSTOM_CAPABILITIES = ['vision', 'asr', 'tts', 'image', 'embedding'];
 export function readProviderSetting(key) {
   const stored = getAppSetting(key);
@@ -64,14 +67,35 @@ function customRequestError(capability, { httpStatus = null, isTimeout = false, 
   });
 }
 
-async function post(capability, endpoint, build, { signal, timeoutMs = 30_000, configOverride = null } = {}) {
+async function post(capability, endpoint, build, {
+  signal,
+  timeoutMs = 30_000,
+  configOverride = null,
+  enforceSafePublicUrl = Boolean(configOverride),
+  dnsLookup = null,
+} = {}) {
   const config = configOverride ? validateCustomConfig(configOverride) : customConfig(capability);
+  const parsedUrl = new URL(config.baseURL);
+  const host = parsedUrl.hostname.toLowerCase();
+  if (host === '169.254.169.254' || host === 'metadata.google.internal' || host === '100.100.100.200') {
+    throw new Error('Base URL 禁止访问云元数据地址');
+  }
+  if (enforceSafePublicUrl) {
+    assertSafeOutboundUrl(config.baseURL, { allowHttp: false, allowLoopback: false });
+    if (globalThis.fetch === NATIVE_FETCH || dnsLookup) {
+      await validateOutboundHostDns(config.baseURL, {
+        allowLoopback: false,
+        lookup: dnsLookup,
+      });
+    }
+  }
   const body = build(config);
   const headers = { Authorization: `Bearer ${config.apiKey}` };
   if (!(body instanceof FormData)) headers['Content-Type'] = 'application/json';
   try {
     const response = await fetch(`${config.baseURL}${endpoint}`, {
       method: 'POST', headers, body: body instanceof FormData ? body : JSON.stringify(body),
+      redirect: 'error',
       signal: signal || AbortSignal.timeout(timeoutMs),
     });
     if (response.ok) return response;

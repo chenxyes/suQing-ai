@@ -1637,6 +1637,9 @@ async function resolveWardrobeItemReferenceDataUrl(item) {
 
 export function getWardrobeTryonItems(companionId, item, composeWithWearing = true) {
   const targetSlot = normalizeWardrobeSlot(item.slot, item.category, item.name);
+  if (targetSlot === 'full_outfit' || isFullOutfitItem(item)) {
+    return [item];
+  }
 
   const combo = [item];
   if (composeWithWearing) {
@@ -1645,6 +1648,9 @@ export function getWardrobeTryonItems(companionId, item, composeWithWearing = tr
       for (const w of wearing) {
         if (w.id === item.id) continue;
         const wSlot = normalizeWardrobeSlot(w.slot, w.category, w.name);
+        if (wSlot === 'full_outfit' || isFullOutfitItem(w)) continue;
+        if (targetSlot === 'dress' && (wSlot === 'top' || wSlot === 'bottom' || wSlot === 'dress')) continue;
+        if ((targetSlot === 'top' || targetSlot === 'bottom') && wSlot === 'dress') continue;
         if (wSlot !== targetSlot || WARDROBE_MULTI_EQUIP_LIMITS[wSlot]) combo.push(w);
       }
     } catch { /* fail-open */ }

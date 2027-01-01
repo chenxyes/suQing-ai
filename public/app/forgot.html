@@ -32,9 +32,9 @@
     @keyframes spin { to { transform: rotate(360deg); } }
     .auth-card { backdrop-filter: blur(20px); background: rgba(255,255,255,0.85); }
   </style>
-  <!-- v1.10.10: Cloudflare Turnstile（找回密码发码同样需要人机验证） -->
-  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+  <!-- v1.10.10: Cloudflare Turnstile（根据 /api/auth/config 动态加载） -->
   <script>
+    window.__xiyuTurnstileEnabled = false;
     window.__xiyuTurnstileToken = null;
     function onTurnstileSuccess(token) {
       window.__xiyuTurnstileToken = token || null;
@@ -116,13 +116,8 @@
                 <span class="sm:hidden">发送</span>
               </button>
             </div>
-            <!-- v1.10.10: Turnstile 人机验证 -->
-            <div class="cf-turnstile mt-3"
-                 data-sitekey="0x4AAAAAADel_tofOpGBNdg4"
-                 data-theme="light" data-size="flexible"
-                 data-callback="onTurnstileSuccess"
-                 data-error-callback="onTurnstileError"
-                 data-expired-callback="onTurnstileExpired"></div>
+            <!-- v1.10.10: Turnstile 人机验证（动态下发） -->
+            <div id="turnstile-wrap" class="hidden mt-3"></div>
             <p id="turnstile-hint" class="hidden mt-1 text-[12px] text-red-500 font-medium">请先完成人机验证</p>
           </div>
 
@@ -207,15 +202,44 @@
       lucide.createIcons({ attrs: { 'stroke-width': 1.8, 'aria-hidden': 'true' } });
     }
 
+    const turnstileConfigReady = (async () => {
+      try {
+        const res = await fetch('/api/auth/config');
+        const json = await res.json().catch(() => null);
+        const cfg = json?.data;
+        if (cfg?.turnstile_enabled && cfg?.turnstile_site_key) {
+          window.__xiyuTurnstileEnabled = true;
+          const wrap = document.getElementById('turnstile-wrap');
+          if (wrap) {
+            const widget = document.createElement('div');
+            widget.className = 'cf-turnstile';
+            widget.setAttribute('data-sitekey', cfg.turnstile_site_key);
+            widget.setAttribute('data-theme', 'light');
+            widget.setAttribute('data-size', 'flexible');
+            widget.setAttribute('data-callback', 'onTurnstileSuccess');
+            widget.setAttribute('data-error-callback', 'onTurnstileError');
+            widget.setAttribute('data-expired-callback', 'onTurnstileExpired');
+            wrap.appendChild(widget);
+            wrap.classList.remove('hidden');
+            const s = document.createElement('script');
+            s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
+            s.async = true;
+            s.defer = true;
+            document.head.appendChild(s);
+          }
+        }
+      } catch {}
+    })();
+
     let cooldownTimer = null;
     btnSendCode.addEventListener('click', async () => {
       const email = form.email.value.trim();
       if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         return showMsg('请先填写正确的邮箱地址', 'error');
       }
-      // v1.10.10: Turnstile 前置（后端 send-code 配了 secret 后会校验所有发码请求）
-      const tsToken = window.__xiyuTurnstileToken;
-      if (!tsToken) {
+      await turnstileConfigReady;
+      const tsToken = window.__xiyuTurnstileToken || '';
+      if (window.__xiyuTurnstileEnabled && !tsToken) {
         const hint = document.getElementById('turnstile-hint');
         if (hint) hint.classList.remove('hidden');
         return showMsg('请先完成下方人机验证', 'error');

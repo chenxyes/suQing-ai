@@ -21,7 +21,7 @@ import { log } from './logger.mjs';
 export function buildOpenLoopsHint(companionId) {
   try {
     const today = shanghaiDateKey();
-    const loops = listOpenLoops(companionId, { status: 'open', limit: 20 })
+    const loops = listOpenLoops(companionId, { status: 'open', limit: 20, loopKinds: ['appointment', 'user_said'], respectBarrier: true })
       .filter(l => !l.due_at || l.due_at.slice(0,10) >= today);
     if (!loops.length) return '';
     // appointment（你俩的约定）置顶，其余保持 listOpenLoops 既有排序(emotional_weight/due_at)

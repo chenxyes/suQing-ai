@@ -768,12 +768,14 @@ export async function decideSuQingOutfitAndPose(companion, {
         const validExpr = typeof parsed.expression_id === 'string' && getExpressionById(parsed.expression_id)
           ? parsed.expression_id
           : null;
-        if ((parsed.source === 'set' && parsedSetId) || validIds.length > 0 || validPreset || parsedSetId) {
-          const useSet = Boolean(parsedSetId && (parsed.source === 'set' || (!validIds.length && !validPreset)));
+        const useSet = Boolean(parsedSetId && (parsed.source === 'set' || (!validIds.length && !validPreset)));
+        const usePreset = Boolean(!useSet && validPreset && (parsed.source === 'preset' || !validIds.length));
+        const useWardrobe = Boolean(!useSet && !usePreset && validIds.length > 0);
+        if (useSet || usePreset || useWardrobe) {
           decision = {
             chosenSetId: useSet ? parsedSetId : null,
-            chosenWardrobeIds: (!useSet && parsed.source !== 'preset') ? validIds : [],
-            chosenPresetId: (!useSet && (parsed.source === 'preset' || !validIds.length)) ? validPreset : null,
+            chosenWardrobeIds: useWardrobe ? validIds : [],
+            chosenPresetId: usePreset ? validPreset : null,
             poseId: validPose || posePool[0]?.id || null,
             expressionId: validExpr || null,
             note: String(parsed.stylist_note || '').trim().slice(0, 120),
@@ -784,6 +786,81 @@ export async function decideSuQingOutfitAndPose(companion, {
       log('warn', `[WardrobeStylist] LLM 自主搭配降级本地策略 companion=${companion.id}: ${e.message}`);
     }
   }
+
+  const applyDecision = async (candDecision) => {
+    let items = [];
+    let outfitSet = null;
+    if (candDecision.chosenSetId) {
+      const wornSetRes = wearWardrobeOutfitSet(companion.id, candDecision.chosenSetId);
+      if (wornSetRes?.items?.length) {
+        outfitSet = wornSetRes.set;
+        items = wornSetRes.items;
+      }
+    } else if (candDecision.chosenPresetId) {
+      const preset = getOutfitPresetById(candDecision.chosenPresetId);
+      if (preset) {
+        const existing = findWardrobeItemByPreset(companion.id, preset);
+        if (existing) {
+          const worn = wearWardrobeItem(companion.id, existing.id, { replaceAllWearing: true });
+          if (worn) items = [worn];
+        } else {
+          let sourceImagePath = null;
+          if (preset.imageRef) {
+            try {
+              const asset = await readAssetBuffer(preset.imageRef);
+              if (asset?.buffer?.length) {
+                sourceImagePath = saveWardrobeProductImage(companion.id, asset.buffer, asset.contentType || 'image/jpeg');
+              }
+            } catch { /* non-blocking */ }
+          }
+          const created = createWardrobeItem({
+            companionId: companion.id,
+            slot: preset.slot,
+            category: preset.category,
+            name: preset.name,
+            color: preset.color,
+            material: preset.material,
+            styleTags: preset.styleTags,
+            visualPrompt: preset.visualPrompt,
+            sourceImagePath,
+            sourcePublicUrl: preset.publicUrl || null,
+            presetId: preset.id,
+            giftedBy: 'self',
+            giftedNote: `${companion.name || '苏晴'}自己挑的今日穿搭`,
+            status: 'wearing',
+            replaceAllWearing: true,
+          });
+          items = [created];
+        }
+      }
+    } else if (candDecision.chosenWardrobeIds.length > 0) {
+      const bySlot = new Map();
+      for (const wid of candDecision.chosenWardrobeIds) {
+        const found = wardrobeItems.find(w => w.id === wid);
+        if (found) bySlot.set(normalizeWardrobeSlot(found.slot, found.category, found.name), found);
+      }
+      const rawPicked = [...bySlot.values()];
+      const fullPick = rawPicked.find(isFullOutfitItem);
+      let picked;
+      if (fullPick) {
+        picked = [fullPick];
+      } else if (bySlot.has('dress')) {
+        picked = rawPicked.filter((it) => {
+          const s = normalizeWardrobeSlot(it.slot, it.category, it.name);
+          return s !== 'top' && s !== 'bottom';
+        }).slice(0, 3);
+      } else {
+        picked = rawPicked.slice(0, 3);
+      }
+      for (let i = 0; i < picked.length; i++) {
+        const worn = wearWardrobeItem(companion.id, picked[i].id, {
+          replaceAllWearing: i === 0, // 第一件先脱下旧穿搭，后续件叠加在上面
+        });
+        if (worn) items.push(worn);
+      }
+    }
+    return { items, outfitSet };
+  };
 
   if (!decision) {
     decision = pickFallbackOutfitAndPose({
@@ -802,75 +879,30 @@ export async function decideSuQingOutfitAndPose(companion, {
   }
 
   // 执行换装落地（确保旧在穿衣服干净脱下，换上苏晴自己选好的造型）
-  let appliedItems = [];
-  let appliedSet = null;
-  if (decision.chosenSetId) {
-    const wornSetRes = wearWardrobeOutfitSet(companion.id, decision.chosenSetId);
-    if (wornSetRes?.items?.length) {
-      appliedSet = wornSetRes.set;
-      appliedItems = wornSetRes.items;
-    }
-  } else if (decision.chosenPresetId) {
-    const preset = getOutfitPresetById(decision.chosenPresetId);
-    if (preset) {
-      const existing = findWardrobeItemByPreset(companion.id, preset);
-      if (existing) {
-        const worn = wearWardrobeItem(companion.id, existing.id, { replaceAllWearing: true });
-        if (worn) appliedItems = [worn];
-      } else {
-        let sourceImagePath = null;
-        if (preset.imageRef) {
-          try {
-            const asset = await readAssetBuffer(preset.imageRef);
-            if (asset?.buffer?.length) {
-              sourceImagePath = saveWardrobeProductImage(companion.id, asset.buffer, asset.contentType || 'image/jpeg');
-            }
-          } catch { /* non-blocking */ }
-        }
-        const created = createWardrobeItem({
-          companionId: companion.id,
-          slot: preset.slot,
-          category: preset.category,
-          name: preset.name,
-          color: preset.color,
-          material: preset.material,
-          styleTags: preset.styleTags,
-          visualPrompt: preset.visualPrompt,
-          sourceImagePath,
-          sourcePublicUrl: preset.publicUrl || null,
-          presetId: preset.id,
-          giftedBy: 'self',
-          giftedNote: `${companion.name || '苏晴'}自己挑的今日穿搭`,
-          status: 'wearing',
-          replaceAllWearing: true,
-        });
-        appliedItems = [created];
-      }
-    }
-  } else if (decision.chosenWardrobeIds.length > 0) {
-    const bySlot = new Map();
-    for (const wid of decision.chosenWardrobeIds) {
-      const found = wardrobeItems.find(w => w.id === wid);
-      if (found) bySlot.set(normalizeWardrobeSlot(found.slot, found.category, found.name), found);
-    }
-    const rawPicked = [...bySlot.values()];
-    const fullPick = rawPicked.find(isFullOutfitItem);
-    let picked;
-    if (fullPick) {
-      picked = [fullPick];
-    } else if (bySlot.has('dress')) {
-      picked = rawPicked.filter((it) => {
-        const s = normalizeWardrobeSlot(it.slot, it.category, it.name);
-        return s !== 'top' && s !== 'bottom';
-      }).slice(0, 3);
-    } else {
-      picked = rawPicked.slice(0, 3);
-    }
-    for (let i = 0; i < picked.length; i++) {
-      const worn = wearWardrobeItem(companion.id, picked[i].id, {
-        replaceAllWearing: i === 0, // 第一件先脱下旧穿搭，后续件叠加在上面
-      });
-      if (worn) appliedItems.push(worn);
+  let { items: appliedItems, outfitSet: appliedSet } = await applyDecision(decision);
+  if (!appliedItems.length && (candidateWardrobe.length || presetPool.length || suitableSets.length)) {
+    const fallbackDecision = pickFallbackOutfitAndPose({
+      wardrobeItems: candidateWardrobe,
+      presets: presetPool,
+      savedSets: suitableSets,
+      poses: posePool,
+      expressions: exprPool,
+      companionId: companion.id,
+      season,
+      weather: liveWeather,
+      occasion,
+      targetOccasion,
+      mood,
+    });
+    const fbApplied = await applyDecision(fallbackDecision);
+    if (fbApplied.items.length) {
+      decision = {
+        ...fallbackDecision,
+        poseId: decision.poseId || fallbackDecision.poseId,
+        expressionId: decision.expressionId || fallbackDecision.expressionId,
+      };
+      appliedItems = fbApplied.items;
+      appliedSet = fbApplied.outfitSet;
     }
   }
 

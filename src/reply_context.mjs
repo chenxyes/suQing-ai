@@ -1,6 +1,6 @@
 /** Pure evidence packet shared by generation and review. No inferred facts or IO. */
 import { isMemoryRecallable, memorySourceIds } from './memory_admission.mjs';
-import { readStoredMemoryEvidence, MEMORY_SUBJECTS } from './memory_provenance.mjs';
+import { memoryProof, MEMORY_SUBJECTS } from './memory_provenance.mjs';
 import { filterForStorage } from './privacy_filter.mjs';
 
 const EVENT_STATES = new Set(['open', 'resolved', 'stale', 'dismissed', 'cancelled', 'completed', 'pending']);
@@ -95,12 +95,12 @@ export function buildReplyContext({ userText = '', history = [], memories = [], 
       note(source, 'derived_summary'); continue;
     }
     if (!MEMORY_SUBJECTS.has(row.memory_subject)) { note(source, 'unknown_subject'); continue; }
-    const evidence = readStoredMemoryEvidence(row);
-    if (!evidence) { note(source, 'missing_or_invalid_evidence'); continue; }
-    const content = evidence.map(e => row.memory_subject === 'shared' ? `${e.role}：${e.quote}` : e.quote).join('；');
-    if (content.length > factBudget || result.facts.length >= 12) { note(source, 'fact_budget'); continue; }
+    const proof = memoryProof(row);
+    if (!proof) { note(source, 'missing_or_invalid_evidence'); continue; }
+    const content = proof.evidenceStatus ? text(row.content) : proof.evidence.map(e => row.memory_subject === 'shared' ? `${e.role}：${e.quote}` : e.quote).join('；');
+    if (!content || content.length > factBudget || result.facts.length >= 12) { note(source, 'fact_budget'); continue; }
     result.facts.push({ id: source, subject: row.memory_subject, text: content,
-      kind: /^[a-z_]{1,40}$/.test(row.memory_type || '') ? row.memory_type : 'fact', at: stamp(row.updated_at ?? row.created_at), evidence });
+      kind: /^[a-z_]{1,40}$/.test(row.memory_type || '') ? row.memory_type : 'fact', at: stamp(row.updated_at ?? row.created_at), ...proof });
     factBudget -= content.length;
   }
 

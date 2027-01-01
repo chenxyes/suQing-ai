@@ -61,11 +61,12 @@ function ipv4FromIpv6MappedHex(ip) {
   ].join('.');
 }
 
-function isBlockedIp(ip) {
-  const mapped = ipv4FromMappedIpv6(ip) || ipv4FromIpv6MappedHex(ip);
+export function isBlockedIp(ip) {
+  const clean = stripIpv6Brackets(ip).trim();
+  const mapped = ipv4FromMappedIpv6(clean) || ipv4FromIpv6MappedHex(clean);
   if (mapped) return isBlockedIp(mapped);
 
-  if (net.isIP(ip) === 4) {
+  if (net.isIP(clean) === 4) {
     return [
       ['127.0.0.0', 8],
       ['10.0.0.0', 8],
@@ -76,14 +77,16 @@ function isBlockedIp(ip) {
       ['0.0.0.0', 8],
       ['224.0.0.0', 4],
       ['240.0.0.0', 4],
-    ].some(([base, bits]) => ipv4InCidr(ip, base, bits));
+    ].some(([base, bits]) => ipv4InCidr(clean, base, bits));
   }
 
-  if (net.isIP(ip) === 6) {
-    const lower = ip.toLowerCase();
-    const first = parseInt(lower.split(':')[0] || '0', 16);
-    return lower === '::1'
-      || lower === '::'
+  if (net.isIP(clean) === 6) {
+    const parts = expandIpv6(clean);
+    if (parts && parts[0] === 0x0064 && parts[1] === 0xff9b) return true; // NAT64
+    const lower = clean.toLowerCase();
+    const first = parts ? parts[0] : parseInt(lower.split(':')[0] || '0', 16);
+    return (parts ? parts.every(n => n === 0) : lower === '::')
+      || (parts ? parts.slice(0, 7).every(n => n === 0) && parts[7] === 1 : lower === '::1')
       || (first & 0xfe00) === 0xfc00
       || (first & 0xffc0) === 0xfe80
       || (first & 0xff00) === 0xff00;
@@ -92,12 +95,106 @@ function isBlockedIp(ip) {
   return true;
 }
 
-async function resolveAndValidateHost(hostname) {
+export function isLoopbackHost(hostname) {
+  const host = stripIpv6Brackets(hostname).toLowerCase().trim();
+  if (!host) return false;
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  const mapped = ipv4FromMappedIpv6(host) || ipv4FromIpv6MappedHex(host);
+  if (mapped) return ipv4InCidr(mapped, '127.0.0.0', 8);
+  if (net.isIP(host) === 4) return ipv4InCidr(host, '127.0.0.0', 8);
+  if (net.isIP(host) === 6) {
+    const parts = expandIpv6(host);
+    return Boolean(parts && parts.slice(0, 7).every(n => n === 0) && parts[7] === 1);
+  }
+  return false;
+}
+
+const METADATA_HOSTS = new Set([
+  '169.254.169.254',
+  'metadata.google.internal',
+  'metadata.goog',
+  '100.100.100.200',
+]);
+
+export function assertSafeOutboundUrl(rawUrl, opts = {}) {
+  const {
+    allowHttp = false,
+    allowLoopback = false,
+    requireNoCredentials = true,
+    httpsMsg = '仅允许 https 协议',
+    credMsg = 'url 主机名无效或包含凭据',
+    metadataMsg = '禁止访问云元数据地址',
+    blockedMsg = '禁止访问本机或内网地址',
+  } = opts;
+
+  let url;
+  try {
+    url = new URL(String(rawUrl || '').trim());
+  } catch {
+    throw httpError('url 无效', 400);
+  }
+
+  const host = stripIpv6Brackets(url.hostname).toLowerCase();
+  const loopback = isLoopbackHost(host);
+
+  if (!host || (requireNoCredentials && (url.username || url.password))) {
+    throw httpError(credMsg, 400);
+  }
+  if (METADATA_HOSTS.has(host)) {
+    throw httpError(metadataMsg, 400);
+  }
+
+  const protocolAllowed = url.protocol === 'https:'
+    || (allowHttp && url.protocol === 'http:')
+    || (allowLoopback && loopback && url.protocol === 'http:');
+  if (!protocolAllowed) {
+    throw httpError(httpsMsg, 400);
+  }
+
+  if (allowLoopback && loopback) {
+    return url;
+  }
+
+  if (
+    loopback
+    || host === 'localhost'
+    || host.endsWith('.local')
+    || host.endsWith('.localhost')
+    || host.endsWith('.internal')
+  ) {
+    throw httpError(blockedMsg, 400);
+  }
+
+  const ipKind = net.isIP(host);
+  if (ipKind && isBlockedIp(host)) {
+    throw httpError(blockedMsg, 400);
+  }
+
+  return url;
+}
+
+export async function validateOutboundHostDns(rawUrl, opts = {}) {
+  const url = assertSafeOutboundUrl(rawUrl, opts);
+  const host = stripIpv6Brackets(url.hostname).toLowerCase();
+  if (opts.allowLoopback && isLoopbackHost(host)) {
+    return { url, address: null };
+  }
+  const address = await resolveAndValidateHost(host, opts.lookup);
+  return { url, address };
+}
+
+export async function resolveAndValidateHost(hostname, lookupFn = null) {
   const host = stripIpv6Brackets(hostname).toLowerCase();
-  if (!host || host === 'localhost') throw httpError('url host 不允许访问本机地址', 400);
+  if (!host || isLoopbackHost(host) || host.endsWith('.local') || host.endsWith('.internal')) {
+    throw httpError('url host 不允许访问本机或内网地址', 400);
+  }
+  if (METADATA_HOSTS.has(host)) {
+    throw httpError('url host 指向内网或保留云元数据地址，已拒绝下载', 400);
+  }
 
   const literalKind = net.isIP(host);
-  const addresses = literalKind ? [{ address: host, family: literalKind }] : await dns.lookup(host, { all: true, verbatim: true });
+  const resolveFn = lookupFn || ((h) => dns.lookup(h, { all: true, verbatim: true }));
+  const addresses = literalKind ? [{ address: host, family: literalKind }] : await resolveFn(host);
   if (!addresses.length) throw httpError('url host 无法解析', 400);
 
   for (const item of addresses) {
@@ -183,30 +280,54 @@ function requestValidatedUrl(url, timeoutMs, customHeaders = null) {
   });
 }
 
-async function readLimited(response, maxBytes, label = '图片过大（>5MB）', { truncateOnLimit = false } = {}) {
+export async function readLimited(response, maxBytes, label = '图片过大（>5MB）', { truncateOnLimit = false } = {}) {
   const chunks = [];
   let total = 0;
-  for await (const chunk of response) {
-    if (total + chunk.length > maxBytes) {
-      if (truncateOnLimit) {
-        const remain = maxBytes - total;
-        if (remain > 0) chunks.push(chunk.subarray(0, remain));
-        response.destroy();
-        break;
+  try {
+    for await (const chunk of response) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (total + buf.length > maxBytes) {
+        if (truncateOnLimit) {
+          const remain = maxBytes - total;
+          if (remain > 0) {
+            const slice = buf.subarray(0, remain);
+            chunks.push(slice);
+            total += slice.length;
+          }
+          if (typeof response.once === 'function') response.once('error', () => {});
+          if (typeof response.destroy === 'function') response.destroy();
+          break;
+        }
+        if (typeof response.once === 'function') response.once('error', () => {});
+        if (typeof response.destroy === 'function') response.destroy();
+        throw httpError(label, 413);
       }
-      throw httpError(label, 413);
+      total += buf.length;
+      chunks.push(buf);
     }
-    total += chunk.length;
-    chunks.push(chunk);
+  } catch (err) {
+    if (typeof response?.once === 'function') response.once('error', () => {});
+    if (typeof response?.destroy === 'function' && !response.destroyed) response.destroy();
+    throw err;
   }
-  return Buffer.concat(chunks, Math.min(total, maxBytes));
+  return Buffer.concat(chunks, total);
+}
+
+function pipeWithErrorGuard(response, decoder) {
+  response.on('error', (err) => {
+    if (!decoder.destroyed) decoder.destroy(err);
+  });
+  decoder.on('close', () => {
+    if (!response.destroyed) response.destroy();
+  });
+  return response.pipe(decoder);
 }
 
 function decodeContentStream(response) {
   const enc = String(response.headers['content-encoding'] || '').toLowerCase().trim();
-  if (enc === 'gzip' || enc === 'x-gzip') return response.pipe(zlib.createGunzip());
-  if (enc === 'deflate') return response.pipe(zlib.createInflate());
-  if (enc === 'br') return response.pipe(zlib.createBrotliDecompress());
+  if (enc === 'gzip' || enc === 'x-gzip') return pipeWithErrorGuard(response, zlib.createGunzip());
+  if (enc === 'deflate') return pipeWithErrorGuard(response, zlib.createInflate());
+  if (enc === 'br') return pipeWithErrorGuard(response, zlib.createBrotliDecompress());
   return response;
 }
 
@@ -292,13 +413,20 @@ export async function downloadImageWithGuards(rawUrl, opts = {}) {
       continue;
     }
 
-    if (status < 200 || status >= 300) throw httpError(`下载失败 HTTP ${status}`, 502);
+    if (status < 200 || status >= 300) {
+      response.destroy();
+      throw httpError(`下载失败 HTTP ${status}`, 502);
+    }
 
     const contentLength = Number(response.headers['content-length'] || 0);
-    if (contentLength > maxBytes) throw httpError('图片过大（>5MB）', 413);
+    if (contentLength > maxBytes) {
+      response.destroy();
+      throw httpError('图片过大（>5MB）', 413);
+    }
 
     const contentType = response.headers['content-type'] || '';
     if (!contentType.toLowerCase().startsWith('image/')) {
+      response.destroy();
       throw httpError('响应不是图片', 400);
     }
 

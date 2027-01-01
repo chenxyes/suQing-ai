@@ -85,7 +85,7 @@ export async function downloadInboundVoiceToMp3(voiceItem) {
   if (!url) throw new Error('voiceItem.media.full_url missing');
   if (!aesB64) throw new Error('voiceItem.media.aes_key missing');
 
-  const resp = await fetch(url);
+  const resp = await fetch(url, { signal: AbortSignal.timeout(15_000) });
   if (!resp.ok) throw new Error(`download HTTP ${resp.status}`);
   const cipher = Buffer.from(await resp.arrayBuffer());
   if (cipher.length < 16 || cipher.length % 16 !== 0) {

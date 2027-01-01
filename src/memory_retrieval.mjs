@@ -1,5 +1,5 @@
 import {isMemoryRecallable, memorySourceIds} from './memory_admission.mjs';
-import {readStoredMemoryEvidence} from './memory_provenance.mjs';
+import {memoryProof} from './memory_provenance.mjs';
 import {validMemoryVector,storedMemoryVector,sameEmbeddingSpace,memoryCosine} from './memory_vectors.mjs';
 
 function utcMillis(value,fallback) {
@@ -27,7 +27,7 @@ export function rankMemoryCandidates(rows,message,{queryEmbedding=null,limit=7,n
   const eligible=rows.filter(isMemoryRecallable);const ids=new Set(eligible.map(row=>row.id));
   const queryTokens=tokens(message);const useVector=validMemoryVector(queryEmbedding,message);
   const candidates = evidenceOnly
-    ? eligible.filter(row => row.memory_layer !== 'summary' && !/_summary$/.test(row.memory_type) && readStoredMemoryEvidence(row))
+    ? eligible.filter(row => row.memory_layer !== 'summary' && !/_summary$/.test(row.memory_type) && memoryProof(row))
     : eligible.filter(row => !row.compacted_into || !ids.has(row.compacted_into));
   const scored=candidates.map(row=>{
     const own=tokens(row.content);let matched=0;for(const token of queryTokens)if(own.has(token))matched++;

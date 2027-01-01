@@ -17,7 +17,7 @@ import {
   normalizeMemoryLayer, normalizeMemoryWeight,
   isSensitiveMemoryContent, sanitizeMemoryContent,
 } from './memory_v2.mjs';
-import { saveGroundedMemories, getRecallableMemories, getMemoryRecallBarrier, legacyTypeForLayer } from './db.mjs';
+import { getMemoryEvidenceTurns, saveGroundedMemories, getRecallableMemories, getMemoryRecallBarrier, legacyTypeForLayer } from './db.mjs';
 import { isMemoryRecallable } from './memory_admission.mjs';
 import { processMemoryForGraph } from './event_graph.mjs';
 import { formatReflectRejectMapping, formatReflectInsertFail } from './reflection_heartbeat.mjs';
@@ -36,7 +36,7 @@ export function buildReflectionPrompt(companion, recentTurns, existingMemories) 
 
   // 防御：传错形态（对象/null）也绝不抛——反思批一个 companion 炸不该连累整批
   const existingSnippet = (Array.isArray(existingMemories) ? existingMemories : [])
-    .filter(isMemoryRecallable)
+    .filter(row => isMemoryRecallable(row) && row.memory_layer !== 'summary' && !/_summary$/.test(row.memory_type || ''))
     .slice(0, 20)
     .map(m => JSON.stringify({ memory_id: m.id, subject: m.memory_subject || 'unknown',
       memory_layer: m.memory_layer, content: String(m.content).slice(0, 80) }))
@@ -145,14 +145,16 @@ export async function applyReflectionMemoryUpdates(companionId, updates, options
   const inputsStillValid = () => {
     const barrier = getMemoryRecallBarrier(companionId, userId);
     if (barrier.revision !== expectedRecallRevision || !allowedTurnIds.length) return false;
-    if (barrier.revision > 0 && sourceMemoryIds === null) return false;
+    if (allowedTurnIds.some(id => id <= barrier.turn_id_cutoff)) return false;
+    if (barrier.clear_revision != null && !getMemoryEvidenceTurns(companionId,userId,allowedTurnIds,{ contextOnly: true }).length) return false;
+    if (sourceMemoryIds === null) return true;
     const available = new Set(getRecallableMemories(companionId, userId).map(row => row.id));
-    return sourceMemoryIds === null || sourceMemoryIds.every(id => available.has(id));
+    return sourceMemoryIds.every(id => available.has(id));
   };
   const validTargets = ids => Array.isArray(ids) && ids.every(id => {
     if (!Number.isSafeInteger(id) || !shownMemoryIds.has(id)) return false;
     const row = getRecallableMemories(companionId, userId).find(memory => memory.id === id);
-    return row && !row.locked && !row.pinned;
+    return row && !row.locked && !row.pinned && ['user','unknown'].includes(row.memory_subject ?? 'unknown');
   });
   const graphAdmitted = result => {
     if (!result.memory) return;
@@ -165,7 +167,7 @@ export async function applyReflectionMemoryUpdates(companionId, updates, options
   };
   const groundedInput = (m, targets, content, layer) => ({
     companionId, userId, content, memoryType: legacyTypeForLayer(layer), memoryLayer: layer,
-    importance: m.memory_weight ?? 3, memoryWeight: m.memory_weight, memorySource: 'reflection',
+    importance: Math.max(1, Math.min(10, Number(m.memory_weight) > 0 ? Math.round(Number(m.memory_weight) * 2) : 2)), memoryWeight: m.memory_weight, memorySource: 'reflection',
     subject: m.subject, evidence: m.evidence, allowedTurnIds,
     replacesMemoryIds: targets, expectedRecallRevision,
     // A replacement cannot depend on the record it is about to contradict.
@@ -236,7 +238,7 @@ async function runReflectionForCompanion(companionId, userId, turnsRange, kind, 
 
     userId = userId ?? companion.user_id;
     if (userId !== companion.user_id) return;
-    const { revision } = getMemoryRecallBarrier(companionId, userId);
+    const { revision, clear_revision } = getMemoryRecallBarrier(companionId, userId);
     const { startSql, endSql } = turnsRange;
     const turns = getConversationTurnsBetween(companionId, startSql, endSql, RECENT_TURNS_LIMIT);
     if (turns.length < 3) {
@@ -245,7 +247,8 @@ async function runReflectionForCompanion(companionId, userId, turnsRange, kind, 
     }
 
     // Dedicated model reader; management listings intentionally retain hidden rows.
-    const existingMemories = getRecallableMemories(companionId, userId).slice(0, 20);
+    const existingMemories = getRecallableMemories(companionId, userId)
+      .filter(row => row.memory_layer !== 'summary' && !/_summary$/.test(row.memory_type || '')).slice(0, 20);
 
     const displayedTurns = turns.slice(-80);
     const prompt = buildReflectionPrompt(companion, displayedTurns, existingMemories);
@@ -265,9 +268,12 @@ async function runReflectionForCompanion(companionId, userId, turnsRange, kind, 
     }
 
     const updates = normalizeReflectionResult(parsed);
+    const shownMemoryIds = existingMemories.map(row => row.id);
     const counts = await applyReflectionMemoryUpdates(companionId, updates, {
-      userId, expectedRecallRevision: revision, sourceMemoryIds: existingMemories.map(row => row.id),
-      shownMemoryIds: existingMemories.map(row => row.id), allowedTurnIds: displayedTurns.map(turn => turn.id),
+      userId, expectedRecallRevision: revision,
+      // Only legacy stores without per-turn revocation need the conservative dependency list.
+      sourceMemoryIds: clear_revision == null ? shownMemoryIds : null,
+      shownMemoryIds, allowedTurnIds: displayedTurns.map(turn => turn.id),
     });
 
     log('info', `[Reflection] ${kind} companion=${companionId} new=${updates.new_memories.length} updated=${updates.updated_memories.length}`);

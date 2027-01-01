@@ -5,11 +5,13 @@
  * and it should avoid raw chat history, private user data, or emotion scores.
  */
 
+import { shanghaiParts } from './utils/time.mjs';
 import path from 'node:path';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, unlinkSync, readdirSync } from 'node:fs';
 import { generateImage } from './ai.mjs';
-import { deletePhotoFingerprintsByKind } from './db.mjs';
+import { deleteAppSetting, deletePhotoFingerprintsByKind, getCompanionById } from './db.mjs';
 import { getImageProviderCapabilities } from './providers/image.mjs';
+import { customProviderStatus, readProviderSetting } from './providers/custom.mjs';
 import { log } from './logger.mjs';
 
 const DEFAULT_ROOT = path.resolve(process.cwd(), 'data/companion_visuals');
@@ -43,9 +45,11 @@ function safeText(text, maxLen = 120) {
     .slice(0, maxLen);
 }
 
-function isImageProviderConfigured(provider = process.env.IMAGE_PROVIDER || 'zhipu') {
-  const name = String(provider || '').toLowerCase();
+export function isImageProviderConfigured(provider = readProviderSetting('IMAGE_PROVIDER') || 'zhipu') {
+  const name = String(provider || readProviderSetting('IMAGE_PROVIDER') || 'zhipu').toLowerCase();
+  if (name === 'custom') return customProviderStatus('image').configured;
   const keys = {
+    xai: ['XAI_API_KEY'],
     zhipu: ['ZHIPU_API_KEY'],
     qwen: ['QWEN_API_KEY', 'DASHSCOPE_API_KEY'],
     doubao: ['DOUBAO_API_KEY'],
@@ -54,7 +58,7 @@ function isImageProviderConfigured(provider = process.env.IMAGE_PROVIDER || 'zhi
     openrouter: ['OPENROUTER_API_KEY'],
     '302ai': ['AI302_API_KEY'],
   }[name] || [];
-  return keys.some(k => Boolean(process.env[k]));
+  return keys.some(k => Boolean(readProviderSetting(k)));
 }
 
 function companionDir(companionId) {
@@ -219,17 +223,22 @@ export function resetVisualIdentity(companionId) {
     }
   } catch {}
   try { deletePhotoFingerprintsByKind(companionId, 'reference'); } catch { /* fail-open */ }
+  try { deleteAppSetting(`visual_ref_r2_ref:${companionId}`); } catch { /* fail-open */ }
+  try { deleteAppSetting(`visual_ref_public_url:${companionId}`); } catch { /* fail-open */ }
   return removed > 0;
 }
 
-export function saveReferenceImage(companionId, localPath) {
+export function saveReferenceImage(companionId, localPath, companion = null) {
   if (!companionId || !localPath || !existsSync(localPath)) return null;
   const { referencesDir } = ensureDirs(companionId);
+  const fullCompanion = companion || (() => {
+    try { return getCompanionById(companionId); } catch { return null; }
+  })();
   const identity = getVisualIdentity(companionId) || saveVisualIdentity(companionId, {
     version: 1,
     status: 'ready',
     createdAt: new Date().toISOString(),
-    identitySpec: buildVisualIdentitySpec({ companion: { id: companionId } }),
+    identitySpec: buildVisualIdentitySpec({ companion: fullCompanion || { id: companionId } }),
     referenceImages: [],
     notes: [],
   });
@@ -251,15 +260,9 @@ export function saveGeneratedPhoto(companionId, localPath) {
   if (!companionId || !localPath || !existsSync(localPath)) return null;
   const { generatedDir } = ensureDirs(companionId);
   const d = new Date();
-  const stamp = [
-    d.getFullYear(),
-    String(d.getMonth() + 1).padStart(2, '0'),
-    String(d.getDate()).padStart(2, '0'),
-  ].join('') + '-' + [
-    String(d.getHours()).padStart(2, '0'),
-    String(d.getMinutes()).padStart(2, '0'),
-    String(d.getSeconds()).padStart(2, '0'),
-  ].join('');
+  const p = shanghaiParts(d);
+  const stamp = p.dateKey.replaceAll('-', '') + '-' +
+    [p.hour, p.minute, p.second].map(n => String(n).padStart(2, '0')).join('');
   const suffix = Math.random().toString(36).slice(2, 6);
   const ext = path.extname(localPath) || '.webp';
   const dest = path.join(generatedDir, `${stamp}-${suffix}${ext}`);

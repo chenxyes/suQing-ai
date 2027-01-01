@@ -4,6 +4,10 @@
  * Copyright (c) 2026 溪语 AI Contributors. MIT License.
  */
 
+import {
+  shanghaiParts, shanghaiDateKey, addDaysShanghai, addCalendarYearShanghai, isValidCalendarYmd, isLeapYear, parseDbTimestampMs,
+} from './utils/time.mjs';
+import { log } from './logger.mjs';
 import Database from 'better-sqlite3';
 import crypto from 'crypto';
 import path from 'node:path';
@@ -12,7 +16,7 @@ import { estimateProviderCost, loadProviderPricing } from './provider_costs.mjs'
 // v1.20 (PR2): 隐私过滤挂在各长期存储写入函数入口（最窄腰部，所有调用方自动覆盖）
 import { filterForStorage, redactSensitiveInfo, replaceUserWording } from './privacy_filter.mjs';
 import { isMemoryRecallable, memorySourceIds, filterRecallableMemoryRows } from './memory_admission.mjs';
-import { validateMemoryEvidence, normalizedMemoryClaim, isRelatedExplicitCorrection } from './memory_provenance.mjs';
+import { MEMORY_SUBJECTS, validateMemoryEvidence, normalizedMemoryClaim, isRelatedExplicitCorrection } from './memory_provenance.mjs';
 import { validMemoryVector, storedMemoryVector, sameEmbeddingSpace, memoryCosine } from './memory_vectors.mjs';
 import { rankMemoryCandidates } from './memory_retrieval.mjs';
 
@@ -42,6 +46,7 @@ export function getDb() {
     migratePollState();
     migrateUserAccounts();
     initAiUsageTable();
+    addColIfMissing('companion_sleep_schedule', 'awake_override_until', 'INTEGER NOT NULL DEFAULT 0');
     migrateCompanionMemoriesV2();
     migrateDailyScheduleV2();
     migrateConfessionFields();
@@ -81,6 +86,7 @@ export function getDb() {
     migrateRelationshipArc(); // v1.21.0 冲突与和好弧（关系事件状态机）
     migrateCurrentWorks();    // v1.21.4 PR-W1 current_works 档案（她手头在看/在做的事）
     migrateLifeState();       // v1.22 PR-L1 life_state 身体状态档案（生理期/小恙/小伤）
+    migrateCompanionOwnershipAndPlans(db);
   }
   return db;
 }
@@ -860,6 +866,21 @@ export function setCurrentWorkProgress(workId, note) {
   return getDb().prepare(`UPDATE companion_current_works SET progress_note = ? WHERE id = ?`).run(pn, workId).changes;
 }
 
+export function listRecentCurrentWorks(companionId, limit = 20) {
+  return getDb()
+    .prepare(`SELECT * FROM companion_current_works WHERE companion_id = ? ORDER BY COALESCE(finished_at, started_at) DESC, id DESC LIMIT ?`)
+    .all(companionId, Math.max(1, Math.min(100, Number(limit) || 20)));
+}
+
+export function retireCurrentWorkForCompanion(companionId, workId, status = 'finished') {
+  const targetStatus = status === 'dropped' ? 'dropped' : 'finished';
+  return getDb().prepare(`
+    UPDATE companion_current_works
+    SET status = ?, finished_at = COALESCE(finished_at, ?)
+    WHERE id = ? AND companion_id = ?
+  `).run(targetStatus, new Date().toISOString(), Number(workId), companionId).changes;
+}
+
 /**
  * 验证缓存：任意 companion 已 verified 的 (title,creator) → 免重搜（缓存即表本身，永不过期；只缓正结果）。
  *
@@ -945,6 +966,18 @@ export function setLifeStatePhase(stateId, phase, note) {
 /** 归档（到点结束 → 回健康基线；period 续期算 next_onset = PR-L2） */
 export function resolveLifeState(stateId) {
   return getDb().prepare(`UPDATE companion_life_state SET status = 'resolved', resolved_at = ? WHERE id = ?`).run(new Date().toISOString(), stateId).changes;
+}
+
+export function listRecentLifeStates(companionId, limit = 20) {
+  return getDb()
+    .prepare(`SELECT * FROM companion_life_state WHERE companion_id = ? ORDER BY COALESCE(resolved_at, created_at) DESC, id DESC LIMIT ?`)
+    .all(companionId, Math.max(1, Math.min(100, Number(limit) || 20)));
+}
+
+export function resolveLifeStateForCompanion(companionId, stateId) {
+  return getDb()
+    .prepare(`UPDATE companion_life_state SET status = 'resolved', resolved_at = ? WHERE id = ? AND companion_id = ?`)
+    .run(new Date().toISOString(), Number(stateId), companionId).changes;
 }
 
 /** arc 信号流水写入（静默失败，不阻塞主链路） */
@@ -1182,6 +1215,27 @@ export function setArcState(companionId, state, nowIso = new Date().toISOString(
     .run(String(state), nowIso, companionId);
 }
 
+/** 用户主动重置冲突弧（状态自查面板人工干预） */
+export function resetArcForCompanion(companionId, nowIso = new Date().toISOString()) {
+  const db = getDb();
+  return db.transaction(() => {
+    setArcState(companionId, 'normal', nowIso);
+    const resolvedEvents = db.prepare(`
+      UPDATE companion_relationship_events
+      SET repair_status = 'resolved',
+          resolved_at = COALESCE(resolved_at, ?),
+          state_after = 'normal'
+      WHERE companion_id = ? AND repair_status IN ('open', 'repairing')
+    `).run(nowIso, companionId).changes;
+    db.prepare(`
+      UPDATE companion_emotion_state
+      SET annoyance = 0, mood = 'neutral', mood_intensity = 0, updated_at = CURRENT_TIMESTAMP
+      WHERE companion_id = ?
+    `).run(companionId);
+    return { arc_state: 'normal', resolved_events: resolvedEvents, emotion_reset: true };
+  })();
+}
+
 /** 当前活跃事件（open / repairing），全局最多一个（防刷靠它去重） */
 export function getOpenRelationshipEvent(companionId) {
   return getDb().prepare(`
@@ -1361,7 +1415,110 @@ function parseJsonSafe(s) {
   try { const v = JSON.parse(s || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
 }
 
+// Numeric IDs in users and user_accounts are independent. Only follow proven links.
+function linkedPlanUsers(db, accountId) {
+  return db.prepare(`SELECT id, plan, plan_expires_at FROM users
+    WHERE id IN (SELECT user_id FROM companions WHERE owner_account_id = ?
+      AND COALESCE(ownership_status, 'verified') = 'verified')
+    OR wechat_user_id IN (SELECT wechat_user_id FROM wechat_accounts
+      WHERE account_id = ? AND is_active = 1 AND wechat_user_id IS NOT NULL)
+    ORDER BY id`).all(accountId, accountId);
+}
+
+function migrateCompanionOwnershipAndPlans(db) {
+  db.transaction(() => {
+    const account = db.prepare('SELECT id FROM user_accounts WHERE id = ?');
+    const validOwners = `SELECT DISTINCT wa.account_id FROM wechat_accounts wa
+      JOIN user_accounts ua ON ua.id = wa.account_id WHERE `;
+    const explicit = db.prepare(validOwners + 'wa.is_active = 1 AND wa.companion_id = ?');
+    const byWechat = db.prepare(validOwners + 'wa.is_active = 1 AND wa.wechat_user_id = ?');
+    const historical = db.prepare(validOwners +
+      'wa.is_active = 0 AND (wa.companion_id = ? OR wa.wechat_user_id = ?)');
+    const setOwner = db.prepare('UPDATE companions SET owner_account_id = ?, ownership_status = ? WHERE id = ?');
+    function isolate(c) {
+      setOwner.run(null, 'ambiguous', c.id);
+      log('warn', `[Migration] isolated ambiguous companion_id=${c.id} user_id=${c.user_id}`);
+    }
+
+    const candidates = db.prepare(`SELECT c.id, c.user_id, c.ownership_status, u.wechat_user_id
+      FROM companions c JOIN users u ON u.id = c.user_id
+      WHERE c.owner_account_id IS NULL AND COALESCE(c.ownership_status, 'verified') <> 'ambiguous'`).all();
+    for (const c of candidates) {
+      const identity = c.wechat_user_id || '';
+      const wx = identity && !identity.startsWith('web_account_') ? identity : null;
+      let owners = explicit.all(c.id);
+      if (!owners.length && wx) owners = byWechat.all(wx);
+      if (!owners.length) {
+        const web = /^web_account_(\d+)$/.exec(identity);
+        const owner = web && account.get(Number(web[1]));
+        if (owner) owners = [{ account_id: owner.id }];
+      }
+      if (!owners.length) owners = historical.all(c.id, wx);
+      if (owners.length === 1) setOwner.run(owners[0].account_id, 'verified', c.id);
+      else if (owners.length || account.get(c.user_id)) isolate(c);
+      else if (c.ownership_status !== 'unclaimed') setOwner.run(null, 'unclaimed', c.id);
+    }
+
+    const split = db.prepare(`SELECT c.*, wa.id AS binding_id, wa.wechat_user_id, wa.display_name,
+        wa.avatar_url AS binding_avatar, wa.bot_id AS target_bot, wa.companion_id AS bound_id
+      FROM companions c JOIN users u ON u.id = c.user_id
+      JOIN wechat_accounts wa ON wa.account_id = c.owner_account_id AND wa.is_active = 1
+      WHERE c.owner_account_id IS NOT NULL AND c.ownership_status = 'verified'
+        AND u.wechat_user_id = 'web_account_' || c.owner_account_id
+        AND wa.wechat_user_id IS NOT NULL AND wa.wechat_user_id NOT LIKE 'web_account_%'
+        AND (wa.companion_id = c.id OR (wa.companion_id IS NULL AND c.bot_id = 'web_' || c.owner_account_id))`).all();
+    for (const c of split) {
+      try {
+        createOrMoveWechatUser(db, {
+          wechatUserId: c.wechat_user_id, displayName: c.display_name, avatarUrl: c.binding_avatar,
+          companion: c, targetBotId: c.target_bot,
+        });
+        ensureCompanionBot(db, c.id, c.target_bot);
+        if (!c.bound_id) db.prepare('UPDATE wechat_accounts SET companion_id = ? WHERE id = ?').run(c.id, c.binding_id);
+      } catch (error) {
+        if (error.code !== 'WECHAT_HAS_COMPANION') throw error;
+        isolate(c);
+      }
+    }
+
+    const upgrade = db.prepare("UPDATE user_accounts SET plan = 'pro', plan_expires_at = ? WHERE id = ?");
+    for (const ua of db.prepare('SELECT id, plan, plan_expires_at FROM user_accounts').all()) {
+      let best = ua.plan === 'pro' ? ua : null;
+      for (const user of linkedPlanUsers(db, ua.id)) {
+        if (best && best.plan_expires_at === null) break;
+        if (user.plan !== 'pro') continue;
+        const expiry = parseDbTimestampMs(user.plan_expires_at);
+        const previous = parseDbTimestampMs(best?.plan_expires_at);
+        if (user.plan_expires_at === null ||
+            (Number.isFinite(expiry) && (!Number.isFinite(previous) || expiry > previous))) {
+          best = user;
+        }
+      }
+      if (best && best !== ua) upgrade.run(best.plan_expires_at, ua.id);
+    }
+  })();
+}
+
+export function listAmbiguousCompanions() {
+  return getDb().prepare(`SELECT c.*, u.wechat_user_id FROM companions c JOIN users u ON u.id = c.user_id
+    WHERE c.ownership_status = 'ambiguous' ORDER BY c.id`).all().map(parseCompanionRow);
+}
+
+export function claimAmbiguousCompanion(companionId, accountId) {
+  const db = getDb();
+  return db.transaction(() => {
+    const c = db.prepare("SELECT id FROM companions WHERE id = ? AND ownership_status = 'ambiguous'").get(companionId);
+    if (!c) throw new Error('未找到待认领人设');
+    const account = db.prepare('SELECT id FROM user_accounts WHERE id = ?').get(accountId);
+    if (!account) throw new Error('账号不存在');
+    ensureCompanionOwnedByAccount(c.id, account.id);
+    return getCompanionById(c.id);
+  })();
+}
+
 function migrateUserAccounts() {
+  addColIfMissing('user_accounts', 'plan', "TEXT DEFAULT 'free'");
+  addColIfMissing('user_accounts', 'plan_expires_at', 'DATETIME');
   addColIfMissing('user_accounts', 'birthday', 'TEXT');
   addColIfMissing('user_accounts', 'age_at_registration', 'INTEGER');
   addColIfMissing('user_accounts', 'terms_accepted_at', 'DATETIME');
@@ -1458,6 +1615,7 @@ function initAiUsageTable() {
       today_wake_at INTEGER,                            -- 今天的起床时刻 ts(ms)
       is_sleeping INTEGER NOT NULL DEFAULT 0,
       sleep_started_at INTEGER,
+      awake_override_until INTEGER NOT NULL DEFAULT 0,
       woken_today INTEGER NOT NULL DEFAULT 0,
       last_woken_at INTEGER,
       goodnight_sent_for_date TEXT,                     -- 今晚是否已发睡前晚安
@@ -2224,6 +2382,9 @@ function migrateWechatAccounts() {
 }
 
 function migrateCompanions() {
+  addColIfMissing('companions', 'owner_account_id', 'INTEGER REFERENCES user_accounts(id)');
+  addColIfMissing('companions', 'ownership_status', "TEXT DEFAULT 'verified'");
+  db.exec('CREATE INDEX IF NOT EXISTS idx_companions_owner_account ON companions(owner_account_id);');
   const cols = [
     // 上轮已有字段 ↓
     ['age',                   'INTEGER DEFAULT 20'],
@@ -2378,11 +2539,41 @@ function migrateMemoryAdmission() {
     companion_id INTEGER NOT NULL REFERENCES companions(id) ON DELETE CASCADE,
     user_id TEXT NOT NULL,
     revision INTEGER NOT NULL DEFAULT 1,
+    summary_revision INTEGER NOT NULL DEFAULT 0,
     revoked_at TEXT NOT NULL,
     turn_id_cutoff INTEGER NOT NULL DEFAULT 0,
+    clear_revision INTEGER NOT NULL DEFAULT 0,
+    clear_turn_id_cutoff INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (companion_id, user_id)
   )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS memory_revoked_turns (
+    companion_id INTEGER NOT NULL, user_id TEXT NOT NULL, turn_id INTEGER NOT NULL,
+    revoked_at TEXT NOT NULL, PRIMARY KEY (companion_id,user_id,turn_id)
+  )`);
+  db.transaction(() => {
+    const needSummaryRevision = !db.pragma('table_info(memory_recall_barriers)').some(col => col.name === 'summary_revision');
+    addColIfMissing('memory_recall_barriers', 'summary_revision', 'INTEGER NOT NULL DEFAULT 0');
+    if (needSummaryRevision) db.exec('UPDATE memory_recall_barriers SET summary_revision = revision');
+    const snapshot = !db.pragma('table_info(memory_recall_barriers)').some(col => col.name === 'clear_revision');
+    addColIfMissing('memory_recall_barriers','clear_revision','INTEGER NOT NULL DEFAULT 0');
+    addColIfMissing('memory_recall_barriers','clear_turn_id_cutoff','INTEGER NOT NULL DEFAULT 0');
+    if (snapshot) {
+      db.exec(`UPDATE memory_recall_barriers SET clear_revision=revision, clear_turn_id_cutoff=turn_id_cutoff;
+        UPDATE user_profile_evidence SET manual_revision=-1 WHERE manual_revision IS NOT NULL
+          AND manual_revision != COALESCE((SELECT revision FROM memory_recall_barriers b
+            WHERE b.companion_id=user_profile_evidence.companion_id AND b.user_id=user_profile_evidence.user_id),0)`);
+    }
+  })();
+  // Legacy writers insert a fully populated cutoff. New writers initialize at zero and update explicitly.
+  db.exec(`CREATE TRIGGER IF NOT EXISTS legacy_memory_barrier AFTER INSERT ON memory_recall_barriers
+    WHEN NEW.turn_id_cutoff>0 AND NEW.clear_revision=0 AND NEW.clear_turn_id_cutoff=0
+    BEGIN UPDATE memory_recall_barriers SET clear_turn_id_cutoff=NEW.turn_id_cutoff, clear_revision=NEW.revision
+      WHERE companion_id=NEW.companion_id AND user_id=NEW.user_id; END`);
   // Existing restricted rows predate the write hooks. Keep contents, seed conservative recall barriers.
+  db.exec(`CREATE TRIGGER IF NOT EXISTS legacy_memory_summary_barrier AFTER INSERT ON memory_recall_barriers
+    WHEN NEW.revision > 0 AND NEW.summary_revision = 0
+    BEGIN UPDATE memory_recall_barriers SET summary_revision = NEW.revision
+      WHERE companion_id = NEW.companion_id AND user_id = NEW.user_id; END`);
   db.exec(`INSERT OR IGNORE INTO memory_recall_barriers (companion_id, user_id, revision, revoked_at, turn_id_cutoff)
     SELECT m.companion_id, m.user_id, 1, CURRENT_TIMESTAMP,
       COALESCE((SELECT MAX(t.id) FROM companion_conversation_turns t WHERE t.companion_id=m.companion_id), 0)
@@ -3252,6 +3443,12 @@ export function saveDailySchedule(companionId, dateKey, items, moodArc, moodSegm
   `).run(companionId, dateKey, JSON.stringify(items || []), moodArc || null, moodSegments ? JSON.stringify(moodSegments) : null);
 }
 
+export function deleteDailySchedule(companionId, dateKey) {
+  return getDb()
+    .prepare('DELETE FROM companion_daily_schedule WHERE companion_id = ? AND date_key = ?')
+    .run(companionId, dateKey).changes;
+}
+
 // 取最近 N 天的日程（不含今天），用于 prompt 注入"她的近期生活"
 export function getRecentSchedules(companionId, todayKey, days = 3) {
   const db = getDb();
@@ -3576,31 +3773,32 @@ function getActiveBindingByWechat(db, wechatUserId, botId) {
   `).get(wechatUserId, botId);
 }
 
-export function findCurrentCompanionForAccount(db, accountId, botId) {
-  // v1.9.6 安全修复：绑定流程"找回当前 companion"时，去掉
-  // `wa_by_user.wechat_user_id = u.wechat_user_id` 隐式匹配 —— 该匹配让
-  // "account A 曾绑过 B 的微信号" 在重新绑定时关联到 B 的 companion（越权）。
-  //
-  // 现在只走两条显式安全路径：
-  //   1. wa_by_companion：active 显式 companion 绑定到本账号
-  //   2. c.user_id === accountId：web 直接创建路径
-  // 副作用：纯 wechat 创建、又没有显式 wa.companion_id 绑定行的旧 companion
-  // 重绑时找不回 → 会新建 companion（可接受的 graceful degradation；v1.9.4+
-  // 之后所有新绑定都会写 wa.companion_id）。
-  return db.prepare(`
-    SELECT c.*
-    FROM companions c
-    LEFT JOIN wechat_accounts wa_by_companion
-      ON wa_by_companion.companion_id = c.id
-     AND wa_by_companion.account_id = ?
-     AND wa_by_companion.is_active = 1
-    WHERE wa_by_companion.id IS NOT NULL
-       OR c.user_id = ?
-    ORDER BY
-      CASE WHEN c.bot_id = ? THEN 0 ELSE 1 END,
-      c.updated_at DESC
-    LIMIT 1
-  `).get(accountId, accountId, botId);
+// Never infer web access from a shared WeChat identity.
+const ownershipSql = `
+  FROM companions c
+  LEFT JOIN wechat_accounts wa ON wa.companion_id = c.id
+    AND wa.account_id = @accountId AND wa.is_active = 1
+  WHERE COALESCE(c.ownership_status, 'verified') <> 'ambiguous'
+    AND (c.owner_account_id = @accountId OR wa.id IS NOT NULL
+      OR (c.owner_account_id IS NULL AND COALESCE(c.ownership_status, 'verified') = 'verified'
+          AND c.user_id = @accountId))`;
+
+export function findCurrentCompanionForAccount(db, accountId, botId = null) {
+  return db.prepare(`SELECT c.* ${ownershipSql}
+    ORDER BY wa.id IS NOT NULL DESC, c.owner_account_id IS @accountId DESC,
+      c.bot_id = @botId DESC, c.updated_at DESC LIMIT 1`).get({ accountId, botId });
+}
+
+export function ensureCompanionOwnedByAccount(companionId, accountId, bindingId = null) {
+  const db = getDb();
+  db.transaction(() => {
+    db.prepare("UPDATE companions SET owner_account_id = ?, ownership_status = 'verified' WHERE id = ?")
+      .run(accountId, companionId);
+    if (bindingId != null) {
+      db.prepare('UPDATE wechat_accounts SET companion_id = ? WHERE id = ? AND companion_id IS NULL')
+        .run(companionId, bindingId);
+    }
+  })();
 }
 
 export function ensureCompanionBot(db, companionId, botId) {
@@ -3612,15 +3810,15 @@ export function ensureCompanionBot(db, companionId, botId) {
   `).run(botId, companionId, botId);
 }
 
-function createOrMoveWechatUser(db, { wechatUserId, displayName = null, avatarUrl = null, companion = null }) {
+function createOrMoveWechatUser(db, { wechatUserId, displayName = null, avatarUrl = null, companion = null, targetBotId = null }) {
   let user = db.prepare('SELECT * FROM users WHERE wechat_user_id = ?').get(wechatUserId);
   if (companion) {
     if (user && Number(user.id) !== Number(companion.user_id)) {
       const targetCompanion = db.prepare(`
         SELECT id FROM companions
-        WHERE user_id = ? AND bot_id = ? AND id != ?
+        WHERE user_id = ? AND bot_id IN (?, ?) AND id != ?
         LIMIT 1
-      `).get(user.id, companion.bot_id, companion.id);
+      `).get(user.id, companion.bot_id, targetBotId || companion.bot_id, companion.id);
       if (targetCompanion) {
         const error = new Error('该微信已有历史人设，无法直接重新绑定');
         error.code = 'WECHAT_HAS_COMPANION';
@@ -3633,21 +3831,38 @@ function createOrMoveWechatUser(db, { wechatUserId, displayName = null, avatarUr
       // equality from approving conversation-derived memories in either old scope.
       const oldBarrier = getMemoryRecallBarrier(companion.id, companion.user_id);
       const targetBarrier = getMemoryRecallBarrier(companion.id, user.id);
-      if (oldBarrier.revision || targetBarrier.revision) {
-        db.prepare(`INSERT INTO memory_recall_barriers (companion_id,user_id,revision,revoked_at,turn_id_cutoff)
-          VALUES (?,?,?,?,?) ON CONFLICT(companion_id,user_id) DO UPDATE SET
-          revision=excluded.revision, revoked_at=excluded.revoked_at, turn_id_cutoff=excluded.turn_id_cutoff`)
-          .run(companion.id, String(user.id), Math.max(oldBarrier.revision, targetBarrier.revision),
-            new Date().toISOString(), Math.max(oldBarrier.turn_id_cutoff, targetBarrier.turn_id_cutoff));
-        recordMemoryRevocation(companion.id, user.id);
+      const targetHasPriorBarrier = Boolean(
+        targetBarrier.revision || targetBarrier.summary_revision || targetBarrier.clear_revision
+        || targetBarrier.turn_id_cutoff || targetBarrier.clear_turn_id_cutoff
+        || db.prepare('SELECT 1 FROM memory_revoked_turns WHERE companion_id=? AND user_id=? LIMIT 1')
+          .get(companion.id, String(user.id)),
+      );
+      if (oldBarrier.revision || targetHasPriorBarrier
+        || oldBarrier.summary_revision || oldBarrier.clear_revision
+        || oldBarrier.turn_id_cutoff || oldBarrier.clear_turn_id_cutoff) {
+        db.prepare(`INSERT OR IGNORE INTO memory_revoked_turns SELECT companion_id,?,turn_id,revoked_at
+          FROM memory_revoked_turns WHERE companion_id=? AND user_id=?`).run(String(user.id),companion.id,String(companion.user_id));
+        recordMemoryRevocation(companion.id, user.id, {
+          mode: 'transfer',
+          mergeBarrier: oldBarrier,
+          preserveSummaryRevision: !targetHasPriorBarrier,
+        });
       }
+      const mergedBarrier = getMemoryRecallBarrier(companion.id, user.id);
       db.prepare('DELETE FROM user_profiles WHERE user_id = ? AND companion_id = ?')
         .run(user.id, companion.id);
       db.prepare('UPDATE user_profiles SET user_id = ? WHERE companion_id = ? AND user_id = ?')
         .run(user.id, companion.id, companion.user_id);
       db.prepare('DELETE FROM user_profile_evidence WHERE companion_id=? AND user_id=?').run(companion.id,String(user.id));
-      db.prepare('UPDATE user_profile_evidence SET user_id=? WHERE companion_id=? AND user_id=?')
-        .run(String(user.id),companion.id,String(companion.user_id));
+      db.prepare(`UPDATE user_profile_evidence
+        SET user_id = ?,
+            manual_revision = CASE
+              WHEN manual_revision IS NULL THEN NULL
+              WHEN manual_revision = ? THEN ?
+              ELSE -1
+            END
+        WHERE companion_id = ? AND user_id = ?`)
+        .run(String(user.id), oldBarrier.clear_revision, mergedBarrier.clear_revision, companion.id, String(companion.user_id));
       db.prepare('UPDATE companions SET user_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
         .run(user.id, companion.id);
     } else if (!user) {
@@ -3774,38 +3989,87 @@ export function deactivateBindingIfNoCompanion(botId) {
   return r.changes > 0;
 }
 
-/**
- * v1.9.4 安全修复：读权限对齐写权限，根除越权读。
- *
- * 之前版本通过 5 路 OR JOIN（含 historical_wa / wechat_user_id 隐式匹配）
- * 让 dashboard 显示给 account A 的 companion 可能实际属于 account B。
- * 写路径 isCompanionOwnedByAccount 已严格，读路径却宽松 →
- * 用户看到别人数据，操作时才被 403 拒绝。
- *
- * 新规则：完全对齐 isCompanionOwnedByAccount —— 只有两条来源：
- *   1. c.user_id === accountId（web 创建路径）
- *   2. 显式 wa.companion_id === c.id（wechat 绑定路径）
- *
- * 如果两条都匹配，**优先返回 wechat 绑定的**（用户当前活跃使用的那个），
- * 否则返回最近更新的。
- */
 export function getCompanionByAccountId(accountId) {
   if (!accountId) return null;
-  const db = getDb();
-  return parseCompanionRow(db.prepare(`
-    SELECT c.*
-    FROM companions c
-    LEFT JOIN wechat_accounts wa
-      ON wa.companion_id = c.id
-     AND wa.account_id = ?
-     AND wa.is_active = 1
-    WHERE c.user_id = ?              -- web 直接创建路径
-       OR wa.id IS NOT NULL          -- 显式 wechat 绑定路径
-    ORDER BY
-      CASE WHEN wa.id IS NOT NULL THEN 0 ELSE 1 END,
-      c.updated_at DESC
-    LIMIT 1
-  `).get(accountId, accountId));
+  return parseCompanionRow(findCurrentCompanionForAccount(getDb(), accountId));
+}
+
+const COMPANION_ORPHAN_TABLES = Object.freeze([
+  'companion_daily_schedule',
+  'companion_persona_facts',
+  'companion_stage_milestones',
+  'companion_sleep_schedule',
+  'companion_missed_messages',
+  'companion_photo_log',
+  'companion_proactive_material_log',
+  'companion_achievements',
+  'memory_entities',
+  'memory_relations',
+  'annotation_corpus',
+]);
+
+const COMPANION_CASCADE_EXTRA_TABLES = Object.freeze([
+  'companion_memories',
+  'companion_gifts',
+  'companion_wardrobe',
+  'companion_date_sessions',
+  'companion_reminders',
+  'companion_conversation_turns',
+  'companion_image_reactions',
+  'user_profiles',
+  'user_profile_evidence',
+  'memory_revoked_turns',
+  'memory_recall_barriers',
+]);
+
+export function purgeCompanionOrphanTables(db, companionId, cleaned = {}) {
+  const existing = new Set(
+    db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all().map(r => r.name),
+  );
+  for (const tbl of COMPANION_ORPHAN_TABLES) {
+    if (!existing.has(tbl)) {
+      cleaned[tbl] = 0;
+      continue;
+    }
+    cleaned[tbl] = (cleaned[tbl] || 0) + db.prepare(`DELETE FROM ${tbl} WHERE companion_id = ?`).run(companionId).changes;
+  }
+  return cleaned;
+}
+
+export function purgeCompanionCascadeRows(db, companionId, cleaned = {}) {
+  const albumAssets = deleteCompanionAlbum(companionId, cleaned);
+  const existing = new Set(
+    db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all().map(r => r.name),
+  );
+  for (const tbl of COMPANION_CASCADE_EXTRA_TABLES) {
+    if (!existing.has(tbl)) continue;
+    cleaned[tbl] = (cleaned[tbl] || 0) + db.prepare(`DELETE FROM ${tbl} WHERE companion_id = ?`).run(companionId).changes;
+  }
+  purgeCompanionOrphanTables(db, companionId, cleaned);
+  const hasBindingCompanionId = db.pragma('table_info(wechat_accounts)').some(col => col.name === 'companion_id');
+  if (hasBindingCompanionId) {
+    cleaned.wechat_accounts_companion_id = (cleaned.wechat_accounts_companion_id || 0)
+      + db.prepare('UPDATE wechat_accounts SET companion_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE companion_id = ?').run(companionId).changes;
+  }
+  cleaned.companions = (cleaned.companions || 0)
+    + db.prepare('DELETE FROM companions WHERE id = ?').run(companionId).changes;
+  return albumAssets;
+}
+
+export function removeCompanionMemoryArchiveDir(companionId) {
+  const numId = Math.floor(Number(companionId));
+  if (!Number.isFinite(numId) || numId <= 0) return false;
+  const root = path.resolve(
+    process.env.USER_MEMORIES_DIR || path.resolve(process.cwd(), 'data', 'user_memories'),
+  );
+  const target = path.resolve(root, String(numId));
+  if (target !== path.join(root, String(numId))) return false;
+  try {
+    fs.rmSync(target, { recursive: true, force: true });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function deleteCompanionForAccount(accountId, companionId) {
@@ -3823,30 +4087,7 @@ export function deleteCompanionForAccount(accountId, companionId) {
       throw error;
     }
 
-    // v1.9.6 安全修复：删除越权（同 v1.9.4/v1.9.5 漏洞模式，但影响更大 —
-    // 删除会 CASCADE 清掉 memories/聊天记录/profiles）。
-    //
-    // 旧版 owned 检查走 `u.wechat_user_id = wa.wechat_user_id` 隐式 JOIN：
-    // account A 绑了 B 的微信号 + bot_id 匹配 → A 能删 B 的 companion 全部数据。
-    //
-    // 新规则与 isCompanionOwnedByAccount 完全一致（显式两条路径）：
-    //   1. c.user_id === accountId（web 直接创建路径）
-    //   2. 存在 active wechat_accounts 行 wa.companion_id === c.id 且
-    //      wa.account_id === accountId（wechat 显式绑定路径）
-    const owned = db.prepare(`
-      SELECT c.id FROM companions c
-      WHERE c.id = ?
-        AND (
-          c.user_id = ?
-          OR EXISTS (
-            SELECT 1 FROM wechat_accounts wa
-            WHERE wa.companion_id = c.id
-              AND wa.account_id = ?
-              AND wa.is_active = 1
-          )
-        )
-      LIMIT 1
-    `).get(companionId, accountId, accountId);
+    const owned = isCompanionOwnedByAccount(companionId, accountId);
     if (!owned) {
       const error = new Error('无权删除该人设');
       error.code = 'FORBIDDEN';
@@ -3854,28 +4095,85 @@ export function deleteCompanionForAccount(accountId, companionId) {
     }
 
     const cleaned = {};
-    const albumAssets = deleteCompanionAlbum(companionId, cleaned);
-    cleaned.companion_memories = db.prepare('DELETE FROM companion_memories WHERE companion_id = ?').run(companionId).changes;
-    cleaned.companion_gifts = db.prepare('DELETE FROM companion_gifts WHERE companion_id = ?').run(companionId).changes;
-    cleaned.companion_wardrobe = db.prepare('DELETE FROM companion_wardrobe WHERE companion_id = ?').run(companionId).changes;
-    cleaned.companion_date_sessions = db.prepare('DELETE FROM companion_date_sessions WHERE companion_id = ?').run(companionId).changes;
-    cleaned.companion_reminders = db.prepare('DELETE FROM companion_reminders WHERE companion_id = ?').run(companionId).changes;
-    cleaned.companion_conversation_turns = db.prepare('DELETE FROM companion_conversation_turns WHERE companion_id = ?').run(companionId).changes;
-    cleaned.companion_image_reactions = db.prepare('DELETE FROM companion_image_reactions WHERE companion_id = ?').run(companionId).changes;
-    cleaned.user_profiles = db.prepare('DELETE FROM user_profiles WHERE companion_id = ?').run(companionId).changes;
-
-    const hasBindingCompanionId = db.pragma('table_info(wechat_accounts)').some(col => col.name === 'companion_id');
-    cleaned.wechat_accounts_companion_id = hasBindingCompanionId
-      ? db.prepare('UPDATE wechat_accounts SET companion_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE companion_id = ?').run(companionId).changes
-      : 0;
-
-    cleaned.companions = db.prepare('DELETE FROM companions WHERE id = ?').run(companionId).changes;
+    const albumAssets = purgeCompanionCascadeRows(db, companionId, cleaned);
     return { companion, cleaned, albumAssets };
   });
   return tx();
 }
 
-export function rebindWechatAccount({
+export function deleteAccountWithData(accountId) {
+  const db = getDb();
+  const numAccId = Number(accountId);
+  return db.transaction(() => {
+    const bindings = db.prepare('SELECT id, wechat_user_id, bot_id, companion_id FROM wechat_accounts WHERE account_id = ?').all(numAccId);
+    const wechatUserIds = [...new Set(bindings.map(b => b.wechat_user_id).filter(Boolean))];
+    const candidateBotIds = [...new Set(bindings.map(b => b.bot_id).filter(Boolean))];
+    const webWechatId = `web_account_${numAccId}`;
+
+    const cidSet = new Set();
+    for (const row of db.prepare('SELECT id FROM companions WHERE owner_account_id = ?').all(numAccId)) {
+      cidSet.add(row.id);
+    }
+    for (const row of db.prepare(`
+      SELECT c.id FROM companions c
+      JOIN users u ON u.id = c.user_id
+      WHERE u.wechat_user_id = ?
+    `).all(webWechatId)) {
+      cidSet.add(row.id);
+    }
+    for (const b of bindings) {
+      if (b.companion_id) cidSet.add(b.companion_id);
+    }
+    if (wechatUserIds.length) {
+      const ph = wechatUserIds.map(() => '?').join(',');
+      for (const row of db.prepare(`
+        SELECT c.id FROM companions c
+        JOIN users u ON u.id = c.user_id
+        WHERE u.wechat_user_id IN (${ph})
+      `).all(...wechatUserIds)) {
+        cidSet.add(row.id);
+      }
+    }
+
+    const deletedCompanionIds = [...cidSet];
+    const cleaned = {};
+    const albumAssets = [];
+    for (const cid of deletedCompanionIds) {
+      albumAssets.push(...purgeCompanionCascadeRows(db, cid, cleaned));
+    }
+
+    if (wechatUserIds.length) {
+      const ph = wechatUserIds.map(() => '?').join(',');
+      db.prepare(`DELETE FROM wechat_messages WHERE from_user IN (${ph}) OR to_user IN (${ph})`).run(...wechatUserIds, ...wechatUserIds);
+    }
+    const allUserWechatKeys = [...new Set([...wechatUserIds, webWechatId])];
+    if (allUserWechatKeys.length) {
+      const uph = allUserWechatKeys.map(() => '?').join(',');
+      db.prepare(`DELETE FROM users WHERE wechat_user_id IN (${uph})`).run(...allUserWechatKeys);
+    }
+
+    db.prepare('DELETE FROM wechat_accounts WHERE account_id = ?').run(numAccId);
+    db.prepare('DELETE FROM pending_bind_sessions WHERE user_id = ?').run(numAccId);
+    db.prepare('DELETE FROM user_accounts WHERE id = ?').run(numAccId);
+
+    const botIdsToUnregister = candidateBotIds.filter((botId) => {
+      const activeElsewhere = db.prepare('SELECT 1 FROM wechat_accounts WHERE bot_id = ? AND is_active = 1 LIMIT 1').get(botId);
+      return !activeElsewhere;
+    });
+
+    return { deletedCompanionIds, wechatUserIds, botIdsToUnregister, albumAssets, cleaned };
+  })();
+}
+
+export function rebindWechatAccount(options) {
+  const db = getDb();
+  return db.transaction(() => {
+    const { binding, companionId, staleBotIds, previousBotId } = rebindWechatAccountCore(db, options);
+    return { binding, companionId, staleBotIds, previousBotId };
+  })();
+}
+
+function rebindWechatAccountCore(db, {
   accountId,
   wechatUserId,
   botId,
@@ -3884,48 +4182,56 @@ export function rebindWechatAccount({
   avatarUrl = null,
   loginSessionId = null,
 }) {
-  const db = getDb();
-  const tx = db.transaction(() => {
-    const boundToOther = getActiveBindingByWechat(db, wechatUserId, botId);
-    if (boundToOther?.account_id && Number(boundToOther.account_id) !== Number(accountId)) {
-      const error = new Error('该微信已绑定其他账号');
-      error.code = 'WECHAT_BOUND';
-      throw error;
-    }
+  const boundToOther = getActiveBindingByWechat(db, wechatUserId, botId);
+  if (boundToOther?.account_id && Number(boundToOther.account_id) !== Number(accountId)) {
+    const error = new Error('该微信已绑定其他账号');
+    error.code = 'WECHAT_BOUND';
+    throw error;
+  }
 
-    const currentCompanion = findCurrentCompanionForAccount(db, accountId, botId);
-    let companionId = currentCompanion?.id ?? null;
-    createOrMoveWechatUser(db, { wechatUserId, displayName, avatarUrl, companion: currentCompanion || null });
+  const prevBotIds = db.prepare(`SELECT DISTINCT bot_id FROM wechat_accounts
+    WHERE (account_id = ? OR user_id = ?) AND is_active = 1`).all(accountId, accountId).map(row => row.bot_id);
+  const currentCompanion = findCurrentCompanionForAccount(db, accountId, botId);
+  const companionId = currentCompanion?.id ?? null;
+  createOrMoveWechatUser(db, { wechatUserId, displayName, avatarUrl, companion: currentCompanion || null, targetBotId: botId });
+  if (currentCompanion) {
     ensureCompanionBot(db, companionId, botId);
+    db.prepare(`UPDATE companions SET owner_account_id = ?, ownership_status = 'verified',
+      updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(accountId, companionId);
+  }
 
-    // 防御性兜底：把这个 wechat 用户名下所有 companion 的 bot_id 同步到新 bot
-    // 否则旧 companion 会孤儿化（user 重新绑了新 bot 但人设还挂旧 bot 上，proactive SQL 永远 join 不上）
-    db.prepare(`
-      UPDATE companions
-      SET bot_id = ?, updated_at = CURRENT_TIMESTAMP
-      WHERE user_id IN (SELECT id FROM users WHERE wechat_user_id = ?)
-        AND bot_id <> ?
-    `).run(botId, wechatUserId, botId);
+  // 防御性兜底：把这个 wechat 用户名下所有 companion 的 bot_id 同步到新 bot
+  // 否则旧 companion 会孤儿化（user 重新绑了新 bot 但人设还挂旧 bot 上，proactive SQL 永远 join 不上）
+  db.prepare(`
+    UPDATE companions
+    SET bot_id = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE user_id IN (SELECT id FROM users WHERE wechat_user_id = ?)
+      AND bot_id <> ? AND (owner_account_id IS NULL OR owner_account_id = ?)
+      AND COALESCE(ownership_status, 'verified') <> 'ambiguous'
+  `).run(botId, wechatUserId, botId, accountId);
 
-    const now = new Date().toISOString();
-    db.prepare(`
-      UPDATE wechat_accounts
-      SET is_active = 0, updated_at = ?
-      WHERE account_id = ? AND is_active = 1
-    `).run(now, accountId);
+  const now = new Date().toISOString();
+  db.prepare(`
+    UPDATE wechat_accounts
+    SET is_active = 0, updated_at = ?
+    WHERE (account_id = ? OR user_id = ?) AND is_active = 1
+  `).run(now, accountId, accountId);
 
-    db.prepare(`
-      INSERT INTO wechat_accounts
-        (account_id, user_id, wechat_user_id, bot_id, bot_token, companion_id, display_name, avatar_url, login_session_id, is_active, bound_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-    `).run(accountId, accountId, wechatUserId, botId, botToken, companionId, displayName, avatarUrl, loginSessionId, now, now);
+  db.prepare(`
+    INSERT INTO wechat_accounts
+      (account_id, user_id, wechat_user_id, bot_id, bot_token, companion_id, display_name, avatar_url, login_session_id, is_active, bound_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+  `).run(accountId, accountId, wechatUserId, botId, botToken, companionId, displayName, avatarUrl, loginSessionId, now, now);
 
-    return {
-      binding: db.prepare('SELECT * FROM wechat_accounts WHERE account_id = ? AND is_active = 1 ORDER BY updated_at DESC LIMIT 1').get(accountId),
-      companionId,
-    };
-  });
-  return tx();
+  const active = db.prepare('SELECT 1 FROM wechat_accounts WHERE bot_id = ? AND is_active = 1 LIMIT 1');
+  const staleBotIds = prevBotIds.filter(id => id !== botId && !active.get(id));
+  return {
+    binding: getWechatAccountByAccountId(accountId),
+    companionId,
+    wasRebind: prevBotIds.length > 0,
+    staleBotIds,
+    previousBotId: staleBotIds[0] || null,
+  };
 }
 
 function generatePendingBindCode() {
@@ -3967,9 +4273,8 @@ export function getPendingBindSession(sessionId) {
   return row;
 }
 
-export function consumePendingBindSessionForWechat({ wechatUserId, botId, botToken, bindCode = null, displayName = null, avatarUrl = null }) {
-  const db = getDb();
-  const tx = db.transaction(() => {
+export function consumePendingBindSessionForWechat({ bindCode = null, ...options }) {
+  return consumeBindSession(options, db => {
     db.prepare(`
       UPDATE pending_bind_sessions
       SET status = 'expired'
@@ -4001,62 +4306,44 @@ export function consumePendingBindSessionForWechat({ wechatUserId, botId, botTok
       if (sessions.length !== 1) return null;
       session = sessions[0];
     }
-    if (!session) return null;
-
-    const boundToOther = getActiveBindingByWechat(db, wechatUserId, botId);
-    if (boundToOther?.account_id && Number(boundToOther.account_id) !== Number(session.user_id)) {
-      db.prepare(`
-        UPDATE pending_bind_sessions
-        SET status = 'failed', error_message = ?, consumed_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-      `).run('该微信已绑定其他账号', session.id);
-      return { errorCode: 'WECHAT_BOUND', errorMessage: '该微信已绑定其他账号' };
-    }
-
-    const currentCompanion = findCurrentCompanionForAccount(db, session.user_id, botId);
-    const wasRebind = Boolean(db.prepare(`
-      SELECT id FROM wechat_accounts
-      WHERE account_id = ? AND is_active = 1
-      LIMIT 1
-    `).get(session.user_id));
-    const companionId = currentCompanion?.id ?? null;
-    createOrMoveWechatUser(db, { wechatUserId, displayName, avatarUrl, companion: currentCompanion || null });
-    ensureCompanionBot(db, companionId, botId);
-
-    db.prepare(`
-      UPDATE wechat_accounts
-      SET is_active = 0, updated_at = CURRENT_TIMESTAMP
-      WHERE (account_id = ? OR user_id = ?) AND is_active = 1
-    `).run(session.user_id, session.user_id);
-
-    db.prepare(`
-      INSERT INTO wechat_accounts
-        (account_id, user_id, wechat_user_id, bot_id, bot_token, companion_id, display_name, avatar_url, login_session_id, is_active, bound_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-    `).run(session.user_id, session.user_id, wechatUserId, botId, botToken, companionId, displayName, avatarUrl, session.id);
-
-    db.prepare(`
-      UPDATE pending_bind_sessions
-      SET status = 'success',
-          wechat_user_id = ?,
-          companion_id = ?,
-          consumed_at = CURRENT_TIMESTAMP
-      WHERE id = ? AND status IN ('pending', 'expired')
-    `).run(wechatUserId, companionId, session.id);
-
-    return {
-      session: db.prepare('SELECT * FROM pending_bind_sessions WHERE id = ?').get(session.id),
-      binding: db.prepare('SELECT * FROM wechat_accounts WHERE account_id = ? AND is_active = 1 ORDER BY updated_at DESC LIMIT 1').get(session.user_id),
-      companionId,
-      wasRebind,
-    };
+    return session;
   });
-  const result = tx();
-  if (result?.errorCode) {
-    const error = new Error(result.errorMessage);
-    error.code = result.errorCode;
-    throw error;
-  }
+}
+
+export function consumeQrcodeBindSession({ sessionId, accountId, ...options }) {
+  const { binding, companionId, staleBotIds, previousBotId } = consumeBindSession(options, db => {
+    const session = db.prepare(`SELECT * FROM pending_bind_sessions
+      WHERE id = ? AND user_id = ? AND status = 'pending' AND consumed_at IS NULL
+        AND datetime(expires_at) > datetime('now')`).get(sessionId, accountId);
+    if (!session) throw new Error('pending bind session not found');
+    return session;
+  });
+  return { binding, companionId, staleBotIds, previousBotId };
+}
+
+function consumeBindSession(options, selectSession) {
+  const db = getDb();
+  const result = db.transaction(() => {
+    const session = selectSession(db);
+    if (!session) return null;
+    let bound;
+    try {
+      bound = rebindWechatAccountCore(db, {
+        ...options, accountId: session.user_id, loginSessionId: session.id,
+      });
+    } catch (error) {
+      if (error.code !== 'WECHAT_BOUND') throw error;
+      db.prepare(`UPDATE pending_bind_sessions SET status = 'failed', error_message = ?,
+        consumed_at = CURRENT_TIMESTAMP WHERE id = ?`).run(error.message, session.id);
+      return { error };
+    }
+    db.prepare(`UPDATE pending_bind_sessions SET status = 'success', wechat_user_id = ?,
+      companion_id = ?, consumed_at = CURRENT_TIMESTAMP WHERE id = ?`)
+      .run(options.wechatUserId, bound.companionId, session.id);
+    return { ...bound, session: getPendingBindSession(session.id) };
+  })();
+  // Commit the terminal session state before reporting a binding conflict.
+  if (result?.error) throw result.error;
   return result;
 }
 
@@ -4098,8 +4385,11 @@ export function getProCompanions() {
     SELECT c.*, u.wechat_user_id
     FROM companions c
     JOIN users u ON u.id = c.user_id
-    WHERE u.plan = 'pro'
-      AND (u.plan_expires_at IS NULL OR datetime(u.plan_expires_at) > datetime('now'))
+    LEFT JOIN user_accounts ua ON ua.id = c.owner_account_id
+    WHERE COALESCE(ua.plan, u.plan) = 'pro'
+      AND CASE WHEN ua.id IS NOT NULL
+        THEN ua.plan_expires_at IS NULL OR datetime(ua.plan_expires_at) > datetime('now')
+        ELSE u.plan_expires_at IS NULL OR datetime(u.plan_expires_at) > datetime('now') END
     ORDER BY c.id ASC
   `).all().map(parseCompanionRow);
 }
@@ -4139,6 +4429,14 @@ export function ensureCompanion(wechatUserId, botId) {
 // BILLING_DISABLED 2026-05-26：内测期所有用户视为 Pro
 // 18 岁后恢复时：把 BETA_ALL_PRO 改为 false 即可还原原逻辑
 const BETA_ALL_PRO = true;
+
+export function getAccountPlan(accountId, { ignoreBeta = false } = {}) {
+  if (BETA_ALL_PRO && !ignoreBeta) return { plan: 'pro', plan_expires_at: null, isPro: true, beta: true };
+  const row = getDb().prepare('SELECT plan, plan_expires_at FROM user_accounts WHERE id = ?').get(accountId);
+  const expiry = row?.plan_expires_at ?? null;
+  const isPro = row?.plan === 'pro' && (expiry === null || parseDbTimestampMs(expiry) > Date.now());
+  return { plan: isPro ? 'pro' : 'free', plan_expires_at: expiry, isPro };
+}
 
 export function getUserPlan(userId) {
   if (BETA_ALL_PRO) {
@@ -4213,18 +4511,18 @@ export function createCompanionForAccount(accountId, data = {}, { botId = null }
       throw err;
     }
 
-    // 确保 users 表存在 id = accId 的宿主行，满足 companions.user_id 外键及所有权查询
-    const userRow = db.prepare('SELECT id FROM users WHERE id = ?').get(accId);
-    if (!userRow) {
-      const account = getUserAccountById(accId);
-      const displayName = account?.username || account?.display_name || null;
-      db.prepare(`
-        INSERT INTO users (id, wechat_user_id, display_name)
-        VALUES (?, ?, ?)
-      `).run(accId, `web_account_${accId}`, displayName);
+    const wa = db.prepare(`SELECT * FROM wechat_accounts WHERE account_id = ? AND is_active = 1
+      ORDER BY updated_at DESC LIMIT 1`).get(accId);
+    const identity = wa?.wechat_user_id || `web_account_${accId}`;
+    let host = db.prepare('SELECT id FROM users WHERE wechat_user_id = ?').get(identity);
+    if (!host) {
+      const reuseId = !wa?.wechat_user_id && !db.prepare('SELECT id FROM users WHERE id = ?').get(accId);
+      const name = wa?.display_name || getUserAccountById(accId)?.username || null;
+      const info = db.prepare('INSERT INTO users (id, wechat_user_id, display_name) VALUES (?, ?, ?)')
+        .run(reuseId ? accId : null, identity, name);
+      host = { id: info.lastInsertRowid };
     }
-
-    const effectiveBotId = String(botId || `web_${accId}`);
+    const effectiveBotId = String(botId || (wa?.wechat_user_id && wa.bot_id) || `web_${accId}`);
     const dataWithDefaults = {
       sticker_reply_enabled: 1,
       proactive_daily_target: 4,
@@ -4232,9 +4530,13 @@ export function createCompanionForAccount(accountId, data = {}, { botId = null }
     };
     const fields = buildUpsertFields(dataWithDefaults);
     const info = db.prepare(`
-      INSERT INTO companions (user_id, bot_id${fields.cols.length ? ', ' + fields.cols.join(', ') : ''})
-      VALUES (?, ?${fields.cols.length ? ', ' + fields.placeholders.join(', ') : ''})
-    `).run(accId, effectiveBotId, ...fields.values);
+      INSERT INTO companions (user_id, bot_id, owner_account_id, ownership_status, ${fields.cols.join(', ')})
+      VALUES (?, ?, ?, 'verified', ${fields.placeholders.join(', ')})
+    `).run(host.id, effectiveBotId, accId, ...fields.values);
+    if (wa?.wechat_user_id && !wa.companion_id) {
+      db.prepare('UPDATE wechat_accounts SET companion_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+        .run(info.lastInsertRowid, wa.id);
+    }
     return info.lastInsertRowid;
   });
 
@@ -4440,28 +4742,59 @@ export function saveOpenLoop({ companionId, title, dueAt = null, emotionalWeight
   return info.lastInsertRowid;
 }
 
-export function listOpenLoops(companionId, { status = 'open', limit = 50 } = {}) {
+function buildOpenLoopBarrierClause(companionId) {
+  const owner = getDb().prepare('SELECT user_id FROM companions WHERE id = ?').get(companionId);
+  // 撤回表按文本保存用户 ID，与 recordMemoryRevocation 使用相同的转换。
+  const ownerUserId = owner?.user_id == null ? null : String(owner.user_id);
+  const barrier = getMemoryRecallBarrier(companionId, ownerUserId);
+  const args = [ownerUserId, ownerUserId];
+  let sql = `AND NOT EXISTS (
+    SELECT 1 FROM memory_revoked_turns r
+    WHERE r.companion_id = companion_open_loops.companion_id AND (? IS NULL OR r.user_id = ?)
+      AND source_message_id GLOB '[0-9]*' AND source_message_id != ''
+      AND r.turn_id = CAST(source_message_id AS INTEGER))`;
+  // 单条撤回也会更新 revoked_at，只有清空历史才按创建时间隔离无来源约定。
+  const afterClear = '? IS NOT NULL AND julianday(created_at) > julianday(?)';
+  if (barrier.clear_turn_id_cutoff > 0) {
+    sql += ` AND ((source_message_id IS NOT NULL AND source_message_id GLOB '[0-9]*'
+      AND source_message_id != '' AND CAST(source_message_id AS INTEGER) > ?)
+      OR ((source_message_id IS NULL OR source_message_id = '' OR source_message_id NOT GLOB '[0-9]*')
+        AND ${afterClear}))`;
+    args.push(barrier.clear_turn_id_cutoff, barrier.revoked_at, barrier.revoked_at);
+  } else if (barrier.clear_revision > 0) {
+    sql += ` AND (${afterClear})`;
+    args.push(barrier.revoked_at, barrier.revoked_at);
+  }
+  return { sql, args };
+}
+
+export function listOpenLoops(companionId, { status = 'open', limit = 50, loopKinds = null, respectBarrier = false } = {}) {
+  const kinds = Array.isArray(loopKinds) ? loopKinds : [];
+  const filter = kinds.length ? `AND loop_kind IN (${kinds.map(() => '?').join(',')})` : '';
+  const barrier = respectBarrier === true ? buildOpenLoopBarrierClause(companionId) : { sql: '', args: [] };
   const db = getDb();
   return db.prepare(`
     SELECT * FROM companion_open_loops
-    WHERE companion_id = ? AND status = ?
+    WHERE companion_id = ? AND status = ? ${filter} ${barrier.sql}
     ORDER BY emotional_weight DESC, due_at ASC, id DESC
     LIMIT ?
-  `).all(companionId, status, limit);
+  `).all(companionId, status, ...kinds, ...barrier.args, limit);
 }
 
 // 临近到期 / 已到期未 resolve 的 loops（给 proactive 用）
 export function listDueOpenLoops(companionId, { withinHours = 24 } = {}) {
   const db = getDb();
+  const barrier = buildOpenLoopBarrierClause(companionId);
   // due_at 在 +withinHours 内或已过期；按权重排序
   return db.prepare(`
     SELECT * FROM companion_open_loops
     WHERE companion_id = ? AND status = 'open'
       AND due_at IS NOT NULL
       AND datetime(due_at) <= datetime('now', '+' || ? || ' hours')
+      AND loop_kind IN ('appointment', 'user_said') ${barrier.sql}
     ORDER BY emotional_weight DESC, due_at ASC
     LIMIT 5
-  `).all(companionId, withinHours);
+  `).all(companionId, withinHours, ...barrier.args);
 }
 
 export function resolveOpenLoop(loopId, resolvedText = null) {
@@ -4477,6 +4810,58 @@ export function resolveOpenLoop(loopId, resolvedText = null) {
 export function markOpenLoopFollowedUp(loopId) {
   const db = getDb();
   db.prepare(`UPDATE companion_open_loops SET followed_up_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(loopId);
+}
+
+export function listAllOpenLoops(companionId, limit = 80) {
+  return getDb()
+    .prepare(`SELECT * FROM companion_open_loops WHERE companion_id = ? ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, id DESC LIMIT ?`)
+    .all(companionId, Math.max(1, Math.min(200, Number(limit) || 80)));
+}
+
+export function updateOpenLoopForCompanion(companionId, loopId, { status, title, dueAt, resolvedText } = {}) {
+  const db = getDb();
+  const row = db.prepare(`SELECT * FROM companion_open_loops WHERE id = ? AND companion_id = ?`).get(Number(loopId), companionId);
+  if (!row) return null;
+  const sets = [];
+  const args = [];
+  if (status !== undefined) {
+    if (!['open', 'resolved', 'cancelled', 'expired'].includes(status)) {
+      throw new Error('open_loop status 无效');
+    }
+    sets.push('status = ?');
+    args.push(status);
+    if (status === 'resolved' || status === 'cancelled' || status === 'expired') {
+      sets.push('resolved_at = COALESCE(resolved_at, CURRENT_TIMESTAMP)');
+    } else if (status === 'open') {
+      sets.push('resolved_at = NULL');
+    }
+  }
+  if (title !== undefined) {
+    const clean = replaceUserWording(redactSensitiveInfo(String(title || '').trim()), companionUserAlias(companionId)).slice(0, 200);
+    if (!clean) throw new Error('约定标题不能为空');
+    sets.push('title = ?');
+    args.push(clean);
+  }
+  if (dueAt !== undefined) {
+    sets.push('due_at = ?');
+    args.push(dueAt ? String(dueAt).trim().slice(0, 40) : null);
+  }
+  if (resolvedText !== undefined) {
+    sets.push('resolved_text = ?');
+    args.push(resolvedText ? redactSensitiveInfo(String(resolvedText)).slice(0, 300) : null);
+  }
+  if (sets.length) {
+    sets.push('updated_at = CURRENT_TIMESTAMP');
+    db.prepare(`UPDATE companion_open_loops SET ${sets.join(', ')} WHERE id = ? AND companion_id = ?`)
+      .run(...args, Number(loopId), companionId);
+  }
+  return db.prepare(`SELECT * FROM companion_open_loops WHERE id = ? AND companion_id = ?`).get(Number(loopId), companionId);
+}
+
+export function deleteOpenLoopForCompanion(companionId, loopId) {
+  return getDb()
+    .prepare(`DELETE FROM companion_open_loops WHERE id = ? AND companion_id = ?`)
+    .run(Number(loopId), companionId).changes;
 }
 
 // stale: due_at 过期 7+ 天且未 resolve / 没 due_at 但创建 14+ 天的；定期 cron 跑
@@ -4512,14 +4897,46 @@ export function markHerPromiseDelivered(loopId, deliveredText = null) {
   } catch { /* 履约标记失败不致命 */ }
 }
 
+export function expireHerPromise(loopId, reason = 'expired') {
+  return getDb().prepare(`
+    UPDATE companion_open_loops SET status = 'stale', resolved_at = ?, resolved_text = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND loop_kind = 'her_promise' AND status = 'open'
+  `).run(new Date().toISOString(), ('expired:' + reason).slice(0, 200), loopId).changes;
+}
+
+export function recordHerPromiseAttempt(loopId, { reason = 'failed', nowMs = Date.now(), maxAttempts = 3 } = {}) {
+  const db = getDb();
+  return db.transaction(() => {
+    const row = db.prepare("SELECT promise_payload FROM companion_open_loops WHERE id = ? AND loop_kind = 'her_promise' AND status = 'open'").get(loopId);
+    if (!row) return null;
+    let payload = {};
+    try { payload = JSON.parse(row.promise_payload) || {}; } catch {}
+    const previous = Number(payload.makeup_attempts);
+    const attempts = Number.isSafeInteger(previous) && previous > 0 ? previous + 1 : 1;
+    const expired = attempts >= maxAttempts;
+    const backoffMs = [15 * 60_000, 60 * 60_000, 4 * 3600_000][Math.min(attempts - 1, 2)];
+    const nextRetryAt = expired ? null : nowMs + backoffMs;
+    db.prepare('UPDATE companion_open_loops SET promise_payload = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+      .run(JSON.stringify({ ...payload, makeup_attempts: attempts, next_retry_at: nextRetryAt, last_error: reason }), loopId);
+    if (expired) expireHerPromise(loopId, 'max_attempts:' + reason);
+    return expired ? { expired, attempts } : { expired, attempts, nextRetryAt };
+  })();
+}
+
 export function markStaleOpenLoops(companionId = null) {
   const db = getDb();
   const where = companionId ? 'AND companion_id = ?' : '';
   const args = companionId ? [companionId] : [];
-  return db.prepare(`
+  const expired = db.prepare(`
+    UPDATE companion_open_loops SET status = 'stale', updated_at = CURRENT_TIMESTAMP,
+      resolved_at = COALESCE(resolved_at, CURRENT_TIMESTAMP), resolved_text = COALESCE(resolved_text, 'expired:ttl_48h')
+    WHERE status = 'open' AND loop_kind = 'her_promise' ${where}
+      AND datetime(COALESCE(due_at, created_at)) < datetime('now', '-48 hours')
+  `).run(...args).changes;
+  return expired + db.prepare(`
     UPDATE companion_open_loops
     SET status = 'stale', updated_at = CURRENT_TIMESTAMP
-    WHERE status = 'open' ${where}
+    WHERE status = 'open' AND loop_kind IS NOT 'her_promise' ${where}
       AND (
         (due_at IS NOT NULL AND datetime(due_at) < datetime('now', '-7 days'))
         OR (due_at IS NULL AND datetime(created_at) < datetime('now', '-14 days'))
@@ -4567,9 +4984,9 @@ function companionUserAlias(companionId) {
 // 等却被旧签名静默丢弃(落库错贴 auto/event)，本次起才真正落库。
 export function getMemoryRecallBarrier(companionId, userId) {
   if (userId == null) userId = getDb().prepare('SELECT user_id FROM companions WHERE id=?').get(companionId)?.user_id;
-  if (userId == null) return { revision: 0, revoked_at: null, turn_id_cutoff: 0 };
-  return getDb().prepare('SELECT revision, revoked_at, turn_id_cutoff FROM memory_recall_barriers WHERE companion_id=? AND user_id=?')
-    .get(companionId, String(userId)) || { revision: 0, revoked_at: null, turn_id_cutoff: 0 };
+  if (userId == null) return { revision: 0, summary_revision: 0, clear_revision: 0, revoked_at: null, turn_id_cutoff: 0, clear_turn_id_cutoff: 0 };
+  return getDb().prepare('SELECT revision, summary_revision, clear_revision, revoked_at, turn_id_cutoff, clear_turn_id_cutoff FROM memory_recall_barriers WHERE companion_id=? AND user_id=?')
+    .get(companionId, String(userId)) || { revision: 0, summary_revision: 0, clear_revision: 0, revoked_at: null, turn_id_cutoff: 0, clear_turn_id_cutoff: 0 };
 }
 
 export function getRecallableMemories(companionId, userId) {
@@ -4578,27 +4995,64 @@ export function getRecallableMemories(companionId, userId) {
   if (userId == null) return [];
   const rows = db.prepare('SELECT * FROM companion_memories WHERE companion_id=? AND user_id=? ORDER BY importance DESC, created_at DESC, id DESC')
     .all(companionId, userId);
-  const recallRevision = getMemoryRecallBarrier(companionId, userId).revision;
-  const hasRevocations = recallRevision > 0
-    || rows.some(row => !isMemoryRecallable(row));
-  return filterRecallableMemoryRows(rows, { hasRevocations, recallRevision });
+  return filterRecallableMemoryRows(rows, recallOptions(companionId,userId,rows));
 }
 
-function recordMemoryRevocation(companionId, userId, sourceId = null) {
+function recallOptions(companionId,userId,rows) {
+  const barrier = getMemoryRecallBarrier(companionId,userId);
+  const revokedTurnIds = getDb().prepare('SELECT turn_id FROM memory_revoked_turns WHERE companion_id=? AND user_id=?')
+    .pluck().all(companionId,String(userId));
+  // A persisted block is local to that row. Counting it again would let a
+  // blocked manual derivative invalidate unrelated NULL-provenance summaries.
+  const nonIndependentRestricted = row => !isMemoryRecallable(row.recall_blocked ? { ...row, recall_blocked: 0 } : row)
+    && row.memory_origin !== 'manual' && row.memory_origin !== 'system_event';
+  return { hasRevocations: barrier.revision > 0 || rows.some(row => !isMemoryRecallable(row)),
+    summaryHasRevocations: barrier.summary_revision > 0 || rows.some(nonIndependentRestricted),
+    recallRevision: barrier.revision, summaryRecallRevision: barrier.summary_revision,
+    turnIdCutoff: barrier.turn_id_cutoff, clearTurnIdCutoff: barrier.clear_turn_id_cutoff, revokedTurnIds };
+}
+
+function recordMemoryRevocation(companionId, userId, options = {}) {
+  const { mode, sourceId, sourceIds = [], preRevokeEvidence, preRevokeOrigin } = options;
+  const independentOrigin = preRevokeOrigin === 'manual' || preRevokeOrigin === 'system_event';
+  if (!['single_item','clear_all','reclassify','transfer'].includes(mode)) throw new Error('Invalid revocation mode');
   const db = getDb();
-  db.prepare(`INSERT INTO memory_recall_barriers (companion_id,user_id,revision,revoked_at,turn_id_cutoff)
-    VALUES (?, ?, 1, ?, COALESCE((SELECT MAX(id) FROM companion_conversation_turns WHERE companion_id=?), 0))
-    ON CONFLICT(companion_id,user_id) DO UPDATE SET revision=revision+1, revoked_at=excluded.revoked_at,
-      turn_id_cutoff=MAX(turn_id_cutoff,excluded.turn_id_cutoff)`)
-    .run(companionId,String(userId),new Date().toISOString(),companionId);
+  const now = new Date().toISOString();
+  const owner = String(userId);
+  const clear = mode === 'clear_all';
+  const transfer = mode === 'transfer';
+  const turns = new Set();
+  if (mode === 'single_item') {
+    let evidence;
+    try { evidence = JSON.parse(preRevokeEvidence); } catch { /* Legacy row */ }
+    if (Array.isArray(evidence)) for (const item of evidence) {
+      if (Number.isSafeInteger(item?.turn_id) && item.turn_id > 0) turns.add(item.turn_id);
+    }
+    const revoke = db.prepare('INSERT OR IGNORE INTO memory_revoked_turns VALUES (?,?,?,?)');
+    for (const id of turns) revoke.run(companionId,owner,id,now);
+  }
+  const standaloneIndependent = mode === 'single_item' && !turns.size && independentOrigin;
+  const keepSummaryRevision = standaloneIndependent || (transfer && options.preserveSummaryRevision === true);
+  const cutoff = clear || (mode === 'single_item' && !turns.size && !independentOrigin)
+    ? db.prepare('SELECT COALESCE(MAX(id),0) FROM companion_conversation_turns WHERE companion_id=?').pluck().get(companionId) : 0;
+  db.prepare('INSERT OR IGNORE INTO memory_recall_barriers (companion_id,user_id,revision,revoked_at,turn_id_cutoff) VALUES (?,?,0,?,0)')
+    .run(companionId,owner,now);
+  const merge = options.mergeBarrier;
+  db.prepare(`UPDATE memory_recall_barriers SET revision=MAX(revision,?)+1, revoked_at=?,
+    summary_revision=MAX(summary_revision,?)+?, clear_revision=MAX(clear_revision,?)+?, turn_id_cutoff=MAX(turn_id_cutoff,?),
+    clear_turn_id_cutoff=MAX(clear_turn_id_cutoff,?) WHERE companion_id=? AND user_id=?`)
+    .run(merge?.revision ?? 0, now, merge?.summary_revision ?? merge?.revision ?? 0, Number(!keepSummaryRevision),
+      merge?.clear_revision ?? 0, Number(clear),
+      Math.max(cutoff,merge?.turn_id_cutoff ?? 0), clear ? Math.max(cutoff,merge?.clear_turn_id_cutoff ?? 0) : (transfer ? (merge?.clear_turn_id_cutoff ?? 0) : 0),
+      companionId,owner);
   const rows = db.prepare('SELECT * FROM companion_memories WHERE companion_id=? AND user_id=?').all(companionId,userId);
   // An edit invalidates derivatives of the OLD content, even though the new source itself is active.
-  const visible = new Set(filterRecallableMemoryRows(rows.map(row => row.id === sourceId
-    ? { ...row, memory_status: 'deleted' } : row), { hasRevocations: true,
-      recallRevision: getMemoryRecallBarrier(companionId, userId).revision }).map(row => row.id));
+  const invalid = new Set(sourceId ? [sourceId] : sourceIds);
+  const visible = new Set(filterRecallableMemoryRows(rows.map(row => invalid.has(row.id)
+    ? { ...row, memory_status: 'deleted' } : row), recallOptions(companionId,userId,rows)).map(row => row.id));
   const block = db.prepare('UPDATE companion_memories SET recall_blocked=1 WHERE id=?');
   for (const row of rows) {
-    if (row.id !== sourceId && !visible.has(row.id)
+    if (!invalid.has(row.id) && !visible.has(row.id)
       && (row.source_memory_ids != null || row.memory_layer === 'summary' || /_summary$/.test(row.memory_type))) block.run(row.id);
   }
 }
@@ -4616,31 +5070,37 @@ function prepareMemoryContent(companionId, content, keywords = null) {
 
 export function saveMemory({ companionId, userId, memoryType, content, importance = 5, keywords = null, embedding = null, embeddingMeta = null, pinned = null,
   memorySource = null, memoryLayer = null, memoryWeight = null, sourceMemoryIds = null, expectedRecallRevision = null,
-  memoryOrigin = 'unknown', originMetadata = null }) {
-  if (!['unknown','conversation','synthetic','persona','imported'].includes(memoryOrigin)) return null;
+  memoryOrigin = 'unknown', memorySubject = null, originMetadata = null }) {
+  if (!['unknown','conversation','synthetic','persona','imported','manual','system_event'].includes(memoryOrigin)) return null;
+  if (memoryOrigin === 'system_event') {
+    memorySubject ??= 'companion';
+    if (!['companion','shared'].includes(memorySubject)) return null;
+  }
+  if (memorySubject != null && !MEMORY_SUBJECTS.has(memorySubject)) return null;
   const prepared = prepareMemoryContent(companionId, content, keywords);
   if (!prepared) return null;
   const db = getDb();
   return db.transaction(() => {
     const owner = db.prepare('SELECT user_id FROM companions WHERE id=?').get(companionId);
     if (expectedRecallRevision != null && owner && String(owner.user_id) !== String(userId)) return null;
-    const revision = getMemoryRecallBarrier(companionId, userId).revision;
-    if (expectedRecallRevision != null && revision !== expectedRecallRevision) return null;
+    const barrier = getMemoryRecallBarrier(companionId, userId);
+    if (expectedRecallRevision != null && barrier.revision !== expectedRecallRevision) return null;
     if (embeddingMeta && !validMemoryVector({...embeddingMeta,vector:embedding},content)) return null;
     const sources = memorySourceIds(sourceMemoryIds);
     if (sources === false) return null;
     if (sources) {
-      if (!sources.length && revision > 0 && expectedRecallRevision == null) return null;
+      if (!sources.length && barrier.revision > 0 && expectedRecallRevision == null) return null;
       const allowed = new Set(getRecallableMemories(companionId,userId).map(row => row.id));
       if (sources.some(id => !allowed.has(id))) return null;
     }
     const isPinned = pinned !== null ? (pinned ? 1 : 0) : (importance >= 7 ? 1 : 0);
     const cols = ['companion_id', 'user_id', 'memory_type', 'content', 'importance', 'pinned', 'keywords', 'embedding', 'source_memory_ids', 'source_recall_revision'];
     const vals = [companionId, userId, memoryType, prepared.content, importance, isPinned, prepared.keywords,
-      embedding && !prepared.changed ? packEmbedding(embedding) : null, sources == null ? null : JSON.stringify(sources), revision];
+      embedding && !prepared.changed ? packEmbedding(embedding) : null, sources == null ? null : JSON.stringify(sources), barrier.summary_revision];
     if (memorySource != null) { cols.push('memory_source'); vals.push(memorySource); }
     if (memoryLayer != null) { cols.push('memory_layer'); vals.push(memoryLayer); }
     if (memoryWeight != null) { cols.push('memory_weight'); vals.push(memoryWeight); }
+    if (memorySubject) { cols.push('memory_subject'); vals.push(memorySubject); }
     cols.push('memory_origin', 'origin_metadata');
     vals.push(memoryOrigin, originMetadata == null ? null : JSON.stringify(originMetadata));
     if (embeddingMeta && !prepared.changed) { cols.push('embedding_meta'); vals.push(JSON.stringify(embeddingMeta)); }
@@ -4667,17 +5127,26 @@ export function writeMemoryEmbedding(memoryId,companionId,userId,result,{expecte
 
 // v1.x 修(#1)：memory_type → memory_layer 映射（与 memory_v2.mjs LAYER_MAP 一致，
 /** Return only explicitly supplied real turns from the current owner and recall epoch. */
-export function getMemoryEvidenceTurns(companionId, userId, turnIds) {
+export function getMemoryEvidenceTurns(companionId, userId, turnIds, { contextOnly = false } = {}) {
   if (!Array.isArray(turnIds) || !turnIds.length || turnIds.length > 160
     || !turnIds.every(id => Number.isSafeInteger(id) && id > 0)) return [];
   const db = getDb();
   const owner = db.prepare('SELECT user_id FROM companions WHERE id=?').get(companionId);
   if (!owner || String(owner.user_id) !== String(userId)) return [];
   const ids = [...new Set(turnIds)];
-  const cutoff = getMemoryRecallBarrier(companionId,userId).turn_id_cutoff;
+  const { turn_id_cutoff: cutoff, revision } = getMemoryRecallBarrier(companionId,userId);
+  // A correction is a one-shot instruction. Do not replay it as new evidence,
+  // but keep the replacement turn available to summaries and history.
+  if (!contextOnly && revision && db.prepare(`SELECT 1 FROM companion_memories old
+    JOIN companion_memories replacement ON replacement.id=old.conflict_of
+    JOIN json_each(CASE WHEN json_valid(replacement.memory_evidence) THEN replacement.memory_evidence ELSE '[]' END) e
+    WHERE old.companion_id=? AND old.user_id=? AND old.memory_status='contradicted'
+      AND e.type='object' AND json_extract(e.value,'$.turn_id') IN (${ids.map(()=>'?').join(',')}) LIMIT 1`)
+    .get(companionId,userId,...ids)) return [];
   const turns = db.prepare(`SELECT id,companion_id,role,content,synthetic,created_at FROM companion_conversation_turns
-    WHERE companion_id=? AND COALESCE(synthetic,0)=0 AND COALESCE(import_unverified,0)=0 AND id>? AND id IN (${ids.map(()=>'?').join(',')})
-    ORDER BY id`).all(companionId,cutoff,...ids);
+    WHERE companion_id=? AND COALESCE(synthetic,0)=0 AND COALESCE(import_unverified,0)=0 AND id>?
+      AND id NOT IN (SELECT turn_id FROM memory_revoked_turns WHERE companion_id=? AND user_id=?) AND id IN (${ids.map(()=>'?').join(',')})
+    ORDER BY id`).all(companionId,cutoff,companionId,String(userId),...ids);
   return turns.length === ids.length ? turns : [];
 }
 
@@ -4717,7 +5186,7 @@ export function saveGroundedMemories(inputs) {
     for (const [targetId, replacementId] of pending) {
       patchMemory(targetId,companionId,{memory_status:'contradicted',conflict_of:replacementId});
     }
-    const revision = getMemoryRecallBarrier(companionId,userId).revision;
+    const summaryRevision = getMemoryRecallBarrier(companionId,userId).summary_revision;
     for (const result of results) {
       if (!result.memory) continue;
       // Fresh conversation-only assertions were validated before OUR atomic
@@ -4725,7 +5194,7 @@ export function saveGroundedMemories(inputs) {
       // or rows with dependencies invalidated by the corrections above.
       if (result.created && result.memory.source_memory_ids === '[]' && !correctedIds.has(result.memory.id)) {
         db.prepare('UPDATE companion_memories SET source_recall_revision=?,recall_blocked=0 WHERE id=?')
-          .run(revision,result.memory.id);
+          .run(summaryRevision,result.memory.id);
       }
       result.memory = db.prepare('SELECT * FROM companion_memories WHERE id=?').get(result.memory.id);
     }
@@ -4739,7 +5208,9 @@ function saveGroundedMemoryCandidate(input, pendingCorrections = null) {
   if (!Number.isSafeInteger(expectedRecallRevision)) return rejected;
   return getDb().transaction(() => {
     if (getMemoryRecallBarrier(companionId,userId).revision !== expectedRecallRevision) return rejected;
-    const turns = getMemoryEvidenceTurns(companionId,userId,allowedTurnIds);
+    if (!getMemoryEvidenceTurns(companionId,userId,allowedTurnIds,{ contextOnly: true }).length || !Array.isArray(evidence) || !evidence.length || evidence.length > 6
+      || evidence.some(item => !allowedTurnIds.includes(item?.turn_id))) return rejected;
+    const turns = getMemoryEvidenceTurns(companionId,userId,evidence.map(item => item.turn_id));
     const checked = validateMemoryEvidence({ subject,evidence,turns });
     if (!checked) return rejected;
     // Evidence copies must not become a second, unfiltered store for secrets.
@@ -4752,8 +5223,15 @@ function saveGroundedMemoryCandidate(input, pendingCorrections = null) {
     if (replaces === false || replaces === null || replaces.length > 20) return rejected;
     const targets = replaces.map(id=>eligible.find(row=>row.id===id));
     if (pendingCorrections && replaces.some(id => pendingCorrections.has(id))) return rejected;
-    if (targets.some(row=>!row || !['user','unknown'].includes(row.memory_subject ?? 'unknown')
+    if (targets.some(row=>!row || row.locked || !['user','unknown','companion','shared'].includes(row.memory_subject ?? 'unknown')
       || subject!=='user' || !isRelatedExplicitCorrection(row,checked.evidence,turns))) return rejected;
+    if (input.retractOnly) {
+      if (!pendingCorrections || !targets.length
+        || !checked.evidence.every(item => /撤回|否认|说错|记错|不再|没有|不是|不喜欢|从未|\b(?:never|wrong|incorrect|I do not|I don't|I have no)\b/i.test(item.quote)
+          && targets.some(row => isRelatedExplicitCorrection(row,[item],turns)))) return rejected;
+      for (const target of targets) pendingCorrections.set(target.id,null);
+      return { action: 'retracted', memory: null };
+    }
     const duplicate = eligible.find(row=>row.memory_subject===subject
       && normalizedMemoryClaim(row.content)===normalizedMemoryClaim(checked.content));
     if (duplicate && replaces.includes(duplicate.id)) return rejected;
@@ -4935,13 +5413,30 @@ export function touchRecalledMemories(companionId,userId,ids) {
   })();
 }
 
+function cleanupEventGraphForMemories(db, companionId, memoryIds = null) {
+  if (memoryIds === null) {
+    db.prepare('DELETE FROM memory_relations WHERE companion_id = ?').run(companionId);
+    db.prepare('DELETE FROM memory_entities WHERE companion_id = ?').run(companionId);
+    return;
+  }
+  if (!memoryIds.length) return;
+  const placeholders = memoryIds.map(() => '?').join(',');
+  db.prepare(`DELETE FROM memory_relations WHERE companion_id = ? AND evidence_memory_id IN (${placeholders})`)
+    .run(companionId, ...memoryIds);
+  db.prepare(`DELETE FROM memory_entities WHERE companion_id = ? AND id NOT IN (
+    SELECT source_entity_id FROM memory_relations WHERE companion_id = ?
+    UNION SELECT target_entity_id FROM memory_relations WHERE companion_id = ?
+  )`).run(companionId, companionId, companionId);
+}
+
 export function deleteMemory(memoryId, companionId) {
   const db = getDb();
   return db.transaction(() => {
-    const row = db.prepare('SELECT user_id FROM companion_memories WHERE id=? AND companion_id=?').get(memoryId,companionId);
+    const row = db.prepare('SELECT user_id, memory_evidence, memory_origin FROM companion_memories WHERE id=? AND companion_id=?').get(memoryId,companionId);
     if (!row) return 0;
+    cleanupEventGraphForMemories(db, companionId, [memoryId]);
     const result = db.prepare('DELETE FROM companion_memories WHERE id=? AND companion_id=?').run(memoryId,companionId);
-    recordMemoryRevocation(companionId,row.user_id,memoryId);
+    recordMemoryRevocation(companionId,row.user_id,{ mode: 'single_item', sourceId: memoryId, preRevokeEvidence: row.memory_evidence, preRevokeOrigin: row.memory_origin });
     return result.changes;
   })();
 }
@@ -4951,7 +5446,8 @@ export function clearMemories(companionId, userId) {
     const result = getDb().prepare('DELETE FROM companion_memories WHERE companion_id=? AND user_id=?').run(companionId,userId);
     // An explicit clear also cancels generation that has not saved its first row.
     if (result.changes || getDb().prepare('SELECT 1 FROM companions WHERE id=? AND user_id=?').get(companionId,userId)) {
-      recordMemoryRevocation(companionId,userId);
+      cleanupEventGraphForMemories(getDb(), companionId);
+      recordMemoryRevocation(companionId,userId,{ mode: 'clear_all' });
     }
     return result.changes;
   })();
@@ -4963,7 +5459,8 @@ export function softClearMemories(companionId,userId) {
       WHERE companion_id=? AND user_id=? AND COALESCE(memory_status,'active')!='deleted'`)
       .run(new Date().toISOString(),companionId,userId);
     if (result.changes || getDb().prepare('SELECT 1 FROM companions WHERE id=? AND user_id=?').get(companionId,userId)) {
-      recordMemoryRevocation(companionId,userId);
+      cleanupEventGraphForMemories(getDb(), companionId);
+      recordMemoryRevocation(companionId,userId,{ mode: 'clear_all' });
     }
     return result.changes;
   })();
@@ -5044,14 +5541,15 @@ export function getAllActiveCompanions() {
     SELECT
       c.*,
       u.wechat_user_id,
-      u.plan AS user_plan,
-      u.plan_expires_at
+      COALESCE(ua.plan, u.plan) AS user_plan,
+      CASE WHEN ua.id IS NOT NULL THEN ua.plan_expires_at ELSE u.plan_expires_at END AS plan_expires_at
     FROM companions c
     JOIN users u ON u.id = c.user_id
     JOIN wechat_accounts wa
       ON wa.wechat_user_id = u.wechat_user_id
      AND wa.bot_id = c.bot_id
      AND wa.is_active = 1
+    LEFT JOIN user_accounts ua ON ua.id = COALESCE(c.owner_account_id, wa.account_id)
   `).all().map(row => parseCompanionRow(row));
 }
 
@@ -5143,11 +5641,12 @@ export function getConversationTurnsBetween(companionId, startSql, endSql, limit
     SELECT id, role, content, topic, created_at
     FROM companion_conversation_turns
     WHERE companion_id = ?
+      AND id NOT IN (SELECT turn_id FROM memory_revoked_turns WHERE companion_id=companion_conversation_turns.companion_id)
       AND id > COALESCE((SELECT MAX(turn_id_cutoff) FROM memory_recall_barriers WHERE companion_id = companion_conversation_turns.companion_id), 0)
       AND created_at >= ?
       AND created_at < ?
       AND COALESCE(synthetic, 0) = 0 AND COALESCE(import_unverified, 0) = 0   -- v1.6 I: 排除 backfill 虚构历史，防 cron 反思"昨日"误抓 90 天前虚拟事件
-    ORDER BY created_at ASC
+    ORDER BY created_at ASC, id ASC
     LIMIT ?
   `).all(companionId, startSql, endSql, safeLimit);
 }
@@ -5394,6 +5893,13 @@ function parseWardrobeRow(row) {
   };
 }
 
+function clearWardrobeStylistNote(companionId) {
+  if (!companionId) return;
+  try {
+    deleteAppSetting(`wardrobe_stylist_note:${companionId}`);
+  } catch { /* non-fatal when app_settings unavailable */ }
+}
+
 export function createWardrobeItem({
   companionId,
   slot = 'top',
@@ -5516,7 +6022,9 @@ export function createWardrobeItem({
     );
     return parseWardrobeRow(db.prepare('SELECT * FROM companion_wardrobe WHERE id = ?').get(info.lastInsertRowid));
   });
-  return tx();
+  const created = tx();
+  if (created && safeStatus === 'wearing') clearWardrobeStylistNote(companionId);
+  return created;
 }
 
 export function findWardrobeItemByPreset(companionId, preset = {}) {
@@ -5672,7 +6180,9 @@ export function wearWardrobeItem(companionId, itemId, { replaceAllWearing = fals
     `).run(effectiveSlot, companionId, itemId);
     return parseWardrobeRow(db.prepare('SELECT * FROM companion_wardrobe WHERE id = ?').get(itemId));
   });
-  return tx();
+  const worn = tx();
+  if (worn) clearWardrobeStylistNote(companionId);
+  return worn;
 }
 
 export function updateWardrobeItem(companionId, itemId, fields = {}) {
@@ -5731,12 +6241,17 @@ export function updateWardrobeItem(companionId, itemId, fields = {}) {
     wearWardrobeItem(companionId, itemId);
   } else if (fields.slot !== undefined && current.status === 'wearing' && fields.status === undefined) {
     clearExcessSlotItems(db, companionId, nextSlot, itemId);
+    clearWardrobeStylistNote(companionId);
+  } else if (fields.status !== undefined) {
+    clearWardrobeStylistNote(companionId);
   }
   return parseWardrobeRow(db.prepare('SELECT * FROM companion_wardrobe WHERE id = ?').get(itemId));
 }
 
 export function deleteWardrobeItem(companionId, itemId) {
-  return getDb().prepare('DELETE FROM companion_wardrobe WHERE companion_id = ? AND id = ?').run(companionId, itemId).changes;
+  const changes = getDb().prepare('DELETE FROM companion_wardrobe WHERE companion_id = ? AND id = ?').run(companionId, itemId).changes;
+  if (changes > 0) clearWardrobeStylistNote(companionId);
+  return changes;
 }
 
 // ─── companion_wardrobe_sets（赛博朋克式自由组合套装）────────────────────────────
@@ -5951,7 +6466,9 @@ export function wearWardrobeOutfitSet(companionId, setId) {
     const refreshedSet = getWardrobeOutfitSet(companionId, setId);
     return { set: refreshedSet, items: refreshedSet?.items || [] };
   });
-  return tx();
+  const worn = tx();
+  if (worn) clearWardrobeStylistNote(companionId);
+  return worn;
 }
 
 // ─── custom_pose_library & custom_outfit_presets（自定义图文姿势/服装灵感库）─────
@@ -6392,11 +6909,19 @@ function buildReminderFields(data, { partial = false } = {}) {
   }
 
   if (!partial || data.date !== undefined) {
-    const date = String(data.date || '').trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    const date = typeof data.date === 'string' ? data.date.trim() : data.date;
+    if (!isValidCalendarYmd(date)) {
       throw Object.assign(new Error('date 必须是 YYYY-MM-DD'), { code: 'VALIDATION' });
     }
     fields.date = date;
+  }
+
+  if (!partial || data.source_kind !== undefined) {
+    const source = data.source_kind === undefined ? 'user' : data.source_kind;
+    if (!['user', 'system_milestone'].includes(source)) {
+      throw Object.assign(new Error('source_kind 必须是 user/system_milestone'), { code: 'VALIDATION' });
+    }
+    fields.source_kind = source;
   }
 
   if (!partial || data.repeat_rule !== undefined) {
@@ -6465,10 +6990,19 @@ export function updateReminder(companionId, reminderId, data) {
   const fields = buildReminderFields(data, { partial: true });
   if (Object.keys(fields).length === 0) return existing;
 
-  const sets = Object.keys(fields).map(k => `${k} = ?`).join(', ');
+  const rescheduled = fields.date !== undefined && fields.date !== existing.date;
+  const reenabled = fields.enabled === 1 && !existing.enabled
+    && (fields.repeat_rule ?? existing.repeat_rule) === 'once'
+    && (fields.date ?? existing.date) >= shanghaiDateKey();
+  if ((rescheduled || reenabled) && data.last_triggered_at === undefined) fields.last_triggered_at = null;
+
+  const sets = Object.keys(fields).map(k => k + ' = ?');
+  const changed = ['title', 'reminder_type', 'date', 'repeat_rule', 'message_template', 'enabled']
+    .some(k => k in fields && fields[k] !== (k === 'enabled' ? Number(existing.enabled) : existing[k]));
+  if (changed) sets.push('version = COALESCE(version, 1) + 1');
   db.prepare(`
     UPDATE companion_reminders
-    SET ${sets}, updated_at = CURRENT_TIMESTAMP
+    SET ${sets.join(', ')}, updated_at = CURRENT_TIMESTAMP
     WHERE companion_id = ? AND id = ?
   `).run(...Object.values(fields), companionId, reminderId);
   return getReminderById(companionId, reminderId);
@@ -6483,25 +7017,23 @@ export function deleteReminder(companionId, reminderId) {
   return info.changes;
 }
 
-function localDateString(date = new Date()) {
-  const yyyy = date.getFullYear();
-  const mm = String(date.getMonth() + 1).padStart(2, '0');
-  const dd = String(date.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
-}
-
 function sameDay(ts, ymd) {
-  return typeof ts === 'string' && ts.slice(0, 10) === ymd;
+  const day = reminderTriggeredDateKey(ts);
+  return day ? day === ymd : (typeof ts === 'string' && ts.slice(0, 10) === ymd);
 }
 
-function isReminderDue(reminder, today) {
-  if (!reminder.enabled) return false;
-  if (sameDay(reminder.last_triggered_at, today)) return false;
-  if (reminder.repeat_rule === 'yearly') return reminder.date.slice(5) === today.slice(5);
-  return reminder.date <= today;
+function isReminderDue(reminder, today = shanghaiDateKey()) {
+  if (!reminder?.enabled || sameDay(reminder.last_triggered_at, today)) return false;
+  if (reminder.repeat_rule === 'yearly') {
+    if (today < reminder.date) return false;
+    const md = reminder.date.slice(5);
+    if (md === '02-29' && !isLeapYear(Number(today.slice(0, 4)))) return today.slice(5) === '02-28';
+    return md === today.slice(5);
+  }
+  return !reminder.last_triggered_at && reminder.date === today;
 }
 
-export function getDueReminders(companionId, today = localDateString()) {
+export function getDueReminders(companionId, today = shanghaiDateKey()) {
   const list = getReminders(companionId, 300);
   return list.filter(r => isReminderDue(r, today));
 }
@@ -6509,7 +7041,45 @@ export function getDueReminders(companionId, today = localDateString()) {
 // ─── Reminder 主动推送支持 ─────────────────────────────────────────────────────
 // 提醒表早就存在，但此前只查不推、也从不标记 last_triggered_at（导致去重失效）。
 // 这里补上：标记已触发 + 自动登记关系纪念日（认识100天 / 在一起一周年）。
+function reminderTriggeredDateKey(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  // Legacy values paired a Shanghai date with a UTC clock.
+  const legacy = /^(\d{4}-\d{2}-\d{2})(?: ([01]\d|2[0-3]):[0-5]\d:[0-5]\d)?$/.exec(trimmed);
+  if (legacy) return isValidCalendarYmd(legacy[1]) ? legacy[1] : null;
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
+    const ms = parseDbTimestampMs(trimmed);
+    return Number.isFinite(ms) ? shanghaiDateKey(new Date(ms)) : null;
+  }
+  return null;
+}
+
 function migrateReminderPush() {
+  addColIfMissing('companion_reminders', 'version', 'INTEGER NOT NULL DEFAULT 1');
+  addColIfMissing('companion_reminders', 'source_kind', "TEXT NOT NULL DEFAULT 'user'");
+  const todayKey = shanghaiDateKey();
+  db.prepare(`UPDATE companion_reminders SET source_kind = 'system_milestone'
+    WHERE reminder_type = 'anniversary' AND repeat_rule = 'once' AND source_kind = 'user'
+      AND title IN ('认识 100 天 💕', '在一起一周年 🎉')`).run();
+  const ambiguousIds = new Set();
+  const resetConfirmation = db.prepare(`UPDATE companion_reminders
+    SET last_triggered_at = NULL, version = COALESCE(version, 1) + 1, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND repeat_rule = 'once' AND enabled = 1 AND last_triggered_at IS NOT NULL`);
+  for (const row of db.prepare(`SELECT id, date, last_triggered_at, source_kind FROM companion_reminders
+    WHERE repeat_rule = 'once' AND enabled = 1 AND last_triggered_at IS NOT NULL AND date >= ?`).all(todayKey)) {
+    const triggeredDay = reminderTriggeredDateKey(row.last_triggered_at);
+    if (row.source_kind !== 'system_milestone' && triggeredDay && triggeredDay <= todayKey && row.date > triggeredDay) {
+      resetConfirmation.run(row.id);
+    } else if (row.date > todayKey || !triggeredDay) {
+      ambiguousIds.add(row.id);
+      console.warn(`[Reminder] future once requires manual review id=${row.id} date=${row.date} last_triggered_at=${row.last_triggered_at} source_kind=${row.source_kind}`);
+    }
+  }
+  db.prepare(`UPDATE companion_reminders SET enabled = 0
+    WHERE repeat_rule = 'once' AND enabled = 1 AND (
+      (last_triggered_at IS NOT NULL AND date <= ?) OR (source_kind = 'system_milestone' AND date < ?)
+    ) AND id NOT IN (SELECT value FROM json_each(?))`).run(todayKey, todayKey, JSON.stringify([...ambiguousIds]));
+
   // 防止 ensureRelationshipReminders 在用户删除自动提醒后反复重建。
   addColIfMissing('companions', 'relationship_reminders_seeded', 'INTEGER DEFAULT 0');
 }
@@ -6623,6 +7193,18 @@ export function persistContextToken(botId, userId, token) {
   `).run(botId, userId, token, Date.now());
 }
 
+export function getPersistedContextTokenStatus(botId, userId, maxAgeMs = 24 * 60 * 60 * 1000) {
+  const closed = { open: false, updatedAt: null, expiresAt: null };
+  if (!botId || !userId) return closed;
+  const row = getDb().prepare(
+    'SELECT updated_at FROM ilink_context_tokens WHERE bot_id = ? AND user_id = ?'
+  ).get(botId, userId);
+  if (!Number.isFinite(row?.updated_at)) return closed;
+  const expiresMs = row.updated_at + maxAgeMs;
+  const open = Date.now() - row.updated_at <= maxAgeMs;
+  return { open, updatedAt: row.updated_at, expiresAt: new Date(expiresMs).toISOString() };
+}
+
 export function loadPersistedContextToken(botId, userId, maxAgeMs = 24 * 60 * 60 * 1000) {
   if (!botId || !userId) return null;
   const db = getDb();
@@ -6713,24 +7295,31 @@ export function getVoiceUsageToday(companionId, dateKey) {
   return row || { char_count: 0, send_count: 0 };
 }
 
-export function markRemindersTriggered(companionId, ids, dateKey) {
-  if (!Array.isArray(ids) || ids.length === 0) return 0;
+export function markRemindersTriggered(companionId, items, dateKey = shanghaiDateKey()) {
+  if (!Array.isArray(items) || !items.length) return 0;
   const db = getDb();
-  // 用 dateKey 对齐时间戳，保证 isReminderDue 的 sameDay(last_triggered_at, today) 命中。
-  const ts = `${dateKey} ${new Date().toISOString().slice(11, 19)}`;
-  const stmt = db.prepare(`
+  const p = shanghaiParts();
+  const pad2 = n => String(n).padStart(2, '0');
+  const ts = `${dateKey}T${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)}+08:00`;
+  const sql = `
     UPDATE companion_reminders
-    SET last_triggered_at = ?, updated_at = CURRENT_TIMESTAMP
-    WHERE companion_id = ? AND id = ?
-  `);
-  const tx = db.transaction(arr => { for (const id of arr) stmt.run(ts, companionId, id); });
-  tx(ids);
-  return ids.length;
-}
-
-function fmtYmd(d) {
-  const p = n => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    SET last_triggered_at = ?, enabled = CASE WHEN repeat_rule = 'once' THEN 0 ELSE enabled END,
+        version = COALESCE(version, 1) + 1, updated_at = CURRENT_TIMESTAMP
+    WHERE companion_id = ? AND id = ? AND enabled = 1
+      AND ((repeat_rule = 'once' AND last_triggered_at IS NULL)
+        OR (repeat_rule = 'yearly' AND (last_triggered_at IS NULL OR substr(last_triggered_at, 1, 10) != ?)))`;
+  const guarded = db.prepare(sql + ' AND date = ? AND COALESCE(version, 1) = ?');
+  const legacy = db.prepare(sql);
+  return db.transaction(() => {
+    let changes = 0;
+    for (const item of items) {
+      const info = typeof item === 'number'
+        ? legacy.run(ts, companionId, item, dateKey)
+        : guarded.run(ts, companionId, item.id, dateKey, item.date, item.version);
+      changes += info.changes;
+    }
+    return changes;
+  })();
 }
 
 // 第一次见到某个 companion 时，自动登记两条关系里程碑提醒（用户可在提醒页编辑/删除/关闭）。
@@ -6740,23 +7329,20 @@ export function ensureRelationshipReminders(companion) {
   const db = getDb();
   const markSeeded = () => db.prepare('UPDATE companions SET relationship_reminders_seeded = 1 WHERE id = ?').run(companion.id);
 
-  const raw = companion.created_at;
-  if (!raw) { markSeeded(); return false; }
-  const created = new Date(String(raw).replace(' ', 'T') + (String(raw).includes('Z') ? '' : 'Z'));
-  if (isNaN(created.getTime())) { markSeeded(); return false; }
-
-  const day100 = new Date(created.getTime() + 100 * 86400_000);
-  const year1  = new Date(created.getTime() + 365 * 86400_000);
+  const createdMs = parseDbTimestampMs(companion.created_at);
+  if (!Number.isFinite(createdMs)) { markSeeded(); return false; }
+  const createdKey = shanghaiDateKey(new Date(createdMs));
+  const todayKey = shanghaiDateKey();
+  const day100 = addDaysShanghai(createdKey, 100);
+  const year1 = addCalendarYearShanghai(createdKey);
   const rows = [
-    { title: '认识 100 天 💕', reminder_type: 'anniversary', date: fmtYmd(day100), repeat_rule: 'once', message_template: '今天是我们认识 100 天的日子～' },
-    { title: '在一起一周年 🎉', reminder_type: 'anniversary', date: fmtYmd(year1),  repeat_rule: 'once', message_template: '今天是我们认识满一年的纪念日～' },
+    { title: '认识 100 天 💕', reminder_type: 'anniversary', date: day100, repeat_rule: 'once', message_template: '今天是我们认识 100 天的日子～' },
+    { title: '在一起一周年 🎉', reminder_type: 'anniversary', date: year1,  repeat_rule: 'once', message_template: '今天是我们认识满一年的纪念日～' },
   ];
-  const ins = db.prepare(`
-    INSERT INTO companion_reminders (companion_id, title, reminder_type, date, repeat_rule, message_template, enabled)
-    VALUES (?, ?, ?, ?, ?, ?, 1)
-  `);
   const tx = db.transaction(() => {
-    for (const r of rows) ins.run(companion.id, r.title, r.reminder_type, r.date, r.repeat_rule, r.message_template);
+    for (const row of rows) {
+      if (row.date >= todayKey) createReminder(companion.id, { ...row, source_kind: 'system_milestone' });
+    }
     markSeeded();
   });
   tx();
@@ -6787,14 +7373,14 @@ export function getUserProfileForRecall(userId, companionId) {
   if (!profile) return null;
   const allowed = new Set(getRecallableMemories(companionId,userId)
     .filter(row=>row.memory_subject==='user' && row.memory_evidence).map(row=>row.id));
-  const revision = getMemoryRecallBarrier(companionId,userId).revision;
+  const { clear_revision } = getMemoryRecallBarrier(companionId,userId);
   const fields = getDb().prepare('SELECT * FROM user_profile_evidence WHERE companion_id=? AND user_id=?')
     .all(companionId,String(userId));
   const result = {};
   for (const field of fields) {
     const sources = memorySourceIds(field.source_memory_ids);
-    if ((field.manual_revision != null && field.manual_revision === revision)
-      || (sources?.length && sources.every(id=>allowed.has(id)))) result[field.field] = profile[field.field];
+    if (field.manual_revision != null ? field.manual_revision === clear_revision
+      : sources?.length && sources.every(id=>allowed.has(id))) result[field.field] = profile[field.field];
   }
   return Object.keys(result).length ? result : null;
 }
@@ -6802,7 +7388,7 @@ export function getUserProfileForRecall(userId, companionId) {
 export function upsertUserProfile(userId, companionId, data, provenance = {}) {
   const db = getDb();
   return db.transaction(() => {
-  const revision = getMemoryRecallBarrier(companionId,userId).revision;
+  const { revision, clear_revision } = getMemoryRecallBarrier(companionId,userId);
   if (provenance.expectedRecallRevision != null && provenance.expectedRecallRevision !== revision) return null;
   const sources = memorySourceIds(provenance.sourceMemoryIds);
   if (sources === false) return null;
@@ -6851,7 +7437,7 @@ export function upsertUserProfile(userId, companionId, data, provenance = {}) {
       .run(companionId,String(userId),field);
     if (provenance.manual === true || sources != null) {
       db.prepare(`INSERT INTO user_profile_evidence(companion_id,user_id,field,source_memory_ids,manual_revision)
-        VALUES(?,?,?,?,?)`).run(companionId,String(userId),field,sources == null?null:JSON.stringify(sources),provenance.manual===true?revision:null);
+        VALUES(?,?,?,?,?)`).run(companionId,String(userId),field,sources == null?null:JSON.stringify(sources),provenance.manual===true?clear_revision:null);
     }
   }
   return getUserProfile(userId, companionId);
@@ -6937,15 +7523,7 @@ export function shanghaiDayBounds(date = new Date()) {
   return { dateKey, startSql: toSqlTimestamp(start), endSql: toSqlTimestamp(end) };
 }
 
-export function shanghaiDateKey(date = new Date()) {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(date).filter(p => p.type !== 'literal').map(p => [p.type, p.value]));
-  return `${parts.year}-${parts.month}-${parts.day}`;
-}
+export { shanghaiDateKey };
 
 export function shanghaiBoundsForDateKey(dateKey) {
   const [year, month, day] = dateKey.split('-').map(Number);
@@ -7000,23 +7578,20 @@ export function updateOrderStatus(orderNo, status, rawNotify = null) {
 // 升级用户 plan = 'pro'，按 days 延长。优先沿用已有未过期 plan_expires_at。
 export function grantProToAccount(accountId, days) {
   const db = getDb();
-  const binding = db.prepare(`SELECT user_id FROM wechat_accounts WHERE account_id = ? AND is_active = 1`).get(accountId);
-  const userId = binding?.user_id || accountId;
-  const row = db.prepare(`SELECT plan, plan_expires_at FROM users WHERE id = ?`).get(userId);
-  if (!row) {
-    db.prepare(`INSERT INTO users (id, plan, plan_expires_at) VALUES (?, 'pro', ?)
-                ON CONFLICT(id) DO UPDATE SET plan='pro', plan_expires_at=excluded.plan_expires_at`).run(
-      userId,
-      toSqlTimestamp(new Date(Date.now() + days * 86400_000))
-    );
-    return { userId, plan: 'pro', plan_expires_at: toSqlTimestamp(new Date(Date.now() + days * 86400_000)) };
-  }
-  const now = Date.now();
-  const existing = row.plan_expires_at ? new Date(row.plan_expires_at.replace(' ', 'T') + 'Z').getTime() : 0;
-  const base = (row.plan === 'pro' && existing > now) ? existing : now;
-  const newExpires = toSqlTimestamp(new Date(base + days * 86400_000));
-  db.prepare(`UPDATE users SET plan='pro', plan_expires_at=? WHERE id=?`).run(newExpires, userId);
-  return { userId, plan: 'pro', plan_expires_at: newExpires };
+  return db.transaction(() => {
+    const account = db.prepare('SELECT id, plan, plan_expires_at FROM user_accounts WHERE id = ?').get(accountId);
+    if (!account) throw Object.assign(new Error('账号不存在'), { code: 'NOT_FOUND' });
+    const now = Date.now();
+    const expiry = parseDbTimestampMs(account.plan_expires_at);
+    const base = account.plan === 'pro' && expiry > now ? expiry : now;
+    const newExpires = toSqlTimestamp(new Date(base + days * 86400_000));
+    db.prepare(`UPDATE user_accounts SET plan = 'pro', plan_expires_at = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?`).run(newExpires, account.id);
+    const linked = linkedPlanUsers(db, account.id);
+    const mirror = db.prepare("UPDATE users SET plan = 'pro', plan_expires_at = ? WHERE id = ?");
+    for (const user of linked) mirror.run(newExpires, user.id);
+    return { accountId: account.id, userId: linked[0]?.id ?? null, plan: 'pro', plan_expires_at: newExpires };
+  })();
 }
 
 function toSqlTimestamp(date) {
@@ -7047,7 +7622,7 @@ export function getMemoriesV2(companionId, { layer, status = 'active', q, limit 
   return { memories: rows, total };
 }
 
-export function patchMemory(memoryId, companionId, fields, { expectedRecallRevision = null } = {}) {
+export function patchMemory(memoryId, companionId, fields, { expectedRecallRevision = null, manual = false } = {}) {
   const db = getDb();
   return db.transaction(() => {
     const previous = db.prepare('SELECT * FROM companion_memories WHERE id=? AND companion_id=?').get(memoryId,companionId);
@@ -7056,6 +7631,11 @@ export function patchMemory(memoryId, companionId, fields, { expectedRecallRevis
     const allowed = new Set(['content','keywords','memory_layer','memory_weight','importance','memory_source','memory_status',
       'pinned','locked','do_not_mention','sensitive_flag','conflict_of','source_memory_ids']);
     const next = Object.fromEntries(Object.entries(fields).filter(([key]) => allowed.has(key)));
+    const editable = manual && previous.memory_source !== 'synthetic' && previous.memory_origin !== 'synthetic';
+    if (manual && 'memory_subject' in fields) {
+      if (!editable || !MEMORY_SUBJECTS.has(fields.memory_subject)) return null;
+      next.memory_subject = fields.memory_subject;
+    }
     if (!Object.keys(next).length) return previous;
     // Editing a legacy source label must not turn fiction into a factual memory.
     if (previous.memory_source === 'synthetic') next.memory_origin = 'synthetic';
@@ -7075,27 +7655,33 @@ export function patchMemory(memoryId, companionId, fields, { expectedRecallRevis
         // Explicitly refreshed conversation provenance must match the generation
         // revision. It will advance with this edit, without reviving older rows.
         if (expectedRecallRevision == null) return null;
-        next.source_recall_revision = expectedRecallRevision;
+        next.source_recall_revision = getMemoryRecallBarrier(companionId,previous.user_id).summary_revision;
       }
       const proposed = { ...previous, ...next };
       if (isMemoryRecallable(proposed) && !filterRecallableMemoryRows(candidates.map(row => row.id === memoryId ? proposed : row),
-        { hasRevocations: getMemoryRecallBarrier(companionId,previous.user_id).revision > 0,
-          recallRevision: getMemoryRecallBarrier(companionId,previous.user_id).revision }).some(row => row.id === memoryId)) return null;
+        recallOptions(companionId,previous.user_id,candidates)).some(row => row.id === memoryId)) return null;
     }
     const changedContent = next.content != null && next.content !== previous.content;
     // A manual/freeform edit cannot inherit proof for the previous wording.
-    if (changedContent && previous.memory_subject !== 'unknown') {
-      next.memory_subject = 'unknown'; next.memory_evidence = null;
-    }
+    if (editable) {
+      next.memory_origin = 'manual';
+      next.memory_subject ??= MEMORY_SUBJECTS.has(previous.memory_subject) ? previous.memory_subject : 'user';
+    } else if (changedContent) next.memory_subject = 'unknown';
+    const changedSubject = next.memory_subject != null && next.memory_subject !== previous.memory_subject;
+    if (changedContent || changedSubject) next.memory_evidence = null;
     const restricted = isMemoryRecallable(previous) && !isMemoryRecallable({ ...previous,...next });
     db.prepare(`UPDATE companion_memories SET ${Object.keys(next).map(key => key+'=?').join(',')}, updated_at=? WHERE id=? AND companion_id=?`)
       .run(...Object.values(next),new Date().toISOString(),memoryId,companionId);
-    if (changedContent || restricted) recordMemoryRevocation(companionId,previous.user_id,memoryId);
+    if (changedContent || changedSubject || restricted) recordMemoryRevocation(companionId,previous.user_id,{ mode: 'single_item', sourceId: memoryId, preRevokeEvidence: previous.memory_evidence, preRevokeOrigin: previous.memory_origin });
     if (next.source_memory_ids === '[]' && expectedRecallRevision != null) {
       db.prepare('UPDATE companion_memories SET source_recall_revision=? WHERE id=? AND companion_id=?')
-        .run(getMemoryRecallBarrier(companionId,previous.user_id).revision,memoryId,companionId);
+        .run(getMemoryRecallBarrier(companionId,previous.user_id).summary_revision,memoryId,companionId);
     }
-    return db.prepare('SELECT * FROM companion_memories WHERE id=? AND companion_id=?').get(memoryId,companionId);
+    const updated = db.prepare('SELECT * FROM companion_memories WHERE id=? AND companion_id=?').get(memoryId,companionId);
+    if (!isMemoryRecallable(updated) || updated.sensitive_flag || updated.do_not_mention || updated.memory_status !== 'active') {
+      cleanupEventGraphForMemories(db, companionId, [memoryId]);
+    }
+    return updated;
   })();
 }
 
@@ -7117,39 +7703,10 @@ export function touchMemory(memoryId, companionId) {
   `).run(now, now, memoryId, companionId);
 }
 
-/**
- * v1.9.4 安全修复：companion 所有权检查收紧
- *
- * 之前版本通过 `wa.wechat_user_id IN (SELECT wechat_user_id FROM users WHERE id = c.user_id)`
- * 隐式 JOIN — 只要两个 web account 绑了同一个微信号，就被认为共享 companion
- * 所有权。这导致越权读：account A 注册时手贱选了 account B 的微信号，
- * 立刻能看到 B 的全部 companion 数据（聊天历史 / 记忆 / 日记）。
- *
- * 新规则：所有权仅来自两条**显式**关系：
- *   1. companions.user_id === accountId（web 直接创建路径）
- *   2. wechat_accounts.companion_id === c.id 且 wa.account_id === accountId 且 wa.is_active=1
- *      （wechat 绑定路径，显式 companion 绑定）
- *
- * 不再有"绑了同个微信号 = 共享 companion"的隐式 JOIN。
- */
 export function isCompanionOwnedByAccount(companionId, accountId) {
   if (!companionId || !accountId) return false;
-  const db = getDb();
-  const row = db.prepare(`
-    SELECT 1 FROM companions c
-    WHERE c.id = ?
-      AND (
-        c.user_id = ?
-        OR EXISTS (
-          SELECT 1 FROM wechat_accounts wa
-          WHERE wa.companion_id = c.id
-            AND wa.account_id = ?
-            AND wa.is_active = 1
-        )
-      )
-    LIMIT 1
-  `).get(companionId, accountId, accountId);
-  return !!row;
+  return !!getDb().prepare(`SELECT 1 ${ownershipSql} AND c.id = @companionId LIMIT 1`)
+    .get({ accountId, companionId });
 }
 
 // ─── Emotion State accessors ──────────────────────────────────────────────────
@@ -7159,7 +7716,7 @@ export function getEmotionState(companionId) {
   return db.prepare('SELECT * FROM companion_emotion_state WHERE companion_id = ?').get(companionId) || null;
 }
 
-export function upsertEmotionState(companionId, fields) {
+export function upsertEmotionState(companionId, fields = {}) {
   const db  = getDb();
   const now = new Date().toISOString();
   const existing = db.prepare('SELECT companion_id FROM companion_emotion_state WHERE companion_id = ?').get(companionId);
@@ -7169,6 +7726,7 @@ export function upsertEmotionState(companionId, fields) {
       VALUES (?, ?)
     `).run(companionId, now);
   }
+  if (!fields || Object.keys(fields).length === 0) return getEmotionState(companionId);
   const sets = Object.keys(fields).map(k => `${k} = ?`).join(', ');
   db.prepare(`UPDATE companion_emotion_state SET ${sets}, updated_at = ? WHERE companion_id = ?`)
     .run(...Object.values(fields), now, companionId);
@@ -7480,7 +8038,7 @@ export function quarantineSyntheticMemories(companionId,userId,entries,{expected
       db.prepare('UPDATE companion_memories SET memory_origin=?,origin_metadata=?,updated_at=CURRENT_TIMESTAMP WHERE id=?')
         .run('synthetic',JSON.stringify({generator:'reviewed_legacy_migration',content_hash:entry.contentHash}),entry.id);
     }
-    recordMemoryRevocation(companionId,userId);
+    recordMemoryRevocation(companionId,userId,{ mode: 'reclassify', sourceIds: entries.map(e => e.id) });
     return entries.length;
   })();
 }
@@ -7536,7 +8094,7 @@ export function upsertSleepSchedule(companionId, fields = {}) {
     'learn_state', 'observed_samples_json',
     'today_date', 'today_bed_at', 'today_wake_at',
     'is_sleeping', 'sleep_started_at',
-    'woken_today', 'last_woken_at',
+    'woken_today', 'last_woken_at', 'awake_override_until',
     'goodnight_sent_for_date', 'goodmorning_sent_for_date',
   ];
   const keys = Object.keys(fields).filter(k => allowed.includes(k));
@@ -7562,10 +8120,17 @@ export function queueMissedMessage(companionId, { msgType, content, receivedAt }
     .run(companionId, receivedAt || Date.now(), String(msgType || 'text'), String(content || '').slice(0, 4000));
 }
 
-export function getUnconsumedMissed(companionId, limit = 50) {
+export function getUnconsumedMissed(companionId, limit = 50, { maxAgeMs = null, nowMs = Date.now() } = {}) {
+  const bounded = Number.isFinite(maxAgeMs) && maxAgeMs > 0;
   return getDb()
-    .prepare(`SELECT * FROM companion_missed_messages WHERE companion_id = ? AND consumed = 0 ORDER BY received_at ASC LIMIT ?`)
-    .all(companionId, limit);
+    .prepare(`SELECT * FROM companion_missed_messages WHERE companion_id = ? AND consumed = 0
+      ${bounded ? 'AND received_at >= ?' : ''} ORDER BY received_at ASC LIMIT ?`)
+    .all(companionId, ...(bounded ? [nowMs - maxAgeMs] : []), limit);
+}
+
+export function markMissedConsumedOlderThan(companionId, cutoffTs) {
+  return getDb().prepare(`UPDATE companion_missed_messages SET consumed = 1
+    WHERE companion_id = ? AND consumed = 0 AND received_at < ?`).run(companionId, cutoffTs).changes;
 }
 
 export function markMissedConsumed(companionId) {
@@ -7750,10 +8315,13 @@ export function listCompanionFeedItems(companionId, { status = null, limit = 20,
   });
 }
 
-export function markCompanionFeedItemStatus(id, status) {
+export function markCompanionFeedItemStatus(id, status, companionId = null) {
   const allowed = new Set(['fresh', 'used_chat', 'used_social', 'expired']);
   if (!allowed.has(status)) return false;
-  const info = getDb().prepare('UPDATE companion_feed_items SET status = ? WHERE id = ?').run(status, id);
+  const dbRef = getDb();
+  const info = companionId != null
+    ? dbRef.prepare('UPDATE companion_feed_items SET status = ? WHERE id = ? AND companion_id = ?').run(status, id, companionId)
+    : dbRef.prepare('UPDATE companion_feed_items SET status = ? WHERE id = ?').run(status, id);
   return info.changes > 0;
 }
 
@@ -7992,6 +8560,7 @@ export function hasSocialReplyLogForComment(companionId, externalCommentId) {
   const row = getDb().prepare(`
     SELECT id FROM companion_social_reply_logs
     WHERE companion_id = ? AND external_comment_id = ?
+      AND reply_status IN ('sent', 'ignored', 'pending')
     LIMIT 1
   `).get(companionId, String(externalCommentId));
   return Boolean(row);

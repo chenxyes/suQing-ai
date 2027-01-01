@@ -38,10 +38,10 @@
     @keyframes spin { to { transform: rotate(360deg); } }
     /* auth-card 玻璃质感由 glass.css 接管（class="glass" 命中） */
   </style>
-  <!-- v1.10.0: Cloudflare Turnstile（仅注册场景使用） -->
-  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+  <!-- v1.10.0: Cloudflare Turnstile（根据 /api/auth/config 动态加载） -->
   <script>
     // Turnstile token 缓存（widget callback 写入）。失败 / 过期 → 清空 → 提交时拦截。
+    window.__xiyuTurnstileEnabled = false;
     window.__xiyuTurnstileToken = null;
     function onTurnstileSuccess(token) {
       window.__xiyuTurnstileToken = token || null;
@@ -226,16 +226,8 @@
                 <span class="sm:hidden">发送</span>
               </button>
             </div>
-            <!-- v1.10.0: Cloudflare Turnstile（仅注册 tab；登录/重置走 .env 控制） -->
-            <div class="cf-turnstile mt-3"
-                 data-sitekey="0x4AAAAAADel_tofOpGBNdg4"
-                 data-theme="light"
-                 data-size="flexible"
-                 data-callback="onTurnstileSuccess"
-                 data-error-callback="onTurnstileError"
-                 data-expired-callback="onTurnstileExpired"></div>
-            <!-- v1.13 双语：英文模式让 Cloudflare Turnstile 控件也说英文（渲染前设 data-language） -->
-            <script>try{if(localStorage.getItem('xiyu_lang')==='en'){var _t=document.querySelector('.cf-turnstile');if(_t)_t.setAttribute('data-language','en');}}catch(e){}</script>
+            <!-- v1.10.0: Cloudflare Turnstile（仅在后端配置 TURNSTILE_SECRET + SITE_KEY 时动态挂载） -->
+            <div id="turnstile-wrap" class="hidden mt-3"></div>
             <p id="turnstile-hint" class="hidden mt-1 text-[12px] text-red-500 font-medium">请先完成人机验证</p>
           </div>
           <div>
@@ -332,6 +324,36 @@
     }
 
     // ─── 发送验证码 ─────────────────────────────────────────────────────────
+    const turnstileConfigReady = (async () => {
+      try {
+        const res = await fetch('/api/auth/config');
+        const json = await res.json().catch(() => null);
+        const cfg = json?.data;
+        if (cfg?.turnstile_enabled && cfg?.turnstile_site_key) {
+          window.__xiyuTurnstileEnabled = true;
+          const wrap = document.getElementById('turnstile-wrap');
+          if (wrap) {
+            const widget = document.createElement('div');
+            widget.className = 'cf-turnstile';
+            widget.setAttribute('data-sitekey', cfg.turnstile_site_key);
+            widget.setAttribute('data-theme', 'light');
+            widget.setAttribute('data-size', 'flexible');
+            widget.setAttribute('data-callback', 'onTurnstileSuccess');
+            widget.setAttribute('data-error-callback', 'onTurnstileError');
+            widget.setAttribute('data-expired-callback', 'onTurnstileExpired');
+            try { if (localStorage.getItem('xiyu_lang') === 'en') widget.setAttribute('data-language', 'en'); } catch {}
+            wrap.appendChild(widget);
+            wrap.classList.remove('hidden');
+            const s = document.createElement('script');
+            s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
+            s.async = true;
+            s.defer = true;
+            document.head.appendChild(s);
+          }
+        }
+      } catch {}
+    })();
+
     const btnSendCode = document.getElementById('btn-send-code');
     let cooldownTimer = null;
     btnSendCode.addEventListener('click', async () => {
@@ -340,9 +362,9 @@
         return showMsg('msg-register', '请先填写正确的邮箱地址', 'error');
       }
 
-      // v1.10.0: Turnstile 前置拦截，避免无脑请求消耗邮件配额
-      const tsToken = window.__xiyuTurnstileToken;
-      if (!tsToken) {
+      await turnstileConfigReady;
+      const tsToken = window.__xiyuTurnstileToken || '';
+      if (window.__xiyuTurnstileEnabled && !tsToken) {
         const hint = document.getElementById('turnstile-hint');
         if (hint) hint.classList.remove('hidden');
         return showMsg('msg-register', '请先完成下方人机验证', 'error');

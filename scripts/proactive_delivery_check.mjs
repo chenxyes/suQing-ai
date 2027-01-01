@@ -1,3 +1,4 @@
+import { shanghaiMinuteOfDay } from '../src/utils/time.mjs';
 import { generateGroundedReply as realGroundedReply, usesGroundedReplies } from '../src/reply_pipeline.mjs';
 import { reviewPressureTail } from '../src/pressure_tail.mjs';
 import assert from 'node:assert/strict';
@@ -23,6 +24,7 @@ for (const scenario of ['recall_obsolete', 'recall_partial', 'missing_binding', 
   const inFlight = new Set();
   const recentText = '刚看完一本很有意思的书';
   const context = {
+    shanghaiMinuteOfDay,
     reviewPressureTail, usesGroundedReplies,
     recallMemories: () => [], listDueOpenLoops: () => [{ id: 9, title: '周末去公园' }], loopMaterialId: id => 'loop:' + id,
     checkFollowup: async () => 42,

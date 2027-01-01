@@ -18,7 +18,7 @@ import { fileURLToPath } from 'url';
 import fetch from 'node-fetch';
 import { log } from './logger.mjs';
 import { uploadFile } from './media.mjs';
-import { persistContextToken, loadPersistedContextToken } from './db.mjs';
+import { persistContextToken, loadPersistedContextToken, getPersistedContextTokenStatus } from './db.mjs';
 
 const PLUGIN_VERSION = '2.4.4';
 const ILINK_APP_ID = 'bot';
@@ -45,6 +45,17 @@ export function rememberContextToken(botId, userId, token) {
   // 失败静默，不阻塞热路径。
   try { persistContextToken(botId, userId, token); } catch { /* DB 不可用时降级到纯内存 */ }
 }
+export function getContextTokenWindowStatus(botId, userId, maxAgeMs = 24 * 60 * 60 * 1000) {
+  let latestAt = lastContextTokenByPair.get(ctxPairKey(botId, userId))?.at;
+  try {
+    const { updatedAt } = getPersistedContextTokenStatus(botId, userId, maxAgeMs);
+    if (Number.isFinite(updatedAt) && (!Number.isFinite(latestAt) || updatedAt > latestAt)) latestAt = updatedAt;
+  } catch { /* DB 不可用时仍可显示内存中的窗口 */ }
+  const open = Number.isFinite(latestAt) && Date.now() - latestAt <= maxAgeMs;
+  const expiresAt = Number.isFinite(latestAt) ? new Date(latestAt + maxAgeMs).toISOString() : null;
+  return { open, expiresAt };
+}
+
 export function recallContextToken(botId, userId, maxAgeMs = 24 * 60 * 60 * 1000) {
   const entry = lastContextTokenByPair.get(ctxPairKey(botId, userId));
   if (entry && (Date.now() - entry.at) <= maxAgeMs) return entry.token;
@@ -102,41 +113,88 @@ const MAX_PENDING_PER_BOT = 50;
 const PENDING_TTL_MS = 30 * 60 * 1000;
 const DRAIN_INTERVAL_MS = 30 * 1000;
 
+async function notifyPendingOutcome(item, field, arg) {
+  if (!item || item._outcomeNotified) return;
+  item._outcomeNotified = true;
+  const fn = item[field];
+  if (typeof fn !== 'function') return;
+  try { await fn(arg); }
+  catch (err) { log('warn', `[iLink] pending ${field} callback failed: ${err.message}`); }
+}
+
 function enqueuePendingSend(botId, payload) {
   const q = pendingSendByBot.get(botId) || [];
+  if (q.some(item => item.id && item.id === payload.id)) {
+    log('debug', '[iLink] duplicate pending clientId=' + payload.id);
+    return;
+  }
   if (q.length >= MAX_PENDING_PER_BOT) {
     const dropped = q.shift();
     log('warn', `[iLink] pending queue full bot=${shortBot(botId)} dropping oldest kind=${dropped.kind}`);
+    void notifyPendingOutcome(dropped, 'onFailed', { status: 'dropped', error: 'queue full', clientId: dropped.clientId });
   }
   q.push({ ...payload, addedAt: Date.now() });
   pendingSendByBot.set(botId, q);
   log('info', `[iLink] sendMessage queued (rate limit) bot=${shortBot(botId)} kind=${payload.kind} size=${q.length}`);
 }
 
-async function drainPendingForBot(botId) {
+const drainingBots = new Set();
+const MAX_DRAIN_ATTEMPTS = Number(process.env.ILINK_MAX_DRAIN_ATTEMPTS) || 5;
+
+export function resetSendStateForTests() {
+  sendHistoryByBot.clear();
+  pendingSendByBot.clear();
+  drainingBots.clear();
+}
+
+export function getPendingSendQueueSize(botId) {
+  return pendingSendByBot.get(botId)?.length ?? 0;
+}
+
+export async function drainPendingForBot(botId) {
   const q = pendingSendByBot.get(botId);
-  if (!q || !q.length) return;
-  while (q.length) {
-    const now = Date.now();
-    if (now - q[0].addedAt > PENDING_TTL_MS) {
-      const dropped = q.shift();
-      log('warn', `[iLink] pending expired bot=${shortBot(botId)} kind=${dropped.kind} age=${Math.round((now - dropped.addedAt) / 1000)}s`);
-      continue;
-    }
-    if (!peekSendQuota(botId)) break;
-    const head = q.shift();
-    try {
-      if (head.kind === 'text') {
-        await sendMessage(head.ctx, head.msg, head.text, { _allowQueue: false });
-      } else if (head.kind === 'item') {
-        await sendMessageItem(head.ctx, head.toUserId, head.item, head.contextToken, { _allowQueue: false });
+  if (!q?.length || drainingBots.has(botId)) return;
+  drainingBots.add(botId);
+  try {
+    while (q.length) {
+      const head = q[0];
+      if (Date.now() - head.addedAt > PENDING_TTL_MS) {
+        q.shift();
+        log('warn', '[iLink] pending expired clientId=' + head.id);
+        await notifyPendingOutcome(head, 'onFailed', { status: 'expired', error: 'pending expired', clientId: head.clientId });
+        continue;
       }
-      log('info', `[iLink] drained pending bot=${shortBot(botId)} kind=${head.kind} remaining=${q.length}`);
-    } catch (e) {
-      log('warn', `[iLink] drain send failed bot=${shortBot(botId)}: ${e.message}`);
+      if (!peekSendQuota(botId)) break;
+      head.attempts = (head.attempts || 0) + 1;
+      const opts = { _allowQueue: false, _clientId: head.clientId, _retryDelaysMs: head.retryDelaysMs };
+      let res;
+      try {
+        res = head.kind === 'text'
+          ? await sendMessageDetailed(head.ctx, head.msg, head.text, opts)
+          : await sendMessageItemDetailed(head.ctx, head.toUserId, head.item, head.contextToken, opts);
+      } catch (err) {
+        res = { status: 'failed', error: err.message };
+      }
+      // Capacity eviction during fetch may already have removed this head.
+      if (res.ok) {
+        if (q[0] === head) q.shift();
+        await notifyPendingOutcome(head, 'onDelivered', res);
+        log('info', '[iLink] drained pending clientId=' + head.id);
+        continue;
+      }
+      if (res.status === 'rate_limited') {
+        head.attempts = Math.max(0, head.attempts - 1);
+      } else if (head.attempts >= MAX_DRAIN_ATTEMPTS || res.error === 'missing to_user_id') {
+        if (q[0] === head) q.shift();
+        await notifyPendingOutcome(head, 'onFailed', res);
+        log('warn', '[iLink] dropping pending clientId=' + head.id + ' error=' + res.error);
+      }
+      break;
     }
+    if (!q.length) pendingSendByBot.delete(botId);
+  } finally {
+    drainingBots.delete(botId);
   }
-  pendingSendByBot.set(botId, q);
 }
 
 let _drainLoopHandle = null;
@@ -223,15 +281,23 @@ export async function requestIlink(ctx, path, body = {}, options = {}) {
   let raw;
   let data = {};
   try {
-    response = await fetch(url, {
+    const transport = ctx.fetch ?? fetch;
+    response = await transport(url, {
       method: options.method || 'POST',
       headers,
       body: options.method === 'GET' ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: options.abortSignal
+        ? AbortSignal.any([AbortSignal.timeout(timeoutMs), options.abortSignal])
+        : AbortSignal.timeout(timeoutMs),
     });
     raw = await response.text();
     data = raw ? JSON.parse(raw) : {};
   } catch (err) {
+    if (options.abortSignal?.aborted) {
+      const aborted = err instanceof Error && Object.isExtensible(err) ? err : new Error('Poll aborted', { cause: err });
+      aborted.aborted = true;
+      throw aborted;
+    }
     const causeInfo = err.cause?.code || err.cause?.message || '';
     log('warn', `[iLink] ${label} failed network=${err.name || 'Error'} code=${err.code || 'none'} errno=${err.errno ?? 'none'} type=${err.type || 'none'}${causeInfo ? ` cause=${causeInfo}` : ''} message=${err.message}`);
     err.httpStatus = response?.status ?? null;
@@ -366,6 +432,7 @@ export async function getUpdates(ctx, buf, abortSignal) {
     log('info', `[iLink] getUpdates success bot=${shortBot(ctx.botId)} HTTP=${result.httpStatus} ret=${result.ret ?? 'null'} received=${msgs.length}`);
     return { msgs, nextBuf, ok: true };
   } catch (err) {
+    if (err.aborted || abortSignal?.aborted) return { msgs: [], nextBuf: buf ?? '', aborted: true };
     setLastStatus(ctx.botId, 'getUpdates', { ok: false, err });
     const expired = Boolean(err.sessionExpired || err.errcode === SESSION_TIMEOUT_ERRCODE);
     log(expired ? 'error' : 'warn', `[iLink] getUpdates failed bot=${shortBot(ctx.botId)} HTTP=${err.httpStatus ?? 'null'} errcode=${err.errcode ?? 'null'} errmsg=${err.errmsg ?? err.message}`);
@@ -410,11 +477,24 @@ async function sendWithContextRetry(attempt, token, toUserId, retryOptions) {
 }
 
 export async function sendMessage(ctx, msg, text, opts = {}) {
+  const result = await sendMessageDetailed(ctx, msg, text, opts);
+  return result.ok || result.status === 'queued';
+}
+
+export async function sendTextMessageDetailed(ctx, toUserId, text, contextToken, opts = {}) {
+  return sendMessageDetailed(ctx, { to_user_id: toUserId, context_token: contextToken }, text, opts);
+}
+
+export async function sendMessageDetailed(ctx, msg, text, opts = {}) {
+  const clientId = opts._clientId || generateClientId();
+  function outcome(status, error = null, { httpStatus = null, errcode = null } = {}) {
+    return { ok: status === 'accepted', status, clientId, httpStatus, errcode, error };
+  }
   const contextToken = msg?.context_token ?? msg?.contextToken ?? null;
   const toUserId = msg?.to_user_id ?? msg?.toUserId ?? msg?.from_user_id ?? msg?.fromUser ?? null;
   if (!toUserId) {
     log('warn', `[iLink] sendMessage failed missing to_user_id bot=${shortBot(ctx.botId)}`);
-    return false;
+    return outcome('failed', 'missing to_user_id');
   }
   if (!contextToken) {
     log('warn', `[iLink] sendMessage missing context_token bot=${shortBot(ctx.botId)} to=${toUserId}`);
@@ -423,14 +503,18 @@ export async function sendMessage(ctx, msg, text, opts = {}) {
   if (!consumeSendQuota(ctx.botId)) {
     // v1.10.12: 入队 + drain loop backoff 重发，避免直接吞消息。_allowQueue=false 是 drain 回调，避免递归入队。
     if (opts._allowQueue !== false) {
-      enqueuePendingSend(ctx.botId, { kind: 'text', ctx, msg, text });
-      return true;
+      enqueuePendingSend(ctx.botId, {
+        id: clientId, clientId, kind: 'text', ctx, msg, text,
+        onDelivered: typeof opts.onDelivered === 'function' ? opts.onDelivered : null,
+        onFailed: typeof opts.onFailed === 'function' ? opts.onFailed : null,
+        retryDelaysMs: opts._retryDelaysMs,
+      });
+      return outcome('queued');
     }
     log('warn', `[iLink] sendMessage skipped (rate limit) bot=${shortBot(ctx.botId)} to=${toUserId}`);
-    return false;
+    return outcome('rate_limited', 'rate limit');
   }
 
-  const clientId = generateClientId();
   // 没传 contextToken 时尝试用缓存里最近的
   let useToken = contextToken;
   if (!useToken) {
@@ -464,11 +548,11 @@ export async function sendMessage(ctx, msg, text, opts = {}) {
     );
     setLastStatus(ctx.botId, 'sendMessage', { ok: true, ...result });
     log('info', `[iLink] sendMessage success bot=${shortBot(ctx.botId)} HTTP=${result.httpStatus} ret=${result.ret ?? 'null'} clientId=${clientId}`);
-    return true;
+    return outcome('accepted', null, result);
   } catch (err) {
     setLastStatus(ctx.botId, 'sendMessage', { ok: false, err });
     log('warn', `[iLink] sendMessage failed bot=${shortBot(ctx.botId)} HTTP=${err.httpStatus ?? 'null'} errcode=${err.errcode ?? 'null'} errmsg=${err.errmsg ?? err.message} clientId=${clientId}`);
-    return false;
+    return outcome(err.httpStatus === 429 ? 'rate_limited' : 'failed', err.errmsg || err.message, err);
   }
 }
 
@@ -523,7 +607,7 @@ export async function sendMessageItem(ctx, toUserId, item, contextToken, opts = 
 }
 
 export async function sendMessageItemDetailed(ctx, toUserId, item, contextToken, opts = {}) {
-  let clientId = null;
+  const clientId = opts._clientId || generateClientId();
   function outcome(status, error = null, { httpStatus = null, errcode = null } = {}) {
     return { ok: status === 'accepted', status, clientId, httpStatus, errcode, error };
   }
@@ -534,7 +618,12 @@ export async function sendMessageItemDetailed(ctx, toUserId, item, contextToken,
   if (!consumeSendQuota(ctx.botId)) {
     // v1.10.12: 同 sendMessage — 入队让 drain loop 重发。
     if (opts._allowQueue !== false) {
-      enqueuePendingSend(ctx.botId, { kind: 'item', ctx, toUserId, item, contextToken });
+      enqueuePendingSend(ctx.botId, {
+        id: clientId, clientId, kind: 'item', ctx, toUserId, item, contextToken,
+        onDelivered: typeof opts.onDelivered === 'function' ? opts.onDelivered : null,
+        onFailed: typeof opts.onFailed === 'function' ? opts.onFailed : null,
+        retryDelaysMs: opts._retryDelaysMs,
+      });
       return outcome('queued');
     }
     log('warn', `[iLink] sendMessageItem skipped (rate limit) bot=${shortBot(ctx.botId)} to=${toUserId}`);
@@ -556,7 +645,6 @@ export async function sendMessageItemDetailed(ctx, toUserId, item, contextToken,
     }
   }
 
-  clientId = generateClientId();
   const itemKind = item?.type === 3 ? 'sendVoice' : 'sendImage';
   function attempt(token) {
     return requestIlink(ctx, 'ilink/bot/sendmessage', {

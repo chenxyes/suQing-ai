@@ -40,6 +40,7 @@ FROM node:20-bookworm-slim AS runtime
 ENV NODE_ENV=production \
     API_PORT=3000 \
     DB_PATH=/app/data/bot.db \
+    TZ=Asia/Shanghai \
     XIYU_DATA_DIR=/app/data
 
 # imagemagick 用于头像 / 场景照后处理；ffmpeg 用于 v1.4.0+ 的语音功能（mp3 → SILK）
@@ -63,8 +64,8 @@ WORKDIR /app
 COPY --from=builder --chown=xiyu:xiyu /app /app
 
 # data 与场景照目录走 volume，启动前确保存在且属主为 xiyu
-RUN mkdir -p /app/data /app/logs /app/public/avatars/scenes \
-    && chown -R xiyu:xiyu /app/data /app/logs /app/public/avatars
+RUN mkdir -p /app/data /app/logs /app/assets/stickers /app/public/avatars/scenes \
+    && chown -R xiyu:xiyu /app/data /app/logs /app/assets/stickers /app/public/avatars
 
 USER xiyu
 

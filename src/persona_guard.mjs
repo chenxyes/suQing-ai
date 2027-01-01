@@ -33,10 +33,20 @@ const EARLY_INTIMACY_TERMS = [
   /(?:^|[^a-zA-Z])(宝宝|宝贝|老婆|老公|honey|darling|baby girl|my love)(?:[^a-zA-Z]|$)/i,
 ];
 
-const SELF_THIRD_PERSON = [
-  /溪语觉得|溪语(?:认为|想|以为|感到|希望)/,
-  /溪语(?:会|要|想要|打算)/,
-];
+export function ensureStringArray(val) {
+  if (Array.isArray(val)) return val.map(v => String(v ?? '').trim()).filter(Boolean);
+  if (typeof val === 'string' && val.trim()) {
+    try {
+      const parsed = JSON.parse(val);
+      if (Array.isArray(parsed)) return ensureStringArray(parsed);
+    } catch {}
+  }
+  return [];
+}
+
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 const SYSTEM_LEAK = [
   /\[system\]|\[SYSTEM\]|system prompt/i,
@@ -62,19 +72,11 @@ const STAGE_INTIMACY_ALLOWED = {
 export function buildPersonaAnchor(companion) {
   const parts = [];
   if (companion.name)           parts.push(`name=${companion.name}`);
-  if (companion.personality_tags) {
-    try {
-      const tags = JSON.parse(companion.personality_tags);
-      parts.push(`personality=${tags.join(',')}`);
-    } catch {}
-  }
+  const tags = ensureStringArray(companion.personality_tags);
+  if (tags.length) parts.push(`personality=${tags.join(',')}`);
   if (companion.relationship_stage) parts.push(`stage=${companion.relationship_stage}`);
-  if (companion.forbidden_topics) {
-    try {
-      const topics = JSON.parse(companion.forbidden_topics);
-      if (topics.length) parts.push(`forbidden=${topics.join(',')}`);
-    } catch {}
-  }
+  const topics = ensureStringArray(companion.forbidden_topics);
+  if (topics.length) parts.push(`forbidden=${topics.join(',')}`);
   return parts.join(' | ');
 }
 
@@ -99,15 +101,18 @@ export function checkPersonaConsistency(reply, context = {}) {
     if (re.test(reply)) { reasons.push('system_prompt_leak'); break; }
   }
 
-  for (const re of SELF_THIRD_PERSON) {
-    if (re.test(reply)) { reasons.push('self_third_person'); break; }
-  }
+  const self = new RegExp(escapeRegExp(companion.name || '溪语') + '(?:觉得|认为|想|以为|感到|希望|会|要|打算)');
+  if (self.test(reply)) reasons.push('self_third_person');
 
   const stage = companion.relationship_stage || '陌生人';
-  if (!STAGE_INTIMACY_ALLOWED[stage]) {
-    for (const re of EARLY_INTIMACY_TERMS) {
-      if (re.test(reply)) { reasons.push(`stage_overeager(${stage})`); break; }
+  const intimate = EARLY_INTIMACY_TERMS.some(re => re.test(reply));
+  if (Number(companion.safe_mode)) {
+    if (intimate) reasons.push('safe_mode_intimacy');
+    if (intimate || /做我(?:女朋友|老婆)|跟我恋爱|亲亲你|抱抱亲|睡在一起|脱衣服|床照/.test(reply)) {
+      reasons.push('safe_mode_boundary');
     }
+  } else if (intimate && !STAGE_INTIMACY_ALLOWED[stage]) {
+    reasons.push(`stage_overeager(${stage})`);
   }
 
   if (LONG_EXPLANATION.test(reply)) {
@@ -115,20 +120,11 @@ export function checkPersonaConsistency(reply, context = {}) {
   }
 
   // forbidden topics check
-  if (companion.forbidden_topics) {
-    try {
-      const topics = JSON.parse(companion.forbidden_topics);
-      for (const topic of topics) {
-        if (topic && reply.includes(topic)) {
-          reasons.push(`forbidden_topic(${topic})`);
-          break;
-        }
-      }
-    } catch {}
-  }
+  const forbidden = ensureStringArray(companion.forbidden_topics).find(topic => reply.includes(topic));
+  if (forbidden) reasons.push(`forbidden_topic(${forbidden})`);
 
   const hasMajor = reasons.some(r =>
-    r === 'ai_self_disclosure' || r === 'system_prompt_leak'
+    r === 'safe_mode_boundary' || r === 'ai_self_disclosure' || r === 'system_prompt_leak'
   );
   const severity = reasons.length === 0 ? 'ok' : (hasMajor ? 'major' : 'minor');
 
@@ -149,7 +145,6 @@ const REPAIR_RULES = [
   // Remove customer service openers
   { re: /您好[！!]\s*/g, sub: '' },
   { re: /感谢您的[使用光临关注支持]{2,6}[。！!]?\s*/g, sub: '' },
-  // Fix self-third-person (simple replacement of companion name at word start)
 ];
 
 export function sanitizeReplyByGuard(reply, context = {}) {
@@ -162,7 +157,7 @@ export function sanitizeReplyByGuard(reply, context = {}) {
 
   // Fix self-third-person: "溪语觉得" → "我觉得"
   if (companion.name) {
-    const nameRe = new RegExp(`${companion.name}(?=觉得|认为|想|以为|感到|希望|会|要|打算)`, 'g');
+    const nameRe = new RegExp(`${escapeRegExp(companion.name)}(?=觉得|认为|想|以为|感到|希望|会|要|打算)`, 'g');
     out = out.replace(nameRe, '我');
   }
 

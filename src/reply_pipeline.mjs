@@ -18,7 +18,9 @@ export async function generateGroundedReply(options, { generate = generateReply,
   const { companion, userText, history = [], memories = [], userProfile = null, events = null,
     behaviorPlan = null, arcState = 'normal', accountId = null, probe = false, channel = 'web',
     personaFacts = [], preferences = null, dailySchedule = null, shapingHint = '', wardrobeHint = '',
-    presenceHint = '', dateModeHint = '', dateSession = null, photoState = null, albumTools = null,
+    presenceHint = '', dateModeHint = '', worksHint = '', emotionHint = '', arcDirective = '',
+    shapingConfirmHint = '', realityFacts = '',
+    dateSession = null, photoState = null, albumTools = null,
     inboundPhotoIdentity = null, mode = 'reply', followup = null, relationshipEvent = null, safetyLevel = 'none', now = new Date() } = options;
   const toolState = { toolOutcomes: [], toolsUnsupported: false };
   if (!usesGroundedReplies(companion, safetyLevel)) return { ...toolState, reply: CHAT_FALLBACK, review: { status: 'ineligible', reasons: [] } };
@@ -76,7 +78,9 @@ export async function generateGroundedReply(options, { generate = generateReply,
   if (searchContext) context.webSearch = searchContext;
   const persona = buildReplyPersona(companion, { personaFacts, preferences });
   const makePrompt = (albumPromptBlock = '') => buildGroundedReplyPrompt(companion, {
-    context, behaviorPlan, persona, mode, followup, wardrobeHint, presenceHint, dateModeHint, albumPromptBlock, weatherHint, inboundPhotoIdentity,
+    context, behaviorPlan, persona, mode, followup, wardrobeHint, presenceHint, dateModeHint,
+    worksHint, emotionHint, arcDirective, shapingConfirmHint, realityFacts,
+    albumPromptBlock, weatherHint, inboundPhotoIdentity,
   });
   const prompt = makePrompt(albumTools?.albumPromptBlock);
   const currentInput = mode === 'followup' ? '执行本轮已授权的跟进任务。当前没有新来信。' : context.current.text;

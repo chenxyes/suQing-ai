@@ -10,14 +10,17 @@
  * Copyright (c) 2026 溪语 AI Contributors. MIT License.
  */
 
+import { filterForStorage } from './privacy_filter.mjs';
+import { shanghaiParts } from './utils/time.mjs';
 import {
   tickArcOnSignal, tickArcOnTime, composeArcSignal, buildArcToneDirective,
   eventCategory, } from './relationship_arc.mjs';
 import {
   getDb, getArcState, setArcState, getOpenRelationshipEvent, applyArcEventOp,
   countTodayRelationshipEvents, getLastArchivedEventType, updateRelationshipEvent,
-  listPreferences, saveMemory, upsertEmotionState, insertArcSignalLog,
+  listPreferences, getMemoryRecallBarrier, saveMemory, upsertEmotionState, insertArcSignalLog,
 } from './db.mjs';
+import { indexMemory } from './memory_indexing.mjs';
 import { getNeglectStage, buildReunionHint, getEmotionStateWithDefaults } from './emotion_state.mjs';
 import { setArcLogSink } from './arc_log_sink.mjs';
 import { log } from './logger.mjs';
@@ -39,14 +42,17 @@ function _getTaboos(companionId) {
 }
 
 /** 事件后用户入站消息轮数（hurt 自然消化 / 伤了又晾 判定用）。取不到给 1（中性：两边都不触发） */
-function _countInboundSince(wechatUserId, botId, sinceIso) {
-  if (!wechatUserId || !botId || !sinceIso) return 1;
+function _countInboundSince(companionId, wechatUserId, botId, sinceIso) {
+  if ((!companionId && !wechatUserId) || !sinceIso) return 1;
+  const sinceSql = String(sinceIso).replace(' ', 'T');
   try {
-    const r = getDb().prepare(`
-      SELECT COUNT(*) AS n FROM wechat_messages
-      WHERE from_user = ? AND direction = 'in' AND datetime(created_at) > datetime(?)
-    `).get(wechatUserId, String(sinceIso).replace(' ', 'T'));
-    return r?.n ?? 1;
+    const wxCount = wechatUserId ? getDb().prepare(`SELECT COUNT(*) AS n FROM wechat_messages
+      WHERE from_user = ? AND direction = 'in' AND datetime(created_at) > datetime(?)`)
+      .get(wechatUserId, sinceSql).n : 0;
+    const turnCount = companionId ? getDb().prepare(`SELECT COUNT(*) AS n FROM companion_conversation_turns
+      WHERE companion_id = ? AND role = 'user' AND COALESCE(synthetic, 0) = 0
+        AND datetime(created_at) > datetime(?)`).get(companionId, sinceSql).n : 0;
+    return Math.max(wxCount, turnCount);
   } catch { return 1; }
 }
 
@@ -54,7 +60,8 @@ function _countInboundSince(wechatUserId, botId, sinceIso) {
 function _archiveToMemory(companion, openEvent, resolvedKind, now = new Date()) {
   try {
     if (!openEvent) return;
-    const dateStr = `${now.getMonth() + 1}月${now.getDate()}日`;
+    const p = shanghaiParts(now);
+    const dateStr = `${p.month}月${p.day}日`;
     const causeMap = {
       taboo_hit: '他提到了她很在意的事', harsh_words: '他说了让她难受的话',
       pressure_spam: '他反复催促施压', neglect: '他很久没理她',
@@ -66,11 +73,14 @@ function _archiveToMemory(companion, openEvent, resolvedKind, now = new Date()) 
       ? (openEvent.apology_kind === 'matched' ? '他认真道了歉，两人和好了' : '后来慢慢和好了')
       : '他一直没好好回应，她自己慢慢消化、放下了，但心里留了道浅浅的痕';
     const sev = Number(openEvent.severity) || 2;
-    saveMemory({
+    const id = saveMemory({
+      memoryOrigin: 'system_event', memorySubject: 'shared',
+      expectedRecallRevision: getMemoryRecallBarrier(companion.id, companion.user_id).revision,
       companionId: companion.id, userId: companion.user_id, memoryType: 'event',
       content: `${dateStr}有过一次别扭：${cause}，她${sev >= 3 ? '挺受伤的' : '有点不开心'}。${ending}。`,
       importance: Math.min(7, 3 + sev),
     });
+    if (id) indexMemory(id, companion.id, companion.user_id).catch(e => log('warn', e.message));
   } catch (e) {
     log('warn', `[Arc] 事件入记忆失败 companion=${companion?.id}: ${e.message}`);
   }
@@ -103,20 +113,56 @@ function _applyResult(companion, r, { stateBefore, openEvent, triggerText = '', 
   }
 }
 
+function evaluateTimeTick(companion, now) {
+  const { arc_state, arc_state_changed_at } = getArcState(companion.id);
+  const openEvent = getOpenRelationshipEvent(companion.id);
+  const neglectStage = getNeglectStage(companion.last_user_reply_at, companion.attachment_style);
+  const interactions = openEvent
+    ? _countInboundSince(companion.id, companion.wechat_user_id, companion.bot_id, openEvent.created_at)
+    : 1;
+  const r = tickArcOnTime({
+    state: arc_state, stateChangedAt: arc_state_changed_at, style: companion.attachment_style,
+    safeMode: !!Number(companion.safe_mode), openEvent, neglectStage,
+    interactionsSinceEvent: interactions, now,
+  });
+  return { arc_state, arc_state_changed_at, openEvent, r };
+}
+
+function previewEvent(event, op, now, trigger = '') {
+  if (!op) return event;
+  if (op.stale || op.op === 'stale' || op.op === 'resolve') return null;
+  if (op.op === 'create') {
+    const filtered = filterForStorage(trigger.slice(0, 200));
+    return { type: op.type, severity: op.severity, created_at: now.toISOString(),
+      trigger_text: filtered.store ? filtered.text : null, repair_status: 'open' };
+  }
+  if (op.op === 'reopen') {
+    return { ...event, repair_status: 'open', severity: op.severity, reopened: 1,
+      repair_warm: 0, apology_kind: null, repair_from: null, severity_updated_at: now.toISOString() };
+  }
+  return { ...event, ...op.fields };
+}
+
+function stateAfterTimeTick(companion, now, dryRun) {
+  if (!dryRun) {
+    runArcTimeTickOne(companion, now);
+    return { ...getArcState(companion.id), openEvent: getOpenRelationshipEvent(companion.id) };
+  }
+  const { arc_state, arc_state_changed_at, openEvent, r } = evaluateTimeTick(companion, now);
+  const op = r.eventOp;
+  return {
+    arc_state: r.changed ? r.state : arc_state,
+    arc_state_changed_at: r.state !== arc_state ? now.toISOString() : arc_state_changed_at,
+    openEvent: previewEvent(openEvent, op, now),
+    created: op?.op === 'create',
+    archived: op?.stale ? op.type : ['resolve', 'stale'].includes(op?.op) ? openEvent?.type : null,
+  };
+}
+
 /** 单 companion 时间结算（消息到来时 + 30min 批共用）。返回最新 arc_state */
 export function runArcTimeTickOne(companion, now = new Date()) {
   try {
-    const { arc_state, arc_state_changed_at } = getArcState(companion.id);
-    const openEvent = getOpenRelationshipEvent(companion.id);
-    const neglectStage = getNeglectStage(companion.last_user_reply_at, companion.attachment_style);
-    const interactions = openEvent
-      ? _countInboundSince(companion.wechat_user_id, companion.bot_id, openEvent.created_at)
-      : 1;
-    const r = tickArcOnTime({
-      state: arc_state, stateChangedAt: arc_state_changed_at, style: companion.attachment_style,
-      safeMode: !!Number(companion.safe_mode), openEvent, neglectStage,
-      interactionsSinceEvent: interactions, now,
-    });
+    const { arc_state, openEvent, r } = evaluateTimeTick(companion, now);
     _applyResult(companion, r, { stateBefore: arc_state, openEvent, now });
     if (r.changed && r.state !== arc_state) {
       insertArcSignalLog(companion.id, {
@@ -134,14 +180,11 @@ export function runArcTimeTickOne(companion, now = new Date()) {
  * 消息驱动 tick（bot.mjs reply pipeline）。
  * 返回 { arcState, active, directive, voiceConcern, category }——直接拼 prompt。
  */
-export function runArcSignalTick(companion, { userText = '', escalationLevel = 0, inner = null, now = new Date(), periodContext = null } = {}) {
+export function runArcSignalTick(companion, { userText = '', escalationLevel = 0, inner = null, now = new Date(), periodContext = null, dryRun = false, rng = Math.random } = {}) {
   const fallback = { arcState: 'normal', active: false, directive: '', voiceConcern: false, category: 'wound' };
   try {
     // 1) 先时间结算（消除 30min 批的表达空窗：neglect 升级/超时在消息到来时即时入账）
-    runArcTimeTickOne(companion, now);
-
-    const { arc_state, arc_state_changed_at } = getArcState(companion.id);
-    let openEvent = getOpenRelationshipEvent(companion.id);
+    const { arc_state, arc_state_changed_at, openEvent, created, archived } = stateAfterTimeTick(companion, now, dryRun);
 
     // 2) 信号合成（regex 证据 + inner OS 结构化字段）
     let signal = composeArcSignal({
@@ -154,6 +197,7 @@ export function runArcSignalTick(companion, { userText = '', escalationLevel = 0
     }
 
     let result = null;
+    let triggerText = '';
     if (signal) {
       // v1.22 PR-L3：经前 PMS 上下文注入 tick（shadow-first，默认不生效；红线 A：仅经前+wound 入口
       // 影响敏感度判定/shadow，绝不碰 arcCtx.directive）。pmsActive 由本轮 periodContext 派生。
@@ -161,17 +205,18 @@ export function runArcSignalTick(companion, { userText = '', escalationLevel = 0
       result = tickArcOnSignal({
         state: arc_state, stateChangedAt: arc_state_changed_at, style: companion.attachment_style,
         safeMode: !!Number(companion.safe_mode), openEvent, signal,
-        todayEventCount: countTodayRelationshipEvents(companion.id, now),
-        recentArchivedType: arc_state === 'normal_with_scar' ? getLastArchivedEventType(companion.id) : null,
-        now, pmsActive, periodStateId: periodContext?.stateId ?? null,
+        todayEventCount: countTodayRelationshipEvents(companion.id, now) + (created ? 1 : 0),
+        recentArchivedType: arc_state === 'normal_with_scar' ? (archived || getLastArchivedEventType(companion.id)) : null,
+        now, rng, pmsActive, periodStateId: periodContext?.stateId ?? null,
       });
       const isHostile = signal.kind === 'taboo_hit' || signal.kind === 'harsh_words' || signal.kind === 'pressure_spam';
-      _applyResult(companion, result, {
-        stateBefore: arc_state, openEvent, triggerText: isHostile ? userText : '', now,
+      triggerText = isHostile ? userText : '';
+      if (!dryRun) _applyResult(companion, result, {
+        stateBefore: arc_state, openEvent, triggerText, now,
       });
       // debug 面板信号流水：有转移 / 有事件操作 **或有 PMS shadow** 才记（shadow 是观测点，
       // 即便 minor_absorbed 没转移也要落库才能算"M/N 次会改判"的分母，批注②⑥）。
-      if (result.changed || result.eventOp || result.pmsShadow) {
+      if (!dryRun && (result.changed || result.eventOp || result.pmsShadow)) {
         // 道歉信号细分 matched/generic（arc-digest 的道歉判定流水靠它）
         const kindLogged = signal.kind === 'apology'
           ? `apology_${signal.apologyKind === 'generic' ? 'generic' : 'matched'}`
@@ -189,9 +234,9 @@ export function runArcSignalTick(companion, { userText = '', escalationLevel = 0
 
     // 3) 表达上下文（用 tick 后的最新状态）
     const finalState = result?.changed ? result.state : arc_state;
-    openEvent = getOpenRelationshipEvent(companion.id);
+    const finalEvent = dryRun ? previewEvent(openEvent, result?.eventOp, now, triggerText) : getOpenRelationshipEvent(companion.id);
     const voiceConcern = !!result?.voiceConcern;
-    const category = openEvent ? eventCategory(openEvent.type) : 'wound';
+    const category = finalEvent ? eventCategory(finalEvent.type) : 'wound';
     let reunionHint = '';
     if (finalState === 'repairing' && category === 'distance') {
       const ns = getNeglectStage(companion.last_user_reply_at, companion.attachment_style);
@@ -199,7 +244,7 @@ export function runArcSignalTick(companion, { userText = '', escalationLevel = 0
     }
     const directive = buildArcToneDirective(voiceConcern ? 'normal' : finalState, {
       category, voiceConcern, reunionHint,
-      triggerText: openEvent?.trigger_text || '',
+      triggerText: finalEvent?.trigger_text || '',
     });
     // companionId 随 ctx 透传：applyCrisisOverride 的埋点卡口靠它定位，调用方零感知
     return { arcState: finalState, active: !!directive, directive, voiceConcern, category, companionId: companion.id };
@@ -280,18 +325,25 @@ export function buildOliveBranchHint(arcState, category) {
 
 /**
  * 时间批：搭 plan_tasks 30 分钟批的便车（与 runEmotionRecalcBatch 同节奏，不新增定时器）。
- * 只跑活跃绑定的 companion（与情绪批同口径）。
+ * 覆盖活跃微信绑定、网页账号和仍有未结束关系弧的角色。
  */
 export function runArcTimeTickBatch() {
   let updated = 0, skipped = 0, errors = 0, total = 0;
   try {
-    const rows = getDb().prepare(`
+    // 当前 schema 的账号归属在 companions，兼容另有 users.account_id 的数据库。
+    const db = getDb();
+    const hasUserAccount = db.pragma('table_info(users)').some(column => column.name === 'account_id');
+    const rows = db.prepare(`
       SELECT c.id, c.user_id, c.bot_id, c.last_user_reply_at, c.attachment_style, c.safe_mode,
-             c.arc_state, u.wechat_user_id
+             c.arc_state, COALESCE(wa.wechat_user_id, u.wechat_user_id) AS wechat_user_id
       FROM companions c
-      JOIN users u ON u.id = c.user_id
-      JOIN wechat_accounts wa ON wa.wechat_user_id = u.wechat_user_id AND wa.bot_id = c.bot_id
-      WHERE wa.is_active = 1
+      LEFT JOIN users u ON u.id = c.user_id
+      LEFT JOIN wechat_accounts wa ON wa.wechat_user_id = u.wechat_user_id AND wa.bot_id = c.bot_id
+        AND wa.is_active = 1
+      WHERE wa.is_active = 1 OR c.owner_account_id IS NOT NULL
+        ${hasUserAccount ? "OR u.account_id IS NOT NULL" : ""}
+        OR COALESCE(c.arc_state, 'normal') != 'normal'
+      GROUP BY c.id
     `).all();
     total = rows.length;
     for (const row of rows) {

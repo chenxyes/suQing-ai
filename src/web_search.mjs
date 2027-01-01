@@ -8,8 +8,8 @@
  *   - searxng  自托管元搜索（无 API key，需 base URL）
  *
  * 配置优先级：
- *   1. process.env.SEARCH_PROVIDER / <PROVIDER>_API_KEY / SEARXNG_BASE_URL
- *   2. app_settings 同名 key（由 /app/setup.html 写入）
+ *   1. app_settings 同名 key（由 /app/setup.html 写入）
+ *   2. process.env.SEARCH_PROVIDER / <PROVIDER>_API_KEY / SEARXNG_BASE_URL
  *   3. 未配置时 enabled=false，对话流程跳过搜索
  *
  * 使用：
@@ -56,12 +56,11 @@ export const REGISTRY = {
 // ─── 动态读取 env / app_settings ──────────────────────────────────────────
 function readSetting(key) {
   if (!key) return '';
-  if (process.env[key]) return process.env[key];
   try {
     const v = getAppSetting(key);
     if (v) return v;
   } catch {}
-  return '';
+  return process.env[key] || '';
 }
 
 function getActiveProviderName() {
@@ -124,6 +123,11 @@ export function shouldSearch(query) {
   const hasQuery   = QUESTIONY.some(w => lc.includes(w));
 
   // 同时命中时效 + 询问，或同时命中实时主题 + 询问，才搜。
+  if (hasTime && !hasFresh && hasQuery
+      && /(?:在干嘛|在干啥|做什么|干什么|睡得好|睡得咋样|吃什么|吃啥|吃了啥|吃了什么|累不累|开心吗|心情|怎么样|忙不忙|忙吗|有空吗|起床了吗|起床没|下班了吗|下班没|在吗)/.test(query)
+      && !/(?:新闻|天气|股价|汇率|比分|比赛|票价|热搜|百科|官网|攻略|价格|多少钱|怎么走|地址)/.test(query)) {
+    return { search: false, reason: 'personal_chat_exempt' };
+  }
   if ((hasTime || hasFresh) && hasQuery) {
     return { search: true, reason: hasTime ? 'time+query' : 'fresh+query' };
   }

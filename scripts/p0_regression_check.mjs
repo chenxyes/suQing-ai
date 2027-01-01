@@ -9,6 +9,7 @@
  * Copyright (c) 2026 溪语 AI Contributors. MIT License.
  */
 
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,6 +35,14 @@ check('src/emotion_state.mjs 存在', fileExists('src/emotion_state.mjs'));
 check('src/proactive_engine.mjs 存在', fileExists('src/proactive_engine.mjs'));
 check('src/reflection.mjs 存在',    fileExists('src/reflection.mjs'));
 check('scripts/doctor.mjs 存在',    fileExists('scripts/doctor.mjs'));
+
+const timeCheck = '全仓上海时间卫生检查 (check_time_hygiene)';
+try {
+  execFileSync(process.execPath, [path.resolve(ROOT, 'scripts/check_time_hygiene.mjs')], { encoding: 'utf8', cwd: ROOT });
+  check(timeCheck, true);
+} catch (e) {
+  check(timeCheck, false, e.stderr || e.stdout || e.message);
+}
 
 // ─── 2. Public pages ─────────────────────────────────────────────────────────
 check('/app/memories.html 存在',     fileExists('public/app/memories.html'));
@@ -151,7 +160,7 @@ try {
   // v1.19.6: goodnight 防重双闸（morning 同款 bug 的对称修复）——排程侧移除 + 发送侧 dup 跳过
   check('proactive.mjs goodnight 防重：排程侧 filter + 发送侧 goodnight_sent_for_date dup 跳过',
     /goodnight_sent_for_date === dateKey/.test(proSrc) && /it\.kind !== 'goodnight'/.test(proSrc)
-      && /goodnight_sent_for_date === shanghaiDateKey\(\)/.test(proSrc) && /return 'dup'/.test(proSrc),
+      && /goodnight_sent_for_date === goodnightBelongDateKey\(\)/.test(proSrc) && /return 'dup'/.test(proSrc),
     '若失败：深夜重启丢内存排程重算 → 刚说过晚安又来一条');
   // 2) guarded 返回投递状态，tick 据此 defer 而非消耗配额
   check('proactive.mjs guarded 按实际投递返回状态（含 partial）',

@@ -1,3 +1,4 @@
+import { goodnightBelongDateKey, parseDbTimestampMs, shanghaiHour, shanghaiMinuteOfDay } from './utils/time.mjs';
 import { usesGroundedReplies, generateGroundedReply } from './reply_pipeline.mjs';
 /**
  * 
@@ -9,7 +10,7 @@ import {
   getActiveBotAccounts, getRecentHistory, getUserProfileForRecall, recallMemories, touchRecalledMemories,
   getConversationContext, getDueReminders, markRemindersTriggered, ensureRelationshipReminders,
   saveMessage, saveConversationTurn,
-  getCompanionById, getBotContextForCompanion, getDb, getUnconsumedMissed,
+  getCompanionById, getBotContextForCompanion, getDb, getUnconsumedMissed, expireHerPromise, recordHerPromiseAttempt,
   getActiveWechatBinding, getDailySchedule, shanghaiDateKey, getRecentSchedules, getPersonaFacts,
   markCompanionConfessed, patchCompanion,
   recordProactiveSentTimestamp, getProactiveLastSent, markWindowLastCallSent, bumpProactiveUnanswered,
@@ -31,6 +32,8 @@ import { claimDueBehaviorTask, isBehaviorTaskCurrent, finishBehaviorTask } from 
 import { buildBehaviorReplyHint } from './behavior_runtime.mjs';
 import { getActivePeriodContext, isPeriodHeavyWindow, isPmsActive } from './life_state.mjs';   // v1.22 PR-L3 经期情绪路由
 import { buildWorksPromptHint, buildProactiveWorkHint, isWorkPhotoEligible, worksSceneSeed, pickProactiveWork, workMaterialId, worksConfig } from './current_works.mjs';  // v1.21.4 PR-W2 表达层
+import { buildWardrobePromptBlock } from './wardrobe.mjs';
+import { buildPresenceModeHint, buildDateSessionPromptBlock, getFreshActiveDateSession } from './date_mode.mjs';
 import { pickProactiveCategory, cappedCategoryIds } from './photo_categories.mjs';  // v1.21.6 PR-A 照片品类加权采样（默认关）
 import { selectThoughtMaterial, thoughtSceneSeed } from './photo_thought.mjs';      // v1.21.6 PR-B 想到你素材选择
 import { filterForStorage } from './privacy_filter.mjs';                            // v1.21.6 PR-B 隐私命中判定
@@ -68,7 +71,7 @@ import { bumpProactiveHealth, recordTickHeartbeat } from './proactive_health.mjs
 import { getArcProactivePolicy, getArcExpressionContext, buildOliveBranchHint, markOliveBranchSent } from './relationship_arc_runtime.mjs';
 import { tryAchievement } from './achievements.mjs';
 import {
-  getSleepRow, getOrRefreshTodaySchedule, exitSleep,
+  getSleepRow, readSleepWindow, exitSleep,
   drainMissed, upsertSleepSchedule,
 } from './sleep.mjs';
 
@@ -147,7 +150,7 @@ const LASTCALL_MIN_H = 21;
 const LASTCALL_MAX_H = 23.5;
 export function shouldSendWindowLastCall(companion, now = new Date()) {
   if (!companion?.last_user_reply_at) return false;           // 从没聊过，没有窗口可关
-  const ts = new Date(String(companion.last_user_reply_at).replace(' ', 'T')).getTime();
+  const ts = parseDbTimestampMs(companion.last_user_reply_at);
   if (!Number.isFinite(ts)) return false;
   const idleH = (now.getTime() - ts) / 3_600_000;
   if (idleH < LASTCALL_MIN_H || idleH > LASTCALL_MAX_H) return false;  // 不在"窗口将关"区间
@@ -165,7 +168,56 @@ export function startProactiveScheduler() {
   }, TICK_MS);
 }
 
+const _reminderBackoffUntil = new Map();
+const _lastcallBackoffUntil = new Map();
+
+async function dispatchWindowLastCall(companion, account, now = new Date()) {
+  if (Number(companion?.silent_mode)) return 'silent_mode';
+  const _td = companion?.proactive_daily_target;
+  const _zeroTarget = _td != null && Number.isFinite(Number(_td)) && Math.floor(Number(_td)) === 0;
+  if (_zeroTarget) return 'target_zero';
+  if ((_lastcallBackoffUntil.get(companion.id) || 0) > now.getTime()) return 'backoff';
+  if (!shouldSendWindowLastCall(companion, now)) return 'not_due';
+  let result;
+  try {
+    result = await sendProactiveMessageGuarded(companion, 'lastcall', account);
+    if (result === 'sent' || result === 'partial') {
+      markWindowLastCallSent(companion.id);
+      _lastcallBackoffUntil.delete(companion.id);
+      log('info', `[Proactive] ★ 窗口将关·临门一脚 companion=${companion.id}`);
+      return result;
+    }
+  } catch (e) {
+    result = 'failed';
+    log('warn', `[Proactive] lastcall 异常 companion=${companion.id}: ${e?.message || e}`);
+  }
+  _lastcallBackoffUntil.set(companion.id, now.getTime() + 30 * 60_000);
+  return result;
+}
+
+async function dispatchDueReminder(companion, account, dateKey) {
+  const key = r => `${companion.id}:${r.id}:${r.version ?? 1}`;
+  const nowMs = Date.now();
+  const reminder = getDueReminders(companion.id, dateKey).find(r => (_reminderBackoffUntil.get(key(r)) || 0) <= nowMs);
+  if (!reminder) return;
+
+  const result = await sendProactiveMessageGuarded(companion, 'reminder', account, { reminders: [reminder] });
+  if (result === 'sent' || result === 'partial') {
+    const { id, date, version } = reminder;
+    const changes = markRemindersTriggered(companion.id, [{ id, date, version: version ?? 1 }], dateKey);
+    if (!changes) log('warn', `[Proactive] stale reminder confirmation ${key(reminder)} date=${date}`);
+  } else if (['skipped', 'failed', 'safety', 'arc_skip'].includes(result)) {
+    _reminderBackoffUntil.set(key(reminder), Date.now() + 15 * 60_000);
+  }
+}
+
 async function tick(now = new Date()) {
+  for (const [id, until] of _lastcallBackoffUntil) {
+    if (until <= now.getTime()) _lastcallBackoffUntil.delete(id);
+  }
+  for (const [key, until] of _reminderBackoffUntil) {
+    if (until <= now.getTime()) _reminderBackoffUntil.delete(key);
+  }
   const dateKey = formatDateKey(now);
   const minuteNow = currentMinute(now);
   const isWeekendDay = isWeekend(now);
@@ -209,11 +261,7 @@ async function tick(now = new Date()) {
         // 发完即标记 last_triggered_at，保证当天只发一次、且不再作为后续消息的上下文重复出现。
         try {
           ensureRelationshipReminders(companion); // 懒初始化关系里程碑（仅一次）
-          const dueReminders = getDueReminders(companion.id, dateKey);
-          if (dueReminders.length > 0) {
-            const result = await sendProactiveMessageGuarded(companion, 'reminder', account, { reminders: dueReminders });
-            if (result === 'sent' || result === 'partial') markRemindersTriggered(companion.id, dueReminders.map(r => r.id), dateKey);
-          }
+          await dispatchDueReminder(companion, account, dateKey);
         } catch (e) {
           log('warn', `[Proactive] reminder 推送异常 companion=${companion.id}: ${e.message}`);
         }
@@ -221,17 +269,7 @@ async function tick(now = new Date()) {
         // ── 窗口将关·临门一脚 ──────────────────────────────────────────────
         // 独立于随机日程的事件触发：token 窗口将关前(idle 21-23.5h)发最后一次轻量搭话拉回用户。
         // 走 guarded（安全门 + 硬间隔），每离开周期一次。受白天 window 限制（深夜不打扰）。
-        try {
-          if (shouldSendWindowLastCall(companion, now)) {
-            const r = await sendProactiveMessageGuarded(companion, 'lastcall', account);
-            if (r === 'sent' || r === 'partial') {
-              markWindowLastCallSent(companion.id);
-              log('info', `[Proactive] ★ 窗口将关·临门一脚 companion=${companion.id}`);
-            }
-          }
-        } catch (e) {
-          log('warn', `[Proactive] lastcall 异常 companion=${companion.id}: ${e.message}`);
-        }
+        await dispatchWindowLastCall(companion, account, now);
 
         // v1.21.5 (PR-B item 3) 照片承诺改期履约：到点的 her_promise → 补拍补发"喏 补给你的"。
         // 把"说了不做"的事故弧收成真人感弧。一 tick 最多补一个；失败留 open 下 tick 重试。
@@ -314,12 +352,7 @@ async function tick(now = new Date()) {
 //   3. reminder/confession 等"特殊事件"放宽到 5 分钟（不能因 normal 节流而错过纪念日祝福）
 // v1.19.6 hotfix: 晚安标记的归属日（纯函数，smoke 可回归）。
 // 凌晨 <05:00 发出的晚安属于"昨晚"——否则跨午夜发送会吃掉当晚的晚安。
-export function goodnightBelongDateKey(now = new Date()) {
-  const shHour = (now.getUTCHours() + 8) % 24;
-  return shHour < 5
-    ? shanghaiDateKey(new Date(now.getTime() - 24 * 3600_000))
-    : shanghaiDateKey(now);
-}
+export { goodnightBelongDateKey };
 
 // v1.19.5: morning 是否该降级为 normal（纯函数，smoke 可确定性回归）。
 // 两种"刚醒"穿帮都降级（配额照用，文案不再装刚醒）：
@@ -331,10 +364,9 @@ export function shouldDemoteMorning({ goodmorningSentForDate, todayKey, lastUser
   const alreadySent = !!todayKey && goodmorningSentForDate === todayKey;
   let talkedThisMorning = false;
   if (lastUserReplyAt) {
-    const raw = String(lastUserReplyAt);
-    const ts = new Date(raw.replace(' ', 'T') + (raw.includes('Z') || raw.includes('+') ? '' : 'Z')).getTime();
+    const ts = parseDbTimestampMs(lastUserReplyAt);
     if (Number.isFinite(ts)) {
-      const shHour = (new Date(ts).getUTCHours() + 8) % 24;
+      const shHour = shanghaiHour(ts);
       talkedThisMorning = shanghaiDateKey(new Date(ts)) === todayKey && shHour >= 5;
     }
   }
@@ -361,6 +393,10 @@ export function buildMorningMissedHint(missed = []) {
 }
 
 async function sendProactiveMessageGuarded(companion, kind, account, opts = {}) {
+  if (Number(companion?.silent_mode)) return opts.behaviorTask ? { status: 'cancelled', reason: 'silent_mode' } : 'silent_mode';
+  const _td = companion?.proactive_daily_target;
+  const _zeroTarget = _td != null && Number.isFinite(Number(_td)) && Math.floor(Number(_td)) === 0;
+  if (_zeroTarget && ['normal', 'morning', 'goodnight', 'photo', 'recall', 'confession', 'lastcall'].includes(kind)) return 'target_zero';
   if (opts.behaviorTask) {
     if (!isBehaviorTaskCurrent(opts.behaviorTask)) return { status: 'cancelled', reason: 'stale_task' };
     if (getSleepRow(companion.id)?.is_sleeping) return { status: 'skipped', reason: 'sleeping' };
@@ -374,7 +410,7 @@ async function sendProactiveMessageGuarded(companion, kind, account, opts = {}) 
   // 再发条普通消息反而像诈尸。返回非节流状态，tick 会标 item.sent 作废本条配额。
   if (kind === 'goodnight') {
     try {
-      if (getSleepRow(companion.id)?.goodnight_sent_for_date === shanghaiDateKey()) {
+      if (getSleepRow(companion.id)?.goodnight_sent_for_date === goodnightBelongDateKey()) {
         log('info', `[Proactive] 今晚晚安已发过 → 跳过重复 goodnight companion=${companion.id}`);
         return 'dup';
       }
@@ -391,6 +427,7 @@ async function sendProactiveMessageGuarded(companion, kind, account, opts = {}) 
         lastUserReplyAt: companion.last_user_reply_at,
       });
       if (verdict.demote) {
+        try { drainMissed(companion.id); } catch {}
         log('info', `[Proactive] morning 降级 normal companion=${companion.id} alreadySent=${verdict.alreadySent} talkedThisMorning=${verdict.talkedThisMorning}`);
         kind = 'normal';
       }
@@ -524,9 +561,11 @@ function shouldSendPhotoToday(companion) {
 }
 
 // v1.3.4: 移除 isPro 参数；开源版所有 companion 享受相同调度（晚安 + 场景照机会）
-function ensureTodaySchedule(companionId, dateKey, minuteNow, startMinute, endMinute = GOODNIGHT_MINUTE, companion = null) {
+function ensureTodaySchedule(companionId, dateKey, minuteNow, startMinute, endMinute = LAST_MINUTE, companion = null) {
+  const rawTarget = Number(companion?.proactive_daily_target ?? 10);
+  const target = Number.isFinite(rawTarget) ? Math.min(30, Math.max(0, Math.floor(rawTarget))) : 10;
   const existing = schedules.get(companionId);
-  if (existing?.dateKey === dateKey) return existing;
+  if (existing?.dateKey === dateKey && existing.target === target && existing.endMinute === endMinute && existing.startMinute === startMinute) return existing;
 
   // v1.10.0 接入 sleep 表：若 enabled，把基准 startMinute / GOODNIGHT_MINUTE 用
   // 用户作息覆盖（学习固化或手动设置）。sleep 表自己做 jitter，proactive 此处不再额外抖。
@@ -534,15 +573,11 @@ function ensureTodaySchedule(companionId, dateKey, minuteNow, startMinute, endMi
   let baselineGoodnight = GOODNIGHT_MINUTE;
   let useSleepBase = false;
   try {
-    const slpRow = getOrRefreshTodaySchedule(companionId);
+    const slpRow = readSleepWindow(companionId);
     if (slpRow && slpRow.enabled && slpRow.today_bed_at && slpRow.today_wake_at) {
       // 把 today_bed_at / today_wake_at 转换为当天的"分钟数"
-      const minOfDay = ts => {
-        const d = new Date(ts + 8 * 3600_000);
-        return d.getUTCHours() * 60 + d.getUTCMinutes();
-      };
-      const bedMin  = minOfDay(slpRow.today_bed_at);
-      const wakeMin = minOfDay(slpRow.today_wake_at);
+      const bedMin  = shanghaiMinuteOfDay(slpRow.today_bed_at);
+      const wakeMin = shanghaiMinuteOfDay(slpRow.today_wake_at);
       // 把基准设为 sleep 表的值；后续不再叠加 ±30 抖（sleep 已经抖过了）
       baselineMorning   = wakeMin;
       // v1.10.1 fix: bedMin < wakeMin 说明入睡在凌晨（跨午夜，如 01:30 睡 / 09:00 起）。
@@ -562,15 +597,12 @@ function ensureTodaySchedule(companionId, dateKey, minuteNow, startMinute, endMi
   const jitteredStart = Math.max(0, baselineMorning + morningOffset);
   const jitteredGoodnight = Math.min(LAST_MINUTE, baselineGoodnight + goodnightOffset);
   // window end 跟随晚安抖动（防止 normal 消息延后到晚安之后）
-  const jitteredEnd = Math.min(LAST_MINUTE,
-    endMinute === GOODNIGHT_MINUTE ? jitteredGoodnight : Math.max(endMinute, jitteredGoodnight));
+  const jitteredEnd = Math.min(LAST_MINUTE, endMinute, jitteredGoodnight);
 
   // v1.3.3: 用户直接拖动滑块调整每天目标条数（0-30），不再区分 free/pro。
   // 字段 proactive_daily_target INTEGER DEFAULT 10。实际生成数量在
   // [target × 0.8, target × 1.2] 之间随机抖动 ±20%，避免每天数字太机械。
-  // target=0 → 完全静默（仅响应用户消息），不发任何主动消息。
-  const rawTarget = Number(companion?.proactive_daily_target);
-  const target = Number.isFinite(rawTarget) ? Math.min(30, Math.max(0, Math.floor(rawTarget))) : 10;
+  // target=0 只关闭自主排程，保留提醒和履约。
   const lo = Math.max(0, Math.floor(target * 0.8));
   const hi = Math.max(lo, Math.ceil(target * 1.2));
   // v1.12.0「她也有自己的日子」：约 1/5 的日子她忙自己的生活、主动消息明显变少，
@@ -586,7 +618,7 @@ function ensureTodaySchedule(companionId, dateKey, minuteNow, startMinute, endMi
   // 等比例缩放：若已过去 60%，则今天剩余配额按 40% × fullCount 来挑
   const dayLen = jitteredEnd - jitteredStart;
   const remainLen = Math.max(0, jitteredEnd - Math.max(minuteNow, jitteredStart));
-  const remainCount = dayLen > 0
+  const remainCount = target === 0 || fullCount <= 0 ? 0 : dayLen > 0
     ? Math.max(remainLen <= 0 ? 0 : 1, Math.round(fullCount * (remainLen / dayLen)))
     : fullCount;
 
@@ -637,7 +669,7 @@ function ensureTodaySchedule(companionId, dateKey, minuteNow, startMinute, endMi
     }
   }
 
-  const schedule = { dateKey, targetCount: remainCount, items };
+  const schedule = { dateKey, target, startMinute, endMinute, jitteredEnd, targetCount: remainCount, items };
   schedules.set(companionId, schedule);
   log('info', `[Proactive] 今日计划 companion=${companionId} now=${minuteToHHMM(minuteNow)} morningBase=${minuteToHHMM(startMinute)}->${minuteToHHMM(jitteredStart)} goodnight=${minuteToHHMM(jitteredGoodnight)} count=${remainCount}/full=${fullCount} times=${items.map(i => `${minuteToHHMM(i.minute)}${i.kind === 'goodnight' ? '🌙' : ''}`).join(',')}`);
   return schedule;
@@ -646,6 +678,7 @@ function ensureTodaySchedule(companionId, dateKey, minuteNow, startMinute, endMi
 // v1.3.4: 移除 isPro；所有 companion 在 goodnight 窗口内都会安排晚安
 // v1.10.0: 接入 sleep —— 第一条 normal 抬为 'morning' kind，触发起床流程
 function buildDailyItems(count, startMinute, endMinute, goodnightMinute = GOODNIGHT_MINUTE) {
+  if (!Number.isFinite(count) || count <= 0) return [];
   // Free 不发晚安专用消息；Pro 在抖动后的晚安时间发晚安
   const goodnight = (endMinute >= goodnightMinute && goodnightMinute >= startMinute) ? goodnightMinute : null;
   const lastRandom = (goodnight != null ? goodnight - 30 : endMinute);
@@ -686,7 +719,7 @@ function gapWeightedMinute(start, end) {
 }
 
 function pickRandomMinutes(count, start, end, minGap) {
-  if (count <= 0) return [];
+  if (count <= 0 || start > end) return [];
 
   for (let attempt = 0; attempt < 2000; attempt++) {
     const minutes = [];
@@ -746,7 +779,7 @@ async function sendProactiveMessage(companion, kind, account, opts = {}) {
   if (opts.behaviorTask) return sendRequestedFollowup(companion, ctx, opts.behaviorTask);
 
   const userProfile = getUserProfileForRecall(companion.user_id, companion.id);
-  const timeContext = buildTimeContext(userProfile, getDueReminders(companion.id, formatDateKey()));
+  const timeContext = buildTimeContext(userProfile, kind === 'reminder' ? (opts.reminders || []) : []);
   const recentTurns = getConversationContext(companion.id, 10);
   // v1.21.3 素材冷却：N 天内主动消息引用过的记忆不再进候选（看不到就说不出）。
   // reminder（纪念日/节日）豁免——每年说生日快乐不算复读。fail-open：账本读失败=不冷却。
@@ -762,7 +795,11 @@ async function sendProactiveMessage(companion, kind, account, opts = {}) {
   // 素材冷却闸门（接线类第五案，2026-06-13）：digest 旁路也过冷却——传 _materialUsed 剔除
   // 近期已复读的 summary（mem:509 形态：daily_summary 反复出场 4 次/天）。reminder 时
   // _materialUsed 为空 Set=不剔除（与召回路豁免一致）。对话召回路径（bot.mjs）绝不传。
-  const longTermDigest = await buildLongTermDigest(companion.id, companion.user_id, { excludeUsedIds: _materialUsed });
+  const _digestSummaryRows = [];
+  const longTermDigest = await buildLongTermDigest(companion.id, companion.user_id, {
+    excludeUsedIds: _materialUsed,
+    onItems: rows => { if (Array.isArray(rows)) _digestSummaryRows.push(...rows); },
+  });
 
   const stickerEnabled = !!companion.sticker_reply_enabled && hasStickers();
   const stickerHint = buildStickerPromptHint(stickerEnabled);
@@ -797,10 +834,16 @@ async function sendProactiveMessage(companion, kind, account, opts = {}) {
   try { proactiveActiveWorks = getActiveCurrentWorks(companion.id) || []; }
   catch (e) { log('warn', `[CurrentWorks] proactive 档案读取失败 companion=${companion.id}: ${e.message}`); }
   const worksHint = buildWorksPromptHint(proactiveActiveWorks);
+  let wardrobeHint = '';
+  try { wardrobeHint = buildWardrobePromptBlock(companion.id); } catch { /* fail-open */ }
+  let presenceHint = '';
+  try { presenceHint = buildPresenceModeHint(companion); } catch { /* fail-open */ }
+  let dateModeHint = '';
+  try { dateModeHint = buildDateSessionPromptBlock(getFreshActiveDateSession(companion.id)); } catch { /* fail-open */ }
   // ⚠ 必须是 let：下方 v1.20"事前反复读注入"会 systemPrompt += ——曾因 const 让活跃
   // 用户的 normal 主动消息全程静默炸掉（TypeError 被 tick catch 吃成 error 日志，进程
   // 不崩、冒烟不红，断供半天才被发现）。防回归断言在 proactive_dedup_smoke。
-  let systemPrompt = `${buildSystemPrompt(companion, { memories, userProfile, recentTurns, longTermDigest, promptMode: 'proactive', dailySchedule: proactiveDailySchedule, recentSchedules: proactiveRecent, personaFacts: proactivePersonaFacts, preferences: proactivePreferences, shapingHint: buildShapingPromptHint(listShaping(companion.id)), worksHint })}${stickerHint}${emotionHint}${arcHint}
+  let systemPrompt = `${buildSystemPrompt(companion, { memories, userProfile, recentTurns, longTermDigest, promptMode: 'proactive', dailySchedule: proactiveDailySchedule, recentSchedules: proactiveRecent, personaFacts: proactivePersonaFacts, preferences: proactivePreferences, shapingHint: buildShapingPromptHint(listShaping(companion.id)), worksHint, wardrobeHint, presenceHint, dateModeHint })}${stickerHint}${emotionHint}${arcHint}
 
 【今日特别提醒】今天的特殊日期：${timeContext.specialText}。可自然地融入，不要喊口号。`;
 
@@ -817,7 +860,7 @@ async function sendProactiveMessage(companion, kind, account, opts = {}) {
   const aff = companion.affection_level || 0;
   // v1.12.1：AI 主动表白只在深夜 22:30 之后——这个点人感情最敏感、最像真人鼓起勇气说出口的时刻
   // v1.20 安全收尾：安全模式（疑似未成年）绝不主动告白
-  const _nowMin = ((new Date().getUTCHours() + 8) % 24) * 60 + new Date().getUTCMinutes();
+  const _nowMin = shanghaiMinuteOfDay();
   if (kind === 'normal'
       && !Number(companion.safe_mode)
       && _arcExpr.arcState === 'normal'      // v1.21: 闹别扭/冷战/修复期绝不主动表白
@@ -859,7 +902,7 @@ async function sendProactiveMessage(companion, kind, account, opts = {}) {
   let missedHint = '';
   if (effectiveKind === 'morning') {
     try {
-      const missed = getUnconsumedMissed(companion.id, 20) || [];
+      const missed = getUnconsumedMissed(companion.id, 20, { maxAgeMs: 24 * 3600_000 }) || [];
       missedHint = buildMorningMissedHint(missed);
     } catch (e) {
       missedHint = buildMorningMissedHint();
@@ -872,7 +915,7 @@ async function sendProactiveMessage(companion, kind, account, opts = {}) {
   const pmReserved = pmStage === '陌生人' || pmStage === '朋友';
   const userMessage = effectiveKind === 'reminder'
     ? `今天是一个对你们来说特别的日子：${reminderTitles || '一个值得纪念的日子'}。
-你要主动给他发一条温暖、走心的祝福消息：
+只发一条简短、温暖、走心的祝福消息，不要用 || 拆分：
 - 自然地点出这个日子，表达你的心意，符合你的人设和你们当前的关系
 - 不要喊口号、不要太用力、不要像贺卡模板
 - 可以带一点你此刻的小情绪（开心 / 感慨 / 害羞）
@@ -1020,7 +1063,7 @@ async function sendProactiveMessage(companion, kind, account, opts = {}) {
   }
 
   return deliverProactiveText(companion, ctx, { reply, kind, effectiveKind, recallLoop, checkedUserTurn, chosenWorkMatId, chosenFeedItem,
-    recalledRaw: _recalledRaw, dailySchedule: proactiveDailySchedule, recentTurns, history });
+    recalledRaw: _recalledRaw, digestSummaryRows: _digestSummaryRows, dailySchedule: proactiveDailySchedule, recentTurns, history });
 }
 
 async function sendRequestedFollowup(companion, ctx, task) {
@@ -1054,7 +1097,7 @@ async function sendRequestedFollowup(companion, ctx, task) {
 }
 
 async function deliverProactiveText(companion, ctx, { reply, kind, effectiveKind = kind, task = null,
-  recallLoop, checkedUserTurn, chosenWorkMatId, chosenFeedItem = null, recalledRaw, dailySchedule, recentTurns, history }) {
+  recallLoop, checkedUserTurn, chosenWorkMatId, chosenFeedItem = null, recalledRaw = [], digestSummaryRows = [], dailySchedule, recentTurns, history }, sendText = sendTextMessage) {
   // #317 四档身体事件出站闸（v1.22 PR-L1）：severe/自伤无条件拦 / diagnosed 无档案则拦 /
   // symptom-only / transient 放行。reply 定稿单点，覆盖主+撞车重生。fail-open：gate 查不到不开。
   let _activeLifeStates;
@@ -1116,7 +1159,7 @@ async function deliverProactiveText(companion, ctx, { reply, kind, effectiveKind
     }
     if (textOnly) {
       let ok = false;
-      try { ok = await sendTextMessage(ctx, companion.wechat_user_id, textOnly, null, { _allowQueue: false }); }
+      try { ok = await sendText(ctx, companion.wechat_user_id, textOnly, null, { _allowQueue: false }); }
       catch (e) { log('warn', `[Proactive] text send failed: ${e.message}`); }
       if (!ok) {
         // 发送失败（context_token 窗口边界过期 → ret=-2，或缺 to_user）。第一段就失败 =
@@ -1191,14 +1234,19 @@ async function deliverProactiveText(companion, ctx, { reply, kind, effectiveKind
     try {
       // 归因对"过滤前全量召回"做：冷却中的梗若被她从对话历史里捡起来复读，
       // 也要记账续冷却（沙箱 day18"成都草莓"形态），不然冷却一到期立刻复活
-      const refs = extractMaterialRefs(reply, recalledRaw.map(m => ({ id: memMaterialId(m.id), content: m.content })));
+      const materials = new Map();
+      for (const m of [...recalledRaw, ...digestSummaryRows]) {
+        const id = memMaterialId(m.id);
+        if (!materials.get(id)?.content) materials.set(id, { id, content: m.content });
+      }
+      const refs = extractMaterialRefs(reply, [...materials.values()]);
       if (effectiveKind === 'recall' && recallLoop?.id) refs.push(loopMaterialId(recallLoop.id));
       // v1.21.4 PR-W2: works 话题"注入即占一次出场"——发送成功就落账（48h 冷却的判定单位），
       // 不做锚匹配归因（她这次没提也算这本"轮过一次"，方向偏克制=少复读，符合 §8 手感）。
       if (chosenWorkMatId) refs.push(chosenWorkMatId);
       if (chosenFeedItem?.id) {
         refs.push(feedMaterialId(chosenFeedItem.id));
-        try { markCompanionFeedItemStatus(chosenFeedItem.id, 'used_chat'); } catch {}
+        try { markCompanionFeedItemStatus(chosenFeedItem.id, 'used_chat', companion.id); } catch {}
       }
       if (refs.length) {
         insertProactiveMaterialLog(companion.id, {
@@ -1235,7 +1283,9 @@ async function deliverProactiveText(companion, ctx, { reply, kind, effectiveKind
   // Record proactive sent for engine backoff tracking
   try { recordProactiveSent(companion.id); } catch {}
   // v1.16.x: 未回连发计数 +1（读空气刹车）——用户回消息时由 bot.mjs 清零
-  try { bumpProactiveUnanswered(companion.id); } catch {}
+  if (effectiveKind !== 'reminder' && effectiveKind !== 'lastcall') {
+    try { bumpProactiveUnanswered(companion.id); } catch {}
+  }
 
   // 首次主动消息成就（静默）
   try { tryAchievement(companion.id, 'first_proactive_message'); } catch {}
@@ -1303,10 +1353,40 @@ export async function deliverPhotoPromiseMakeup(companion, ctx, promise, deps = 
 }
 
 async function fulfillPhotoPromise(companion, ctx, promise, deps) {
-  if (!companion.wechat_user_id || !ctx.botId || promise.companion_id !== companion.id) return;
+  if (!companion?.wechat_user_id || !ctx?.botId || promise.companion_id !== companion.id) {
+    return { status: 'skipped', reason: 'invalid_scope' };
+  }
+  if (Number(companion.silent_mode)) return { status: 'skipped', reason: 'silent_mode' };
+  const nowMs = typeof deps.now === 'function' ? deps.now() : (Number.isFinite(deps.nowMs) ? deps.nowMs : Date.now());
+  const baseMs = parseDbTimestampMs(promise.due_at || promise.created_at);
+  if (Number.isFinite(baseMs) && nowMs - baseMs > 48 * 3600_000) {
+    expireHerPromise(promise.id, 'ttl_48h');
+    return { status: 'expired', reason: 'ttl_48h' };
+  }
   let payload = {};
   try { payload = JSON.parse(promise.promise_payload || '{}') || {}; }
   catch { log('warn', '[PhotoPromise] 无法解析承诺内容，按原请求编号检查相册'); }
+  if (Number(payload.makeup_attempts || 0) >= 3) {
+    expireHerPromise(promise.id, 'max_attempts');
+    return { status: 'expired', reason: 'max_attempts' };
+  }
+  if (Number(payload.next_retry_at || 0) > nowMs) return { status: 'backoff', reason: 'retry_backoff' };
+  if (getSleepRow(companion.id)?.is_sleeping) return { status: 'skipped', reason: 'sleeping' };
+  try {
+    const risk = getRecentSafetyRisk(companion.id);
+    if (risk.level === 'high' || risk.level === 'medium') return { status: 'skipped', reason: 'safety' };
+  } catch { return { status: 'skipped', reason: 'safety' }; }
+  try {
+    const policy = getArcProactivePolicy(companion);
+    if (policy.arcState !== 'normal' && (policy.forbidKinds?.includes('photo') || policy.skip)) {
+      return { status: 'skipped', reason: 'arc_skip' };
+    }
+  } catch { /* 与普通主动消息一致，冲突弧不可用时放行 */ }
+  const resolveCtxToken = deps.recallContextToken || recallContextToken;
+  const bypassTokenForMockTransport = typeof deps.sendMessageItemDetailed === 'function' && !deps.recallContextToken;
+  if (!bypassTokenForMockTransport && !resolveCtxToken(ctx.botId, companion.wechat_user_id)) {
+    return { status: 'skipped', reason: 'no_context_token' };
+  }
   // 未进入过拍摄流程的旧承诺也需要稳定的请求 ID，防止补拍成功但投递失败后再次扣费。
   const originalRequestId = payload.request_id || promise.source_message_id;
   const requestId = originalRequestId || 'promise:' + promise.id;
@@ -1325,13 +1405,13 @@ async function fulfillPhotoPromise(companion, ctx, promise, deps) {
   }
   for (const photo of photos) {
     if (!['ready', 'degraded_ready'].includes(photo.generation_status)) continue;
-    const delivery = await deliverAlbumPhoto({ photoId: photo.id, ctx, reason: 'promise_makeup', deps });
+    const delivery = await (deps.deliverAlbumPhoto || deliverAlbumPhoto)({ photoId: photo.id, ctx, reason: 'promise_makeup', deps });
     if (delivery.ok) {
       markHerPromiseDelivered(promise.id);
       return;
     }
     // 网络故障和限流只能重试投递，不可触发新生图。
-    if (delivery.code !== 'asset_missing') return;
+    if (delivery.code !== 'asset_missing') return recordHerPromiseAttempt(promise.id, { reason: delivery.code, nowMs });
   }
   if (Number(getActiveWechatBinding(scope.recipientId, scope.botId)?.companion_id) !== companion.id) return;
   const gate = getPhotoGateState({ companion, source: 'proactive', trigger: 'promise_makeup' });
@@ -1341,7 +1421,7 @@ async function fulfillPhotoPromise(companion, ctx, promise, deps) {
   }
   let photoEmotionState = null;
   try { photoEmotionState = getEmotionStateWithDefaults(companion.id); } catch {}
-  const plan = await planPhotoMessage({
+  const plan = await (deps.planPhotoMessage || planPhotoMessage)({
     companion,
     user: { wechat_user_id: companion.wechat_user_id },
     userText: payload.userText || '',          // 原始索求当上下文，尽量拍他当初想看的
@@ -1354,14 +1434,14 @@ async function fulfillPhotoPromise(companion, ctx, promise, deps) {
     emotionState: photoEmotionState,
   });
   if (!plan.shouldSendPhoto) {
-    log('info', `[Proactive] her_promise 补发：planner 仍判不可行 companion=${companion.id} reason=${plan.reason}（留 open）`);
-    return;
+    log('info', `[Proactive] her_promise 补发：planner 仍判不可行 companion=${companion.id} reason=${plan.reason}（记录重试）`);
+    return recordHerPromiseAttempt(promise.id, { reason: plan.reason, nowMs });
   }
   // 规划过程中可能已经手动重发、重拍或取消。
   const latest = listAlbumCandidates({ ...scope, limit: 1 })[0];
   if (latest?.id !== photos[0]?.id || (latest && (!latest.auto_send || hasAcceptedDelivery(latest.id)))) return;
   const makeupCaption = ['喏 补给你的', '欸 上次答应你的 拍好了', '给你补上 上次没拍成的'][Math.floor(Math.random() * 3)];
-  const result = await sendCompanionPhoto({
+  const result = await (deps.sendCompanionPhoto || sendCompanionPhoto)({
     companion, context: ctx,
     albumJob: {
       ...scope, ctx, sourceChannel: 'proactive', reason: 'promise_makeup', promiseLoopId: promise.id,
@@ -1377,8 +1457,8 @@ async function fulfillPhotoPromise(companion, ctx, promise, deps) {
     recordTurn: true,
   });
   if (!result.ok) {
-    log('error', `[PhotoPromise] her_promise 补发失败 companion=${companion.id} code=${result.code || 'unknown'}（留 open 下 tick 重试）`);
-    return;
+    log('error', `[PhotoPromise] her_promise 补发失败 companion=${companion.id} code=${result.code || 'unknown'}（记录重试）`);
+    return recordHerPromiseAttempt(promise.id, { reason: result.code, nowMs });
   }
   markHerPromiseDelivered(promise.id, makeupCaption);
   log('info', `[Proactive] ★ her_promise 履约：补发照片 companion=${companion.id} loop=${promise.id}`);
@@ -1733,3 +1813,12 @@ function shuffle(items) {
 // 表仍然保留，给浏览器端复用。
 //
 // 见 docs/voice-sprint-plan.md 的 Sprint 2.5 章节，记录了协议层限制的完整发现过程。
+
+export function clearProactiveSchedulesForTest() {
+  schedules.clear();
+  _reminderBackoffUntil.clear();
+  _lastcallBackoffUntil.clear();
+  _proactiveInFlight.clear();
+}
+
+export { sendProactiveMessageGuarded, ensureTodaySchedule, deliverProactiveText, dispatchWindowLastCall };

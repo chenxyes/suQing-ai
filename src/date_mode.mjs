@@ -8,6 +8,7 @@
  * 约束：本文件所有面向模型的提示词与文案禁止出现禁止词，统一使用「他 / 对方」。
  */
 
+import { parseDbTimestampMs, shanghaiHour } from './utils/time.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -17,7 +18,7 @@ import {
   listWardrobeItems,
   listOpenLoops,
   resolveOpenLoop,
-  saveMemory,
+  saveMemory, getMemoryRecallBarrier,
   saveConversationTurn,
   writeMemoryEmbedding,
   getRecallableMemories,
@@ -53,6 +54,7 @@ import { resolveTargetInboundImage, stripInboundImageTags, stripCompanionPhotoTa
 import { log } from './logger.mjs';
 
 export const PRESENCE_MODES = ['local', 'ldr', 'digital'];
+export const DATE_SESSION_MAX_DURATION_MS = 12 * 60 * 60 * 1000;
 export const DATE_SESSION_MAX_AGE_MS = 8 * 60 * 60 * 1000;
 
 export const DATE_PRESETS = {
@@ -142,7 +144,7 @@ export function detectDateModeSignal(text, { hasActiveSession = false } = {}) {
   // 显式关闭 / 结束约会
   const explicitEnd = /(?:结束约会|退出约会|关闭约会|约会结束|收工回家)/.test(t);
   const naturalEnd = hasActiveSession
-    && /(?:我到家了|到家啦|安全到家|送你到宿舍|送你回家了|今天逛得好开心|今天玩得好开心|今天约会好开心|下次再一起逛|下次再约|今天(?:就)?先这样|先这样(?:啦|吧)|今天(?:就)?先到这|先到这(?:儿|里)?(?:啦|吧)|我先回去了|各自回家|改天再(?:约|逛)|今天先散(?:了|吧))/.test(t);
+    && /(?:到家了|回去了|结束约会|先散了|晚安|睡了|早安|到家啦|安全到家|送你到宿舍|送你回家了|今天逛得好开心|今天玩得好开心|今天约会好开心|下次再一起逛|下次再约|今天(?:就)?先这样|先这样(?:啦|吧)|今天(?:就)?先到这|先到这(?:儿|里)?(?:啦|吧)|我先回去了|各自回家|改天再(?:约|逛)|今天先散(?:了|吧))/.test(t);
   if (hasActiveSession && (explicitEnd || naturalEnd)) {
     return { action: 'end', note: t.slice(0, 160) };
   }
@@ -369,11 +371,14 @@ function updateCompanionSceneQuietly(companionId, sceneText, now = new Date()) {
 export function getFreshActiveDateSession(companionId, { now = new Date() } = {}) {
   const active = getActiveDateSession(companionId);
   if (!active) return null;
-  const updatedMs = Date.parse(active.updated_at || active.started_at || '');
-  if (Number.isFinite(updatedMs) && (now.getTime() - updatedMs) > DATE_SESSION_MAX_AGE_MS) {
+  const startedMs = parseDbTimestampMs(active.started_at);
+  const updatedMs = parseDbTimestampMs(active.updated_at || active.started_at);
+  if (now - updatedMs > DATE_SESSION_MAX_AGE_MS ||
+      now - startedMs > DATE_SESSION_MAX_DURATION_MS ||
+      (Number.isFinite(startedMs) && shanghaiDateKey(startedMs) !== shanghaiDateKey(now) && shanghaiHour(now) >= 5)) {
     settleDateSessionRow(companionId, active.id, {
       status: 'abandoned',
-      notes: active.notes || '超过 8 小时未继续，已自动收尾',
+      notes: active.notes || '约会已超时或跨日，已自动收尾',
       nowIso: now.toISOString(),
     });
     updateCompanionSceneQuietly(companionId, '日常', now);
@@ -501,7 +506,7 @@ export async function settleDateSession(companionId, {
 
   // 1. 核销关联 open_loops
   try {
-    const openLoops = listOpenLoops(companionId, { status: 'open', limit: 30 }) || [];
+    const openLoops = listOpenLoops(companionId, { status: 'open', limit: 30, loopKinds: ['appointment', 'user_said'], respectBarrier: true }) || [];
     for (const loop of openLoops) {
       if (matchesDateLoop(loop.title, session)) {
         resolveOpenLoop(loop.id, `${dateKey} 已一起完成「${session.title}」`);
@@ -526,6 +531,7 @@ export async function settleDateSession(companionId, {
   let memoryId = null;
   if (companion?.user_id) {
     try {
+      const { revision } = getMemoryRecallBarrier(companionId, companion.user_id);
       memoryId = saveMemory({
         companionId,
         userId: companion.user_id,
@@ -535,7 +541,7 @@ export async function settleDateSession(companionId, {
         keywords: [session.title, session.activity_type, '约会', ...outfitNames].slice(0, 6),
         memoryLayer: 'event',
         memorySource: 'date_session',
-        memoryOrigin: 'conversation',
+        memoryOrigin: 'system_event', memorySubject: 'shared', expectedRecallRevision: revision,
       });
       if (memoryId && !skipEmbedding) {
         const stored = getRecallableMemories(companionId, companion.user_id).find(r => r.id === memoryId);
@@ -543,7 +549,7 @@ export async function settleDateSession(companionId, {
           const emb = await embedTextWithDescriptor(stored.content).catch(() => null);
           if (emb) {
             writeMemoryEmbedding(memoryId, companionId, companion.user_id, emb, {
-              expectedContent: stored.content,
+              expectedContent: stored.content, expectedRecallRevision: revision,
             });
           }
         }

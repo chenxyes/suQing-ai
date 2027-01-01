@@ -23,6 +23,7 @@
  * Copyright (c) 2026 溪语 AI Contributors. MIT License.
  */
 
+import { addDaysShanghai, shanghaiTimestampForHHMM, shanghaiParts } from './utils/time.mjs';
 import {
   ensureSleepRow, getSleepRow as _dbGetSleepRow, upsertSleepSchedule as _dbUpsertSleepSchedule,
   queueMissedMessage, getUnconsumedMissed, markMissedConsumed,
@@ -34,24 +35,12 @@ export const getSleepRow = _dbGetSleepRow;
 export const upsertSleepSchedule = _dbUpsertSleepSchedule;
 import { log } from './logger.mjs';
 
-const TZ_OFFSET_MS = 8 * 60 * 60 * 1000; // 上海固定 +08:00
-
-// HH:MM → 当天上海时区的 ts(ms)，可跨日：bed 23:00 + wake 07:30 → 7:30 在 bed 之后的次日
-function shanghaiTodayTsForHHMM(hhmm, baseDateKey) {
-  // baseDateKey 形如 "2026-06-04"
-  const [h, m] = String(hhmm || '0:0').split(':').map(n => parseInt(n, 10) || 0);
-  // 构造 UTC 时刻 = 上海当天 0:00 - 8h，再加 hh:mm 偏移
-  const [Y, M, D] = baseDateKey.split('-').map(n => parseInt(n, 10));
-  const shanghaiMidnightMs = Date.UTC(Y, M - 1, D, 0, 0, 0) - TZ_OFFSET_MS;
-  return shanghaiMidnightMs + h * 3600_000 + m * 60_000;
-}
-
 function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
 function pad2(n) { return String(n).padStart(2, '0'); }
 
 function shanghaiHHMM(ts) {
-  const d = new Date(ts + TZ_OFFSET_MS);
-  return `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`;
+  const p = shanghaiParts(ts);
+  return `${pad2(p.hour)}:${pad2(p.minute)}`;
 }
 
 // 解析 observed_samples_json 安全
@@ -63,51 +52,55 @@ function parseSamples(row) {
 }
 
 /**
- * 取/重算今天的 bed_at / wake_at（含 jitter）。如果 today_date != 今天就重算。
+ * 取/重算今天的 bed_at / wake_at（含 jitter）。保留尚未结束的跨日窗口。
  * 返回 row（已刷新后）。
  */
 export function getOrRefreshTodaySchedule(companionId, now = Date.now()) {
   const row = ensureSleepRow(companionId);
-  const todayKey = shanghaiDateKey(new Date(now));
-  if (row.today_date === todayKey && row.today_bed_at && row.today_wake_at) {
+  if (row.today_bed_at && row.today_wake_at && now < row.today_wake_at) {
     return row;
   }
-  // v1.10.6: 不对称抖动 —— 入睡偏晚（基准时间向前 15 / 向后 45 分钟），起床对称 ±10 分钟。
-  // 用户在 dashboard 设的 bed/wake 是基准，每天在此基础上波动，模拟真人作息不机械。
+  const todayKey = shanghaiDateKey(now);
+  // v1.10.6: 不对称抖动 —— 默认 jitter_min=30 时入睡(-15..+45min)、起床(±10min)，
+  // 并尊重用户配置的 row.jitter_min（为 0 时零抖动）。
   const randMin = (lo, hi) => (Math.floor(Math.random() * (hi - lo + 1)) + lo) * 60_000;
-  const jitterBedMs  = randMin(-15, 45);
-  const jitterWakeMs = randMin(-10, 10);
+  const j = Number.isFinite(Number(row.jitter_min)) ? clamp(Number(row.jitter_min), 0, 90) : 30;
+  const wakeAmp = Math.round(j / 3);
+  const jitterBedMs  = j === 0 ? 0 : randMin(-Math.round(j * 0.5), Math.round(j * 1.5));
+  const jitterWakeMs = (j === 0 || wakeAmp === 0) ? 0 : randMin(-wakeAmp, wakeAmp);
 
-  let bedAt = shanghaiTodayTsForHHMM(row.bed_time, todayKey) + jitterBedMs;
-  // 如果 bed_time < wake_time（如 22:00 / 07:30）说明跨天，wake 在 bed 后；
-  // 如果 bed_time >= wake_time（如 02:00 / 07:30 倒挂）就把 bed 算成"昨天"的 bed。
-  let wakeAt = shanghaiTodayTsForHHMM(row.wake_time, todayKey) + jitterWakeMs;
-  if (wakeAt <= bedAt) {
-    // wake 在次日：bed 23:00 → wake 07:30 跨天
-    wakeAt += 24 * 3600_000;
+  for (const key of [addDaysShanghai(todayKey, -1), todayKey, addDaysShanghai(todayKey, 1)]) {
+    const bed = shanghaiTimestampForHHMM(row.bed_time, key);
+    let wake = shanghaiTimestampForHHMM(row.wake_time, key);
+    if (wake <= bed) wake += 24 * 3600_000;
+    // Legacy overnight rows used the morning date, which also names tonight's bed.
+    const sameCycle = key === row.today_date && bed < row.today_wake_at;
+    if (row.today_wake_at && (sameCycle || wake <= row.today_wake_at + 2 * 3600_000)) continue;
+    const bedAt = bed + jitterBedMs;
+    const wakeAt = Math.max(bedAt + 60_000, wake + jitterWakeMs);
+    if (now < wakeAt) {
+      return upsertSleepSchedule(companionId, {
+        today_date: key, today_bed_at: bedAt, today_wake_at: wakeAt,
+      });
+    }
   }
-  // 如果当前已经是凌晨而上一晚还没结束（now < wakeAt 且 now < bedAt 但 now < wakeAt - 24h+something），
-  // 把 bed/wake 推回到对应"昨晚~今早"区间。
-  // 简化：如果 now < wakeAt 且 now < bedAt && wakeAt - bedAt < 24h，
-  // 检查 (bedAt - 24h, wakeAt - 24h) 是不是包含 now，若是则用前一天的窗口。
-  if (now < bedAt && now + 24 * 3600_000 < wakeAt) {
-    bedAt -= 24 * 3600_000;
-    wakeAt -= 24 * 3600_000;
-  }
+  throw new RangeError('No upcoming sleep window');
+}
 
-  return upsertSleepSchedule(companionId, {
-    today_date: todayKey,
-    today_bed_at: bedAt,
-    today_wake_at: wakeAt,
-  });
+// Readers must not roll an expired cycle before runSleepTick settles it.
+export function readSleepWindow(companionId, now = Date.now()) {
+  const row = getSleepRow(companionId);
+  if (row?.today_bed_at && row.today_wake_at &&
+      (now < row.today_wake_at || row.is_sleeping || row.woken_today || row.awake_override_until)) return row;
+  return getOrRefreshTodaySchedule(companionId, now);
 }
 
 /**
  * 当前是否处于"睡眠中"。处于 [bedAt, wakeAt) 视为睡眠。
  */
 export function isSleepingNow(companionId, now = Date.now()) {
-  const row = getOrRefreshTodaySchedule(companionId, now);
-  if (!row || !row.enabled) return false;
+  const row = readSleepWindow(companionId, now);
+  if (!row || !row.enabled || Number(row.awake_override_until || 0) > now) return false;
   if (!row.today_bed_at || !row.today_wake_at) return false;
   return now >= row.today_bed_at && now < row.today_wake_at;
 }
@@ -147,7 +140,11 @@ function isPleaToStay(text) {
  */
 export function maybeSleepBlock({ companionId, msgType, content, receivedAt = Date.now() }) {
   try {
-    const row = getOrRefreshTodaySchedule(companionId, receivedAt);
+    const row = readSleepWindow(companionId, receivedAt);
+    if (Number(row.awake_override_until || 0) > receivedAt) {
+      recordUserActivitySample(companionId, receivedAt);
+      return { blocked: false, reason: 'awake_override' };
+    }
     if (!row.enabled) {
       recordUserActivitySample(companionId, receivedAt);
       return { blocked: false, reason: 'disabled' };
@@ -173,22 +170,33 @@ export function maybeSleepBlock({ companionId, msgType, content, receivedAt = Da
   }
 }
 
+const wakingMin = (hhmm) => {
+  const m = hhmmToMin(hhmm);
+  return m < 5 * 60 ? m + 1440 : m;
+};
+
 /**
  * 记录学习样本：每天用户首条/末条消息时间。
  * locked 状态下也照样记（便于日后重学）。
+ * 凌晨 00:00–04:59 的夜间消息归入前一清醒日的 last_msg，不污染次日 first_msg。
  */
 export function recordUserActivitySample(companionId, ts) {
   const row = ensureSleepRow(companionId);
   const samples = parseSamples(row);
-  const dateKey = shanghaiDateKey(new Date(ts));
+  const naturalDateKey = shanghaiDateKey(new Date(ts));
   const hhmm = shanghaiHHMM(ts);
+  const minOfDay = hhmmToMin(hhmm);
+  const isLateNight = minOfDay < 5 * 60;
+  const dateKey = isLateNight ? addDaysShanghai(naturalDateKey, -1) : naturalDateKey;
   let entry = samples.find(s => s.date === dateKey);
   if (!entry) {
-    entry = { date: dateKey, first_msg: hhmm, last_msg: hhmm };
+    entry = isLateNight
+      ? { date: dateKey, first_msg: null, last_msg: hhmm }
+      : { date: dateKey, first_msg: hhmm, last_msg: hhmm };
     samples.push(entry);
   } else {
-    if (hhmm < entry.first_msg) entry.first_msg = hhmm;
-    if (hhmm > entry.last_msg)  entry.last_msg  = hhmm;
+    if (!isLateNight && (!entry.first_msg || hhmm < entry.first_msg)) entry.first_msg = hhmm;
+    if (!entry.last_msg || wakingMin(hhmm) > wakingMin(entry.last_msg)) entry.last_msg = hhmm;
   }
   // 只保留最近 14 天
   samples.sort((a, b) => a.date.localeCompare(b.date));
@@ -224,12 +232,11 @@ export function tryLockSchedule(companionId, now = Date.now()) {
   if (samples.length < 7) return { locked: false, reason: `need_samples ${samples.length}/7` };
   // 用最近 7 天
   const recent = samples.slice(-7);
-  const lastMins  = recent.map(s => hhmmToMin(s.last_msg));
-  // 处理跨午夜：last_msg 在 0:00-04:00 也算"昨晚"，加 1440 避免拉低中位数
-  const lastMinsAdj = lastMins.map(m => (m < 4 * 60 ? m + 1440 : m));
-  const firstMins = recent.map(s => hhmmToMin(s.first_msg));
+  const lastMinsAdj = recent.map(s => s.last_msg).filter(Boolean).map(wakingMin);
+  const firstMinsRaw = recent.map(s => s.first_msg).filter(Boolean).map(hhmmToMin);
+  const firstMins = firstMinsRaw.length ? firstMinsRaw : [8 * 60];
 
-  let bedMin  = median(lastMinsAdj);    // 比如 23:42 → 23:42（不调），02:10 → 26:10
+  let bedMin  = median(lastMinsAdj.length ? lastMinsAdj : [23 * 60 + 30]);
   let wakeMin = median(firstMins);      // 比如 08:05
   // 缓冲：她比你早起 10min、比你晚睡 30min
   bedMin  = bedMin  + 30;
@@ -262,16 +269,21 @@ export function tryLockSchedule(companionId, now = Date.now()) {
  */
 export function setUserSchedule(companionId, { bed_time, wake_time, jitter_min, enabled }) {
   const updates = {};
-  if (bed_time)  updates.bed_time = String(bed_time).slice(0, 5);
-  if (wake_time) updates.wake_time = String(wake_time).slice(0, 5);
+  const row = ensureSleepRow(companionId);
+  if (bed_time !== undefined) updates.bed_time = String(bed_time).trim();
+  if (wake_time !== undefined) updates.wake_time = String(wake_time).trim();
   if (jitter_min !== undefined) updates.jitter_min = clamp(parseInt(jitter_min, 10) || 0, 0, 90);
   if (enabled !== undefined) updates.enabled = enabled ? 1 : 0;
   // 校验 HH:MM 格式
   for (const k of ['bed_time', 'wake_time']) {
-    if (updates[k] && !/^\d{1,2}:\d{2}$/.test(updates[k])) {
+    if (k in updates && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(updates[k])) {
       throw new Error(`invalid time format: ${k}=${updates[k]}`);
     }
   }
+  if ((updates.bed_time ?? row.bed_time) === (updates.wake_time ?? row.wake_time)) {
+    throw new Error('bed_time and wake_time must differ');
+  }
+  updates.awake_override_until = 0;
   updates.user_set = 1;
   updates.learn_state = 'locked';
   // 重置今日 cache 让下次 tick 重算
@@ -286,6 +298,7 @@ export function setUserSchedule(companionId, { bed_time, wake_time, jitter_min, 
  */
 export function resetLearn(companionId) {
   return upsertSleepSchedule(companionId, {
+    awake_override_until: 0,
     user_set: 0,
     learn_state: 'observing',
     observed_samples_json: '[]',
@@ -300,7 +313,7 @@ export function resetLearn(companionId) {
  */
 export function wakeUpByCall(companionId, now = Date.now()) {
   const row = ensureSleepRow(companionId);
-  if (!row.is_sleeping) {
+  if (!row.is_sleeping && !isSleepingNow(companionId, now)) {
     return { ok: false, code: 'not_sleeping', message: '她现在醒着，不用打电话叫她哦' };
   }
   const wokenToday = (Number(row.woken_today) || 0) + 1;
@@ -308,6 +321,7 @@ export function wakeUpByCall(companionId, now = Date.now()) {
     is_sleeping: 0,
     woken_today: wokenToday,
     last_woken_at: now,
+    awake_override_until: now + 2 * 3600_000,
   });
   return {
     ok: true,
@@ -340,7 +354,7 @@ export function drainMissed(companionId) {
  * 返回给前端的状态视图
  */
 export function getSleepStatus(companionId, now = Date.now()) {
-  const row = getOrRefreshTodaySchedule(companionId, now);
+  const row = readSleepWindow(companionId, now);
   const sleeping = isSleepingNow(companionId, now);
   const samples = parseSamples(row);
   return {

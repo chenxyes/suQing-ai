@@ -6,6 +6,7 @@
  * Copyright (c) 2026 溪语 AI Contributors. MIT License.
  */
 
+import { shanghaiHour, shanghaiMinuteOfDay, parseDbTimestampMs } from './utils/time.mjs';
 import { log } from './logger.mjs';
 import { patchCompanion, getDailySchedule, shanghaiDateKey } from './db.mjs';
 import { getEmotionStateWithDefaults } from './emotion_state.mjs';
@@ -28,9 +29,9 @@ const NIGHT_QUIET_END   = 7;   // 07:00
 export function computeMissingScore(companion, user, context = {}) {
   let score = companion.missing_score ?? 0;
 
-  const now  = Date.now();
+  const now = context.now ?? Date.now();
   const lastReply = companion.last_user_reply_at
-    ? new Date(String(companion.last_user_reply_at).replace(' ', 'T')).getTime()
+    ? parseDbTimestampMs(companion.last_user_reply_at)
     : null;
 
   if (lastReply) {
@@ -61,7 +62,7 @@ export function computeMissingScore(companion, user, context = {}) {
 
 /** 0-80：单纯时段基线，模拟真人"什么时候有空发消息" */
 export function computeTimeBaseScore(now = new Date()) {
-  const h = now.getHours();
+  const h = shanghaiHour(now);
   if (h >= 23 || h < 7)   return 5;    // 凌晨/深夜：基本不打扰
   if (h >= 7  && h < 9)   return 70;   // 早安高峰
   if (h >= 9  && h < 11)  return 40;
@@ -103,7 +104,7 @@ export function computeScheduleMultiplier(companionId, now = new Date()) {
   try {
     const sched = getDailySchedule(companionId, shanghaiDateKey(now));
     if (!sched || !Array.isArray(sched.items)) return 1.0;
-    const nowMin = now.getHours() * 60 + now.getMinutes();
+    const nowMin = shanghaiMinuteOfDay(now);
     // 找当前正在进行的活动（time <= now，取最近一个）
     let curItem = null;
     for (const it of sched.items) {
@@ -168,21 +169,21 @@ export function debugMotivationFactors(companion, context = {}) {
     schedule_multiplier: computeScheduleMultiplier(companion.id, now),
     final: computeProactiveMotivation(companion, context),
     emotion_snapshot: { mood: emotion.mood, dep: emotion.dependency, sec: emotion.security, poss: emotion.possessiveness },
-    hour: now.getHours(),
+    hour: shanghaiHour(now),
   };
 }
 
 // ─── Anti-spam backoff ────────────────────────────────────────────────────────
 
 export function shouldBackoffProactive(companion, context = {}) {
-  const now = Date.now();
+  const now = context.now ?? Date.now();
 
   // Night quiet hours
-  const hour = new Date().getHours();
+  const hour = shanghaiHour(now);
   if (hour >= NIGHT_QUIET_START || hour < NIGHT_QUIET_END) {
     // Allow a single goodnight-type message but not spam
     const lastPro = companion.last_proactive_reply_at
-      ? new Date(String(companion.last_proactive_reply_at).replace(' ', 'T')).getTime()
+      ? parseDbTimestampMs(companion.last_proactive_reply_at)
       : 0;
     if (now - lastPro < 3 * 3_600_000) return true;
   }
@@ -193,7 +194,7 @@ export function shouldBackoffProactive(companion, context = {}) {
                : MIN_GAP_NORMAL;
 
   const lastPro = companion.last_proactive_reply_at
-    ? new Date(String(companion.last_proactive_reply_at).replace(' ', 'T')).getTime()
+    ? parseDbTimestampMs(companion.last_proactive_reply_at)
     : 0;
   if (now - lastPro < minGap * 60_000) return true;
 
@@ -203,7 +204,7 @@ export function shouldBackoffProactive(companion, context = {}) {
   //   avoidant : 24h 后就收手自保（早抽离）
   // clingy intensity 滑块仍可强制不退场。
   const lastUser = companion.last_user_reply_at
-    ? new Date(String(companion.last_user_reply_at).replace(' ', 'T')).getTime()
+    ? parseDbTimestampMs(companion.last_user_reply_at)
     : 0;
   const idleSinceUserH = lastUser ? (now - lastUser) / 3_600_000 : 0;
   const style = String(companion.attachment_style || 'secure').toLowerCase();
@@ -240,7 +241,7 @@ const _TRIGGER_TYPES = [
 ];
 
 export function selectProactiveTrigger(companion, context = {}) {
-  const hour = new Date().getHours();
+  const hour = shanghaiHour(context.now ?? new Date());
   const motivation = context.motivation ?? computeProactiveMotivation(companion, context);
   const emotion    = getEmotionStateWithDefaults(companion.id);
 

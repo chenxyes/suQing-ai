@@ -41,6 +41,10 @@ export default {
   cooldownHours: 4,
   timeoutMs: 6_000,
 
+  isAvailable(_companion, ctx = {}) {
+    return Boolean(ctx?.search) || Boolean(getActiveSearchProvider().configured);
+  },
+
   async fetch(companion, ctx = {}) {
     const searchFn = ctx.search || ((q, opts) => webSearch(q, opts));
     if (!ctx.search && !getActiveSearchProvider().configured) {

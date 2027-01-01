@@ -139,10 +139,12 @@ export function syncUpdateCompanionState(companion, userMsg, botReply) {
   const hasConfession = Boolean(companion.confessed_at || companion.user_confessed_at);
   let newStage = rawStage;
   if (stageRank(rawStage) > stageRank(oldStage)) {            // 仅"想升级"时套闸门
-    if (rawStage === '恋人' && !(hasConfession && daysSinceMeet(companion) >= DAYS_TO_LOVER)) {
-      newStage = oldStage;                                   // 没表白 / 认识太短 → 卡住
-    } else if (rawStage === '深爱' && !(daysAsLover(companion) >= DAYS_AS_LOVER_TO_DEEP)) {
-      newStage = oldStage;                                   // 当恋人时间不够 → 卡住
+    if (stageRank(oldStage) < stageRank('恋人') && stageRank(rawStage) >= stageRank('恋人')) {
+      // 先进入恋人并开始计时，即使好感度已经达到深爱。
+      newStage = hasConfession && daysSinceMeet(companion) >= DAYS_TO_LOVER
+        ? '恋人' : stageRank(oldStage) < stageRank('暧昧') ? '暧昧' : oldStage;
+    } else if (oldStage === '恋人' && rawStage === '深爱') {
+      newStage = daysAsLover(companion) >= DAYS_AS_LOVER_TO_DEEP ? '深爱' : '恋人';
     }
   }
   // 非升级（含掉好感的自然降级）按 rawStage，不因新闸门强制降级老用户（存量不动）
@@ -258,7 +260,7 @@ export function detectIntimacyOvereach(userMsg) {
 // 阶段升级临时挂起的"庆祝"标记。bot.mjs 检查这个 map 决定要不要在 prompt 里加一句
 // "你们刚刚升级了关系阶段，可以在这条回复里自然地体现这种变化"
 const pendingCelebration = new Map();
-export function consumePendingCelebration(companionId) {
+export function consumePendingCelebration(companionId, { consume = true } = {}) {
   const v = pendingCelebration.get(companionId);
   if (!v) return null;
   // 30 分钟内才有效
@@ -266,7 +268,7 @@ export function consumePendingCelebration(companionId) {
     pendingCelebration.delete(companionId);
     return null;
   }
-  pendingCelebration.delete(companionId);
+  if (consume !== false) pendingCelebration.delete(companionId);
   return v;
 }
 
@@ -354,10 +356,12 @@ const MEMORY_SYSTEM_PROMPT = `你是记忆候选提取助手。输入是已落�
     "content": "简短候选描述，不增加证据未说的事实",
     "evidence": [{"turn_id": 真实消息ID, "quote": "完整原话"}],
     "replaces_memory_ids": [],
+    "retract_memory_ids": [],
     "importance": 1,
     "keywords": []
   }]
 }
+对方明确否定或撤回某条旧记忆且没有替代事实时，用 subject=user、evidence 原话和 retract_memory_ids 指定旧ID，不新增事实。
 replaces_memory_ids 只在对方明确纠正已有错误、且确实是同一事实时填写 existing_memories 中的真实ID；普通补充、不同主体或无关事实不得替换。很短的明确纠错也要处理。不能编造消息ID或记忆ID。
 importance 1-10：身份/家庭/稳定偏好7-9，日常事实5-6，临时情绪3-4，噪音1-2。无可靠候选返回 memories=[]。不要输出无证据的专属梗、画像或隐私信息。`;
 
@@ -369,7 +373,9 @@ export async function extractAndSaveMemories(companionId, userId, _userMsg, _bot
   const turns = getMemoryEvidenceTurns(companionId, userId, options.turnIds || []);
   if (!turns.length) return 0;
   const allowedTurnIds = turns.map(turn => turn.id);
-  const existing = getRecallableMemories(companionId, userId).slice(0, CORRECTION_CANDIDATE_LIMIT);
+  const existing = getRecallableMemories(companionId, userId)
+    .filter(row => row.memory_layer !== 'summary' && !/_summary$/.test(row.memory_type || ''))
+    .slice(0, CORRECTION_CANDIDATE_LIMIT);
   const shownIds = new Set(existing.map(memory => memory.id));
   const input = JSON.stringify({
     turns: turns.map(turn => ({ id: turn.id, role: turn.role, content: turn.content })),
@@ -384,7 +390,16 @@ export async function extractAndSaveMemories(companionId, userId, _userMsg, _bot
     applySceneUpdate(companionId, obj.current_scene, { observedAt: turns.at(-1).created_at });
     const candidates = Array.isArray(obj.memories) ? obj.memories : [];
     const inputs = [];
+    const retract = candidate => {
+      const ids = candidate.retract_memory_ids;
+      if (!Array.isArray(ids) || !ids.length || ids.some(id => !shownIds.has(id))
+        || candidate.replaces_memory_ids?.length || (candidate.subject != null && candidate.subject !== 'user')) return;
+      inputs.push({ companionId, userId, expectedRecallRevision, allowedTurnIds, subject: 'user',
+        evidence: candidate.evidence, replacesMemoryIds: ids, retractOnly: true });
+    };
+    if (obj.retract_memory_ids) retract(obj);
     for (const candidate of candidates) {
+      if (candidate?.retract_memory_ids?.length) { retract(candidate); continue; }
       if (!candidate || !['fact', 'preference', 'event', 'emotion'].includes(candidate.memory_type)) continue;
       const replacesMemoryIds = candidate.replaces_memory_ids ?? [];
       if (!Array.isArray(replacesMemoryIds)
@@ -473,8 +488,13 @@ export async function extractAndUpdateUserProfile(companionId, userId, _userMsg,
     const turns = getMemoryEvidenceTurns(companionId, userId, options.turnIds || []);
     if (!turns.length) return;
     const turnIds = new Set(turns.filter(turn => turn.role === 'user').map(turn => turn.id));
-    const sources = getRecallableMemories(companionId, userId).filter(memory => {
-      if (memory.memory_subject !== 'user') return false;
+    const existing = getDb().prepare("SELECT * FROM user_profile_evidence WHERE companion_id=? AND user_id=? AND field='notes'")
+      .get(companionId,String(userId));
+    if (existing?.manual_revision != null) return;
+    const previous = JSON.parse(existing?.source_memory_ids || '[]');
+    const recallableUserMemories = getRecallableMemories(companionId, userId)
+      .filter(memory => memory.memory_subject === 'user' && memory.memory_evidence);
+    const sources = recallableUserMemories.filter(memory => {
       try {
         const evidence = JSON.parse(memory.memory_evidence || '[]');
         return Array.isArray(evidence) && evidence.length > 0
@@ -482,8 +502,20 @@ export async function extractAndUpdateUserProfile(companionId, userId, _userMsg,
       } catch { return false; }
     });
     if (!sources.length) return;
-    upsertUserProfile(userId, companionId, { notes: sources.map(memory => memory.content).join('\n') }, {
-      sourceMemoryIds: sources.map(memory => memory.id), expectedRecallRevision,
+    const ids = new Set([...previous, ...sources.map(row => row.id)]);
+    const kept = new Map();
+    let length = 0;
+    for (const row of recallableUserMemories.sort((a,b) => b.id - a.id)) {
+      if (!ids.has(row.id) || kept.has(row.content) || row.content.includes('\n')) continue;
+      const cost = row.content.length + Number(kept.size > 0);
+      if (length + cost > 900) continue;
+      kept.set(row.content, row.id);
+      length += cost;
+      if (kept.size === 20) break;
+    }
+    if (!kept.size) return;
+    upsertUserProfile(userId, companionId, { notes: [...kept.keys()].reverse().join('\n') }, {
+      sourceMemoryIds: [...kept.values()].reverse(), expectedRecallRevision,
     });
   } catch (error) {
     log('warn', `[Memory] 有证据画像更新失败: ${error.message}`);
