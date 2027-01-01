@@ -4,6 +4,22 @@
 
 ---
 
+## [Unreleased] - 2027-01-01
+
+### Added
+- **PoseWear 全量服装/姿势/表情资产同步与一键入柜（`scripts/sync_posewear_r2.mjs`、`scripts/import_r2_wardrobe_catalog.mjs`、`src/db.mjs`、`src/api.mjs`、`src/wardrobe.mjs`、`src/pose_outfit_library.mjs`）**
+  - 升级 PoseWear 全量上云与目录同步，补全全部 288 款姿势（含 55 款双人互动）、1,407 套整套服装与 95 款 3D 表情（含 R2 断点续传与重传保护）。
+  - 新增 `--grant-companion <id>` / `--grant-only` 幂等入柜能力与缺失 `source_public_url` 自动回填（P2-02：保留既有在穿状态与自有本地实拍图）；将 `companion_wardrobe` 查询与 API 上限由 200 提升至 2,000 件，试穿生图与衣橱缩略图/原图接口均支持按 `preset_id` 按需读取私有 R2 原图。
+- **赛博试衣间与数字衣橱展示柜全面重构（`public/app/wardrobe.html`、`public/app/wardrobe.css`、`public/app/wardrobe.js`、`public/app/dashboard.html`、`public/app/dashboard.css`、`public/app/dashboard.js`）**
+  - **赛博试衣间（`wardrobe.html`）**：改为桌面 100vh 锁屏双栏工作室；左侧纯享完整人物舞台 + 类目总开关（衣柜 / 套装 / 灵感）与姿势/表情/引擎控制条；右侧独立滚动并集成统一槽位导航栏、搜索过滤与 5~6 列 48/页分页画廊。
+  - **数字衣橱展示柜 & 姿势库（`dashboard.html`）**：单人试穿姿势、试穿表情与双人合影姿势升级为紧凑已选摘要条 + 共用宽屏 5~6 列视觉选图弹窗（`#asset-gallery-modal`，支持搜索、分类/情绪/风格标签筛选与分页）；衣橱与灵感库改为 4~5 列紧凑卡片、实时搜索、24/页分页及折叠属性面板。
+
+### Changed
+- **全量服装与单人姿势向苏晴自主搭配开放（`src/wardrobe_stylist.mjs`、`scripts/phase4_assets_check.mjs`）**
+  - 移除 `isAutoStylistExcludedGarment()` 与 `isNaturalOotdPose()` 对泳装、性感、内衣及性感/半身单人姿势的保守拦截，仅保留双人合影与单人池的隔离；常规日常外出仍优先匹配实况天气应季装，居家与亲密互动场景自动混入性感/私密款式与撩人姿势供苏晴自主选用。
+
+---
+
 ## [Unreleased] - 2026-12-29
 
 ### Fixed
