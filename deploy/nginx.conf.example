@@ -41,6 +41,14 @@ server {
     # 用户上传头像最大 25MB（与 express 默认对齐）
     client_max_body_size 25m;
 
+    # 启用 gzip 响应压缩（Express 已对接口/静态资源做预压缩时，Nginx 会透传不重复压）
+    gzip on;
+    gzip_vary on;
+    gzip_proxied any;
+    gzip_comp_level 6;
+    gzip_min_length 1024;
+    gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss image/svg+xml;
+
     # AI 爬虫友好路由：robots.txt / sitemap.xml / llms.txt
     # 显式声明保证 Content-Type 正确，且不会被下方反代到 Express
     location = /robots.txt {

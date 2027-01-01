@@ -7,6 +7,10 @@
 ## [Unreleased] - 2027-01-01
 
 ### Added
+- **零依赖 HTTP Gzip 压缩、静态资源分级缓存与目录接口 `ETag / 304`（`src/http_compression.mjs`、`src/api.mjs`、`scripts/http_perf_check.mjs`）**
+  - 新增 `createGzipMiddleware()`（基于 Node 内置 `node:zlib` 对 JSON/JS/CSS/HTML 自动 gzip，将 `1.19 MB` 衣橱数据与 `1.06 MB` 目录接口分别压缩至 `~49 KB` 与 `~83 KB`，跳过 SSE / `Range` / 二进制图片 / `< 1 KB` 小包）。
+  - 为 `express.static` 配置 `applyStaticCacheHeaders()`：`.html` 保持 `no-cache`，`/vendor/*` 与带 `?v=` 版本号的脚本/样式启用 7 天强缓存。
+  - 为 `GET /api/wardrobe/catalog` 接入基于 SQLite 内容指纹的 `ETag` 与预压缩缓存，二次访问直接返回 `304 Not Modified`。
 - **PoseWear 全量服装/姿势/表情资产同步与一键入柜（`scripts/sync_posewear_r2.mjs`、`scripts/import_r2_wardrobe_catalog.mjs`、`src/db.mjs`、`src/api.mjs`、`src/wardrobe.mjs`、`src/pose_outfit_library.mjs`）**
   - 升级 PoseWear 全量上云与目录同步，补全全部 288 款姿势（含 55 款双人互动）、1,407 套整套服装与 95 款 3D 表情（含 R2 断点续传与重传保护）。
   - 新增 `--grant-companion <id>` / `--grant-only` 幂等入柜能力与缺失 `source_public_url` 自动回填（P2-02：保留既有在穿状态与自有本地实拍图）；将 `companion_wardrobe` 查询与 API 上限由 200 提升至 2,000 件，试穿生图与衣橱缩略图/原图接口均支持按 `preset_id` 按需读取私有 R2 原图。

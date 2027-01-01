@@ -61,7 +61,9 @@ import { CUSTOM_CAPABILITIES, readProviderSetting, customProviderStatus, saveCus
 import express from 'express';
 import crypto from 'crypto';
 import path from 'path';
+import { gzipSync } from 'node:zlib';
 import { fileURLToPath } from 'url';
+import { createGzipMiddleware, applyStaticCacheHeaders } from './http_compression.mjs';
 import { promisify } from 'util';
 import { spawn } from 'child_process';
 import { readFileSync, writeFileSync, unlinkSync, existsSync, mkdirSync } from 'fs';
@@ -4286,10 +4288,58 @@ router.post('/storage/test-r2', requireAuth, async (_req, res) => {
   return result.ok ? ok(res, result) : err(res, result.error || 'R2 连通性测试失败', 502);
 });
 
-// GET /api/wardrobe/catalog — 姿势库（内置 + 自定义实图）与精选服装预设库（内置 + 截图提取实图）
-router.get('/wardrobe/catalog', requireAuth, async (_req, res) => {
+let _wardrobeCatalogCache = null;
+
+export function invalidateWardrobeCatalogCache() {
+  _wardrobeCatalogCache = null;
+}
+
+export async function getCachedWardrobeCatalogResponse() {
+  const db = getDb();
+  const presetMeta = db.prepare("SELECT COUNT(*) AS n, COALESCE(MAX(rowid), 0) AS m, COALESCE(SUM(LENGTH(COALESCE(public_url, ''))), 0) AS u FROM custom_outfit_presets").get();
+  const poseMeta = db.prepare("SELECT COUNT(*) AS n, COALESCE(MAX(rowid), 0) AS m, COALESCE(SUM(LENGTH(COALESCE(public_url, ''))), 0) AS u FROM custom_pose_library").get();
+  const exprMeta = db.prepare("SELECT COUNT(*) AS n, COALESCE(MAX(rowid), 0) AS m, COALESCE(SUM(LENGTH(COALESCE(public_url, ''))), 0) AS u FROM custom_expression_library").get();
+  const sig = `${presetMeta.n}:${presetMeta.m}:${presetMeta.u}|${poseMeta.n}:${poseMeta.m}:${poseMeta.u}|${exprMeta.n}:${exprMeta.m}:${exprMeta.u}|${process.env.R2_BUCKET || ''}|${process.env.R2_PUBLIC_URL || ''}`;
+
+  if (_wardrobeCatalogCache && _wardrobeCatalogCache.sig === sig) {
+    return _wardrobeCatalogCache;
+  }
   const { getPoseAndOutfitCatalog } = await import('./pose_outfit_library.mjs');
-  return ok(res, getPoseAndOutfitCatalog());
+  const payload = { ok: true, data: getPoseAndOutfitCatalog() };
+  const jsonBuf = Buffer.from(JSON.stringify(payload), 'utf8');
+  const gzipBuf = gzipSync(jsonBuf, { level: 6 });
+  const digest = crypto.createHash('sha256').update(jsonBuf).digest('hex').slice(0, 16);
+  const entry = {
+    sig,
+    etag: `"cat-${digest}"`,
+    jsonBuf,
+    gzipBuf,
+  };
+  _wardrobeCatalogCache = entry;
+  return entry;
+}
+
+// GET /api/wardrobe/catalog — 姿势库（内置 + 自定义实图）与精选服装预设库（内置 + 截图提取实图），带 DB 指纹 ETag/304 与预压缩 gzip
+router.get('/wardrobe/catalog', requireAuth, async (req, res) => {
+  const cached = await getCachedWardrobeCatalogResponse();
+  res.setHeader('Cache-Control', 'private, max-age=60, must-revalidate');
+  res.setHeader('ETag', cached.etag);
+  res.setHeader('Vary', 'Accept-Encoding');
+
+  const ifNoneMatch = String(req.headers['if-none-match'] || '').trim();
+  const matched = ifNoneMatch === '*' || ifNoneMatch.split(',').some(tok => tok.trim().replace(/^W\//i, '') === cached.etag);
+  if (matched) {
+    return res.status(304).end();
+  }
+
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  if (/\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''))) {
+    res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Content-Length', String(cached.gzipBuf.length));
+    return res.end(cached.gzipBuf);
+  }
+  res.setHeader('Content-Length', String(cached.jsonBuf.length));
+  return res.end(cached.jsonBuf);
 });
 
 // GET /api/wardrobe/catalog/asset/:kind/:assetId — 鉴权代理读取自定义姿势图 / 服装平铺图 / 表情参考图（支持 R2 与本地）
@@ -7411,7 +7461,8 @@ export function createApiApp() {
     next();
   });
 
-  app.use(express.static(PUBLIC_DIR));
+  app.use(createGzipMiddleware());
+  app.use(express.static(PUBLIC_DIR, { setHeaders: applyStaticCacheHeaders }));
 
   // 健康检查 + 当前激活的 AI provider（开源版本提供，便于排查"为什么没回复"）
   // wechat 字段只暴露 configured + source，绝不输出 token / botId
