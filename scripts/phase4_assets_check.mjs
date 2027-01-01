@@ -656,17 +656,321 @@ try {
 
   assert.equal(stylist.isNaturalOotdPose({ id: 'pw_pose_full_single_P018', label: '站姿·双手叉腰', tag: '站姿', framingLabel: '全身标准', posePrompt: 'full body, solo, standing, hands on hips' }), true);
   assert.equal(stylist.isNaturalOotdPose({ id: 'mirror_peace', label: '对镜比耶', tag: '甜美', framingLabel: '对镜半身', shotMode: 'MIRROR_SELFIE', posePrompt: 'standing mirror selfie' }), true);
-  for (const badPose of [
+  for (const openSoloPose of [
     { id: 'pw_pose_full_single_P056', label: '仰卧·双腿垂直向上', tag: '躺卧', framingLabel: '全身标准', posePrompt: 'full body, lying on back, both legs straight up' },
-    { id: 'pw_pose_full_single_P073', label: '站姿后仰', tag: '后仰', framingLabel: '全身标准', posePrompt: 'full body, standing backbend' },
-    { id: 'pw_pose_full_single_P041', label: '鸭子坐·双手放腿上', tag: '侧坐·鸭子坐', framingLabel: '全身标准', posePrompt: 'full body, W-sitting' },
-    { id: 'pw_pose_full_single_P066', label: '蹲姿·回头', tag: '蹲姿', framingLabel: '全身标准', posePrompt: 'full body, squatting, looking back' },
-    { id: 'pw_pose_full_single_P038', label: '跪立·侧倾手撑地', tag: '跪立', framingLabel: '全身标准', posePrompt: 'full body, kneeling, leaning sideways' },
+    { id: 'pw_pose_full_sexy_P001', label: 'S形站姿·胯部侧顶', tag: '站姿', framingLabel: '全身性感', descZh: '全身·性感 · 站姿：S形站姿·胯部侧顶', posePrompt: 'full body, solo, sexy, S-curve standing pose, hip pushed out to the side' },
+    { id: 'pw_pose_upper80v2_P026', label: '前倾挤胸', tag: '挤胸·乳沟', framingLabel: '上半身', shotMode: 'CLOSE_SELFIE', posePrompt: 'upper body, solo, leaning forward, squeezing chest together with arms' },
   ]) {
-    assert.equal(stylist.isNaturalOotdPose(badPose), false, `高畸变姿势 ${badPose.label} 不得进入苏晴自主 OOTD 候选池`);
+    assert.equal(stylist.isNaturalOotdPose(openSoloPose), true, `单人姿势 ${openSoloPose.label} 应对苏晴完全开放`);
+  }
+  assert.equal(stylist.isNaturalOotdPose({ id: 'pw_pose_pair60_P001', kind: 'couple', label: '面对面抱起对方一膝', tag: '立位', framingLabel: '双人互动', descZh: '双人互动 · 立位：面对面抱起对方一膝', posePrompt: 'two people, couple, facing each other' }), false, '双人合影姿势仍归属约会合影池');
+
+  // ── 8. PoseWear 全量同步参数、R2 一键全量导入脚本与自主穿搭品类护栏 ──
+  const syncMod = await import('./sync_posewear_r2.mjs');
+  const importMod = await import('./import_r2_wardrobe_catalog.mjs');
+
+  const defaultSyncOpts = syncMod.parseArgs([]);
+  assert.equal(defaultSyncOpts.poses, 'all');
+  assert.equal(defaultSyncOpts.costumes, 'all');
+  assert.equal(defaultSyncOpts.expressions, 'all');
+  assert.equal(defaultSyncOpts.sfwOnly, false);
+  assert.equal(syncMod.parseArgs(['--sfw-only']).sfwOnly, true);
+
+  const samplePoses = [
+    { id: 'full_single_P001', line: '全身·标准', lineEn: 'full body, solo', cat: '站姿', zh: '自然站姿', en: 'standing', a: false, n: false, nsfw: false, angles: [{ zh: '正面', en: 'front' }] },
+    { id: 'full_sexy_P001', line: '全身·性感', lineEn: 'full body, solo, sexy', cat: '站姿', zh: 'S形站姿', en: 'S-curve', a: true, n: false, nsfw: false, angles: [{ zh: '正面', en: 'front' }] },
+    { id: 'pair60_P001', line: '双人互动', lineEn: 'two people, couple', cat: '立位', zh: '双人拥抱', en: 'hugging', a: true, n: false, nsfw: false, angles: [{ zh: '正面', en: 'front' }] },
+    { id: 'bad_nsfw_1', line: '全身·标准', cat: '站姿', zh: '过滤项', en: 'x', a: false, n: false, nsfw: true, angles: [{ zh: '正面', en: 'front' }] },
+  ];
+  assert.equal(syncMod.filterPoses(samplePoses).length, 3, '默认全量应放行 a:true 并过滤 nsfw');
+  assert.equal(syncMod.filterPoses(samplePoses, { sfwOnly: true }).length, 1, '--sfw-only 应保留旧版 SFW 过滤');
+  const coupleRec = syncMod.buildPoseRecord(samplePoses[2], samplePoses[2].angles[0], { storageRef: 'r2://p/pair.webp', publicUrl: 'https://assets.example.com/p/pair.webp' });
+  assert.equal(coupleRec.kind, 'couple');
+  assert.equal(coupleRec.framingLabel, '双人互动');
+  const sexyRec = syncMod.buildPoseRecord(samplePoses[1], samplePoses[1].angles[0], { storageRef: 'r2://p/sexy.webp', publicUrl: 'https://assets.example.com/p/sexy.webp' });
+  assert.equal(sexyRec.kind, 'solo');
+  assert.equal(sexyRec.framingLabel, '全身性感');
+
+  const sampleCostumes = [
+    { id: 'SPR-0001', cat: '春季', ti: '春装套装', zh: '春装', en: 'spring outfit', a: false, n: false, nsfw: false },
+    { id: 'SWM-0001', cat: '泳装', ti: '蓝色泳衣', zh: '泳衣', en: 'swimsuit outfit, blue swimsuit', a: false, n: false, nsfw: false },
+    { id: 'LNG-0105', cat: '内衣', ti: '藏青文胸 + 内裤', zh: '内衣套装', en: 'lingerie outfit, navy bra, briefs', a: true, n: false, nsfw: false },
+    { id: 'SXY-0001', cat: '性感', ti: '缎面短裙', zh: '性感穿搭', en: 'sexy outfit, mini dress', a: true, n: false, nsfw: false },
+  ];
+  assert.equal(syncMod.filterCostumes(sampleCostumes).length, 4, '默认全量服装应包含 4 类');
+  assert.equal(syncMod.filterCostumes(sampleCostumes, { sfwOnly: true }).length, 1, '--sfw-only 应仅保留日常四季/礼服');
+  const swmRec = syncMod.buildCostumeRecord(sampleCostumes[1], { storageRef: 'r2://c/swm.webp', publicUrl: 'https://assets.example.com/c/swm.webp' });
+  assert.equal(swmRec.slot, 'full_outfit');
+  assert.equal(swmRec.category, '整套穿搭');
+  const existingMap = syncMod.buildExistingAssetMap([{ imageRef: 'r2://presets/posewear/costumes/SPR-0001.webp', publicUrl: 'https://assets.example.com/presets/posewear/costumes/SPR-0001.webp' }]);
+  assert.equal(existingMap.has('presets/posewear/costumes/SPR-0001.webp'), true);
+
+  // 验证自主穿搭分类与全量开放权限（SWM->summer, LNG->home，全部服装品类对苏晴自主可选）
+  const swmTax = database.inferWardrobeTaxonomy({ presetId: 'pw_cos_SWM-0001', slot: 'full_outfit', category: '整套穿搭', name: '蓝色泳衣 + 夹克', color: '泳装', visualPrompt: 'swimsuit outfit, blue swimsuit' });
+  assert.equal(swmTax.seasonGroup, 'summer');
+  assert.equal(swmTax.isFullOutfit, 1);
+  const lngTax = database.inferWardrobeTaxonomy({ presetId: 'pw_cos_LNG-0105', slot: 'full_outfit', category: '整套穿搭', name: '藏青色文胸 + 内裤', color: '内衣', visualPrompt: 'lingerie outfit, navy bra' });
+  assert.equal(lngTax.occasion, 'home');
+  assert.equal(lngTax.isFullOutfit, 1);
+
+  assert.equal(stylist.isAutoStylistExcludedGarment({ id: 'pw_cos_LNG-0105', color: '内衣' }), false);
+  assert.equal(stylist.isAutoStylistExcludedGarment({ id: 'pw_cos_SXY-0001', color: '性感' }), false);
+  assert.equal(stylist.isAutoStylistExcludedGarment({ id: 'pw_cos_SWM-0001', color: '泳装' }), false);
+  assert.equal(stylist.isGarmentSuitableForWeather({ id: 'pw_cos_LNG-0105', slot: 'full_outfit', name: '藏青色文胸 + 内裤', color: '内衣', visualPrompt: 'lingerie outfit' }, { occasion: '日常穿搭' }), true);
+  assert.equal(stylist.isGarmentSuitableForWeather({ id: 'pw_cos_SXY-0001', slot: 'full_outfit', name: '短款连衣裙', color: '性感', visualPrompt: 'sexy outfit, mini dress' }, { occasion: '日常穿搭' }), true);
+  assert.equal(stylist.isGarmentSuitableForWeather({ id: 'pw_cos_SWM-0001', slot: 'full_outfit', name: '蓝色泳衣 + 夹克', color: '泳装', visualPrompt: 'swimsuit outfit, blue swimsuit' }, { occasion: '日常穿搭', season: '夏季' }), true);
+
+  // 验证 import_r2_wardrobe_catalog.mjs 默认恢复三张 PoseWear 表且排除旧 fs_/pv_
+  const defaultImportArgs = importMod.parseArgs([]);
+  assert.deepEqual(defaultImportArgs.sources, ['posewear_costumes', 'posewear_poses', 'posewear_expressions']);
+  assert.deepEqual(importMod.parseArgs(['--source', 'posewear']).sources, ['posewear_costumes']);
+  assert.equal(importMod.parseArgs(['--source', 'all']).sources.length, 5);
+
+  const mockCatalogServer = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/catalog/posewear_costumes.json') {
+      res.end(JSON.stringify({
+        items: [
+          { id: 'pw_cos_SPR-9001', slot: 'outerwear', category: '外套', name: '春季测试套装', color: '春季', styleTags: ['春季'], descZh: '春季穿搭', visualPrompt: 'spring outfit, cardigan', swatch: '#EEF4FF', imageRef: 'r2://presets/posewear/costumes/SPR-9001.webp' },
+          { id: 'pw_cos_LNG-9002', slot: 'full_outfit', category: '整套穿搭', name: '测试内衣款', color: '内衣', styleTags: ['内衣'], descZh: '内衣', visualPrompt: 'lingerie outfit', swatch: '#2A3B5C', imageRef: 'r2://presets/posewear/costumes/LNG-9002.webp' },
+        ],
+      }));
+      return;
+    }
+    if (req.url === '/catalog/posewear_poses.json') {
+      res.end(JSON.stringify({
+        items: [
+          { id: 'pw_pose_solo_9001', kind: 'solo', label: '测试单人站姿', tag: '站姿', framingLabel: '全身标准', descZh: '单人测试', shotMode: 'FULL_BODY_MIRROR', posePrompt: 'full body, solo, standing', expressionPrompt: '', imageRef: 'r2://presets/posewear/poses/solo_9001.webp' },
+          { id: 'pw_pose_pair60_9001', kind: 'couple', label: '测试双人互动', tag: '立位', framingLabel: '双人互动', descZh: '双人测试', shotMode: 'FULL_BODY_MIRROR', posePrompt: 'two people, couple', expressionPrompt: '', imageRef: 'r2://presets/posewear/poses/pair_9001.webp' },
+        ],
+      }));
+      return;
+    }
+    if (req.url === '/catalog/posewear_expressions.json') {
+      res.end(JSON.stringify({
+        items: [
+          { id: 'pw_expr_9001', emotion: '开心', emotionEn: 'happy', intensity: '自然', intensityEn: 'natural', label: '开心测试', descZh: '测试表情', expressionPrompt: 'bright happy smile', imageRef: 'r2://presets/posewear/expressions/expr_9001.webp' },
+        ],
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end('{}');
+  });
+  await new Promise(resolve => mockCatalogServer.listen(0, '127.0.0.1', resolve));
+  try {
+    const catBaseUrl = `http://127.0.0.1:${mockCatalogServer.address().port}`;
+    const imp1 = await importMod.importR2WardrobeCatalogs({ baseUrl: catBaseUrl });
+    assert.equal(imp1.writtenPresets, 2);
+    assert.equal(imp1.writtenPoses, 2);
+    assert.equal(imp1.writtenExpressions, 1);
+    assert.deepEqual(imp1.posesByKind, { solo: 1, couple: 1 });
+    const importedPreset = database.getCustomOutfitPresetById('pw_cos_SPR-9001');
+    assert.equal(importedPreset?.slot, 'full_outfit', 'PoseWear 服装导入应统一归类为 full_outfit');
+    assert.equal(importedPreset?.publicUrl, `${catBaseUrl}/presets/posewear/costumes/SPR-9001.webp`);
+    assert.equal(database.getCustomPoseById('pw_pose_pair60_9001')?.kind, 'couple');
+    assert.equal(database.getCustomExpressionById('pw_expr_9001')?.emotion, '开心');
+    const imp2 = await importMod.importR2WardrobeCatalogs({ baseUrl: catBaseUrl });
+    assert.equal(imp2.written, 5, '重复执行 R2 目录导入应幂等无冲突');
+  } finally {
+    mockCatalogServer.close();
   }
 
-  console.log('✅ phase4_assets_check passed (R2 SigV4, custom catalog, garment extractor, pose-ref, expression-ref, natural OOTD pose filter & 8-ref limit all green)');
+  // ── 5) >200 上限解除、PoseWear 批量授予幂等、R2 按需拉图试穿 & UI 结构断言 ─────
+  db.prepare("INSERT INTO companions (id, user_id, bot_id, name, current_mood) VALUES (199, 199, 'bot199', '苏晴试穿测试', '开心')").run();
+  for (let idx = 1; idx <= 215; idx += 1) {
+    database.createWardrobeItem({
+      companionId: 199,
+      slot: 'full_outfit',
+      category: '整套穿搭',
+      name: `测试套装-${idx}`,
+      visualPrompt: `test outfit ${idx}`,
+      status: 'owned',
+    });
+  }
+  const bulkItems = database.listWardrobeItems(199, { limit: 250 });
+  assert.equal(bulkItems.length, 215, 'listWardrobeItems 应支持返回超过 200 件（最大 2000）');
+
+  database.createCustomOutfitPreset({
+    id: 'pw_cos_SUM-9002',
+    slot: 'full_outfit',
+    category: '整套穿搭',
+    name: '夏日清新白裙',
+    color: '白',
+    material: '棉麻',
+    styleTags: ['夏', '日常'],
+    visualPrompt: 'summer fresh white sundress',
+    emoji: '👗',
+    swatch: '#FFFFFF',
+    imageRef: 'r2://presets/posewear/costumes/SUM-9002.webp',
+    publicUrl: 'https://assets.example.com/presets/posewear/costumes/SUM-9002.webp',
+  });
+  database.createWardrobeItem({
+    companionId: 199,
+    slot: 'full_outfit',
+    category: '整套穿搭',
+    name: '夏日清新白裙',
+    presetId: 'pw_cos_SUM-9002',
+    visualPrompt: 'summer fresh white sundress',
+    status: 'wearing',
+    isFullOutfit: true,
+    seasonGroup: 'summer',
+    occasion: 'daily',
+  });
+
+  const grant1 = importMod.grantPosewearPresetsToCompanion(199);
+  assert.equal(grant1.inserted, 2, '首次授予应补齐未入柜的 PoseWear 套装');
+  assert.equal(grant1.skippedExisting, 1, '已存在于衣橱的 preset_id 应自动跳过');
+  const grant2 = importMod.grantPosewearPresetsToCompanion(199);
+  assert.equal(grant2.inserted, 0, '重复执行授予应保持幂等（inserted=0）');
+  assert.equal(grant2.skippedExisting, 3);
+
+  const checkAfterGrant = database.listWardrobeItems(199, { limit: 250 });
+  const keptWearing = checkAfterGrant.find(it => it.preset_id === 'pw_cos_SUM-9002');
+  const newlyGranted = checkAfterGrant.find(it => it.preset_id === 'pw_cos_SPR-9001');
+  assert.equal(keptWearing?.status, 'wearing', '重复授予不能覆盖原有 wearing 状态');
+  assert.equal(newlyGranted?.status, 'owned');
+  assert.equal(newlyGranted?.is_full_outfit, true);
+  assert.ok(newlyGranted?.source_public_url?.includes('SPR-9001.webp'), '授予单品应携带 source_public_url');
+
+  const onDemandGarmentBytes = Buffer.alloc(256, 7);
+  const storedGarment = await storage.storeAssetBuffer('presets/posewear/costumes/on_demand_9003.png', onDemandGarmentBytes, {
+    contentType: 'image/png',
+  });
+  database.createCustomOutfitPreset({
+    id: 'pw_cos_AUT-9003',
+    slot: 'full_outfit',
+    category: '整套穿搭',
+    name: '秋日焦糖风衣套装',
+    color: '棕',
+    material: '风衣面料',
+    styleTags: ['秋', '日常'],
+    visualPrompt: 'autumn caramel trench coat set',
+    emoji: '🧥',
+    swatch: '#8B5E3C',
+    imageRef: storedGarment.imageRef,
+    publicUrl: storedGarment.publicUrl,
+  });
+  const onDemandItem = database.createWardrobeItem({
+    companionId: 99,
+    slot: 'full_outfit',
+    category: '整套穿搭',
+    name: '秋日焦糖风衣套装',
+    presetId: 'pw_cos_AUT-9003',
+    visualPrompt: 'autumn caramel trench coat set',
+    sourceImagePath: null,
+    sourcePublicUrl: storedGarment.publicUrl,
+    status: 'owned',
+    isFullOutfit: true,
+    seasonGroup: 'autumn',
+    occasion: 'daily',
+  });
+  let onDemandRefs = [];
+  const tryonOnDemandRes = await wardrobe.generateOutfitTryonImage(
+    { id: 99, name: '苏晴', current_mood: '开心' },
+    [onDemandItem],
+    { autoExpression: false },
+    {
+      visualRoot: join(tmpDir, 'visual_ondemand'),
+      generateImage: async (_prompt, opts) => {
+        const ref = opts?.referenceImage;
+        onDemandRefs = Array.isArray(ref) ? ref : (ref ? [ref] : []);
+        return 'data:image/png;base64,' + Buffer.alloc(256, 3).toString('base64');
+      },
+    },
+  );
+  assert.ok(tryonOnDemandRes?.item || tryonOnDemandRes?.tryon_image_path, 'R2 按需试穿应成功返回结果');
+  const expectedGarmentDataUrl = 'data:image/png;base64,' + onDemandGarmentBytes.toString('base64');
+  assert.ok(onDemandRefs.includes(expectedGarmentDataUrl), 'source_image_path 为空时应按需从 R2 preset 读取服饰参考图');
+
+  // ── 6) P2-02 回归：私有 R2 预设图兜底 & 重复授予回填缺失 public_url（保留在穿状态与自有本地图） ──
+  const privGarmentBytes = Buffer.alloc(160, 9);
+  const storedPriv = await storage.storeAssetBuffer('presets/posewear/costumes/PRIV-9004.png', privGarmentBytes, {
+    contentType: 'image/png',
+  });
+  database.createCustomOutfitPreset({
+    id: 'pw_cos_PRIV-9004',
+    slot: 'full_outfit',
+    category: '整套穿搭',
+    name: '私有R2待补链套装',
+    color: '黑',
+    material: '丝绒',
+    styleTags: ['秋', '日常'],
+    visualPrompt: 'velvet dress set',
+    emoji: '👗',
+    swatch: '#1F1F26',
+    imageRef: storedPriv.imageRef,
+    publicUrl: null,
+  });
+  database.createCustomOutfitPreset({
+    id: 'pw_cos_PRIV-9005',
+    slot: 'full_outfit',
+    category: '整套穿搭',
+    name: '本地实拍自有套装',
+    color: '米白',
+    material: '羊绒',
+    styleTags: ['冬', '日常'],
+    visualPrompt: 'cashmere knit set',
+    emoji: '🧶',
+    swatch: '#F5EFE6',
+    imageRef: storedPriv.imageRef,
+    publicUrl: null,
+  });
+  const countBeforePrivGrant = database.listWardrobeItems(199, { limit: 250 }).length;
+  const grantPriv1 = importMod.grantPosewearPresetsToCompanion(199);
+  assert.equal(grantPriv1.inserted, 3);
+  assert.equal(grantPriv1.backfilledUrls, 0);
+
+  const itemsAfterPriv = database.listWardrobeItems(199, { limit: 250 });
+  const privGrantedItem = itemsAfterPriv.find(it => it.preset_id === 'pw_cos_PRIV-9004');
+  assert.equal(privGrantedItem?.source_public_url, null);
+  db.prepare("UPDATE companion_wardrobe SET status = 'wearing' WHERE id = ?").run(privGrantedItem.id);
+
+  // 为 9005 设置自有本地图且无公网图，验证后续补链不覆盖自有单品
+  const privOwnedItem = itemsAfterPriv.find(it => it.preset_id === 'pw_cos_PRIV-9005');
+  db.prepare('UPDATE companion_wardrobe SET source_image_path = ?, source_public_url = NULL WHERE id = ?').run('/custom/user-owned.jpg', privOwnedItem.id);
+
+  const fallbackAsset = await wardrobe.resolveWardrobePresetFallbackAsset(database.getWardrobeItem(199, privGrantedItem.id));
+  assert.ok(fallbackAsset?.buffer && Buffer.compare(fallbackAsset.buffer, privGarmentBytes) === 0, '缺失公网地址与本地图时应能通过 preset_id 兜底读取私有 R2 原图');
+
+  db.prepare('UPDATE custom_outfit_presets SET public_url = ? WHERE id = ?').run('https://assets.example.com/presets/posewear/costumes/PRIV-9004.png', 'pw_cos_PRIV-9004');
+  db.prepare('UPDATE custom_outfit_presets SET public_url = ? WHERE id = ?').run('https://assets.example.com/presets/posewear/costumes/PRIV-9005.png', 'pw_cos_PRIV-9005');
+
+  const grantBackfill = importMod.grantPosewearPresetsToCompanion(199);
+  assert.equal(grantBackfill.inserted, 0, '回填模式下不应新增重复衣橱行数');
+  assert.equal(grantBackfill.backfilledUrls, 1, '仅回填无本地图且无公网图的既有关联单品');
+
+  const itemsAfterBackfill = database.listWardrobeItems(199, { limit: 250 });
+  assert.equal(itemsAfterBackfill.length, countBeforePrivGrant + 3, '总条数应保持不变');
+  const backfilled9004 = itemsAfterBackfill.find(it => it.preset_id === 'pw_cos_PRIV-9004');
+  const untouched9005 = itemsAfterBackfill.find(it => it.preset_id === 'pw_cos_PRIV-9005');
+  assert.equal(backfilled9004?.source_public_url, 'https://assets.example.com/presets/posewear/costumes/PRIV-9004.png');
+  assert.equal(backfilled9004?.status, 'wearing', '回填 URL 不得重置已有 wearing 状态');
+  assert.equal(untouched9005?.source_image_path, '/custom/user-owned.jpg', '不得覆盖已有自有本地图');
+  assert.equal(untouched9005?.source_public_url, null);
+
+  const grantBackfillAgain = importMod.grantPosewearPresetsToCompanion(199);
+  assert.equal(grantBackfillAgain.inserted, 0);
+  assert.equal(grantBackfillAgain.backfilledUrls, 0);
+
+  const { readFileSync } = await import('node:fs');
+  const wardrobeHtmlStr = readFileSync(join(process.cwd(), 'public/app/wardrobe.html'), 'utf8');
+  const wardrobeJsStr = readFileSync(join(process.cwd(), 'public/app/wardrobe.js'), 'utf8');
+  const dashboardHtmlStr = readFileSync(join(process.cwd(), 'public/app/dashboard.html'), 'utf8');
+  const dashboardJsStr = readFileSync(join(process.cwd(), 'public/app/dashboard.js'), 'utf8');
+  const apiJsStr = readFileSync(join(process.cwd(), 'src/api.mjs'), 'utf8');
+  assert.ok(apiJsStr.includes('resolveWardrobePresetFallbackAsset'), 'api.mjs 图片接口应接通 preset_id R2 兜底');
+  assert.ok(wardrobeJsStr.includes('it.preset_id') && dashboardJsStr.includes('it.preset_id'), '衣橱前端图片 URL 解析应支持 preset_id 兜底');
+  for (const marker of ['fitting-pose-grid', 'fitting-expr-grid', 'item-edit-modal']) {
+    assert.ok(wardrobeHtmlStr.includes(marker), `wardrobe.html 缺少重构元素: ${marker}`);
+  }
+  for (const marker of ['asset-gallery-modal', 'wardrobe-cabinet-search', 'wardrobe-preset-search', 'btn-open-solo-pose-gallery', 'btn-open-expr-gallery', 'btn-open-couple-pose-gallery']) {
+    assert.ok(dashboardHtmlStr.includes(marker), `dashboard.html 缺少画廊/搜索元素: ${marker}`);
+  }
+  assert.equal(wardrobeHtmlStr.includes('\u7528\u6237'), false, 'wardrobe.html 不得包含禁用字样');
+  assert.equal(dashboardHtmlStr.includes('\u7528\u6237'), false, 'dashboard.html 不得包含禁用字样');
+
+  console.log('✅ phase4_assets_check passed (R2 SigV4, custom catalog, garment extractor, pose-ref, expression-ref, natural OOTD pose filter, full PoseWear sync/import, 200+ grant/on-demand R2 & UI checks all green)');
 } finally {
   s3Server?.close();
   db?.close();

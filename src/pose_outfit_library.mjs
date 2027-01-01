@@ -583,9 +583,11 @@ function serializePresetForCatalog(p) {
     ? (p.publicUrl || `/api/wardrobe/catalog/asset/preset/${encodeURIComponent(p.id)}`)
     : (p.previewUrl || null);
   const tax = inferWardrobeTaxonomy({
+    presetId: p.id,
     slot: p.slot,
     category: p.category,
     name: p.name,
+    color: p.color,
     material: p.material,
     styleTags: p.styleTags,
     visualPrompt: p.visualPrompt,

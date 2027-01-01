@@ -5300,12 +5300,12 @@ export function inferWardrobeTaxonomy(item = {}) {
 
   let occasion = 'daily';
   if (TAX_FORMAL_RE.test(desc)) occasion = 'formal';
-  else if (TAX_HOME_RE.test(desc)) occasion = 'home';
+  else if (TAX_HOME_RE.test(desc) || color === '内衣' || presetId.startsWith('pw_cos_LNG-')) occasion = 'home';
 
   let seasonGroup = 'all_season';
   if (color === '冬季' || presetId.startsWith('pw_cos_WIN-')) {
     seasonGroup = 'winter';
-  } else if (color === '夏季' || presetId.startsWith('pw_cos_SUM-')) {
+  } else if (color === '夏季' || color === '泳装' || presetId.startsWith('pw_cos_SUM-') || presetId.startsWith('pw_cos_SWM-')) {
     seasonGroup = 'summer';
   } else if (color === '春季' || presetId.startsWith('pw_cos_SPR-')) {
     seasonGroup = 'spring';
@@ -5334,7 +5334,7 @@ export function inferWardrobeTaxonomy(item = {}) {
     || presetId.startsWith('pw_cos_')
     || /\+|套装|整套|礼服/.test(name)
     || /整套穿搭|套装/.test(category)
-    || /\b(spring|summer|autumn|winter|party)\s+outfit\b|complete\s+coordinated\s+outfit/i.test(visualPrompt)
+    || /\b(spring|summer|autumn|winter|party|swimsuit|lingerie|sexy)\s+outfit\b|complete\s+coordinated\s+outfit/i.test(visualPrompt)
     || /整套穿搭|一套|整套|套装/.test(giftedNote)
   ) ? 1 : 0;
 
@@ -5558,7 +5558,7 @@ export function getWardrobeItem(companionId, itemId) {
 
 export function listWardrobeItems(companionId, { status = null, slot = null, seasonGroup = null, occasion = null, limit = 50 } = {}) {
   const db = getDb();
-  const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
+  const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 2000);
   const where = ['companion_id = ?'];
   const params = [companionId];
   if (status) {
