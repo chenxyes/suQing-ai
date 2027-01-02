@@ -786,6 +786,7 @@ let _thoughtReqSeq = 0;
 let _thoughtTtsSeq = 0;
 let _latestTodayDateSession = null;
 let _cachedDailyThoughtPayload = null;
+let _dateStatePendingRefresh = false;
 
 function stopThoughtAudio() {
   _thoughtTtsSeq++;
@@ -797,7 +798,7 @@ function stopThoughtAudio() {
   if (btnPlay) btnPlay.style.opacity = '';
 }
 
-function renderThoughtAndMissing() {
+function renderThoughtAndMissing(pendingMode = '') {
   const meterRow = document.getElementById('missing-meter-row');
   const meterBar = document.getElementById('missing-bar');
   const meterLabel = document.getElementById('missing-label');
@@ -807,6 +808,26 @@ function renderThoughtAndMissing() {
   const emptyEl = document.getElementById('daily-thought-empty');
   const btnPlay = document.getElementById('btn-thought-play');
   if (!card || !contentEl || !emptyEl || !btnPlay) return;
+
+  if (_dateStatePendingRefresh) {
+    stopThoughtAudio();
+    const isError = pendingMode === 'error';
+    if (meterRow && meterBar && meterLabel) {
+      meterRow.style.display = '';
+      meterBar.style.width = '0%';
+      meterLabel.textContent = isError ? '待刷新' : '同步中…';
+    }
+    card.style.display = '';
+    if (titleEl) titleEl.textContent = isError ? '状态待刷新' : '状态同步中';
+    contentEl.style.display = '';
+    emptyEl.style.display = 'none';
+    contentEl.textContent = isError
+      ? '约会已结束或状态过期，状态同步失败，请点击约会面板「刷新」重试。'
+      : '约会已结束，正在同步最新状态…';
+    btnPlay.style.display = 'none';
+    btnPlay.onclick = null;
+    return;
+  }
 
   if (_latestTodayDateSession) {
     stopThoughtAudio();
@@ -864,6 +885,43 @@ function renderThoughtAndMissing() {
   }
 }
 
+function applyPendingRefreshNowCard(mode = 'syncing') {
+  const sceneEl = document.getElementById('c-scene');
+  const card = document.getElementById('now-card');
+  const badgeEl = document.getElementById('now-date-badge');
+  const outfitEl = document.getElementById('now-outfit');
+  const moodEl = document.getElementById('now-mood');
+  const prevBlock = document.getElementById('now-prev-block');
+  const actEl = document.getElementById('now-activity');
+  const isError = mode === 'error';
+
+  _latestTodayDateSession = null;
+  _dateStatePendingRefresh = true;
+  if (badgeEl) badgeEl.classList.add('hidden');
+  if (outfitEl) {
+    outfitEl.textContent = '';
+    outfitEl.classList.add('hidden');
+  }
+  if (moodEl) {
+    moodEl.textContent = '';
+    moodEl.classList.add('hidden');
+  }
+  prevBlock?.classList.add('hidden');
+  if (sceneEl) {
+    sceneEl.textContent = isError ? '状态待刷新' : '约会已结束，同步中…';
+    sceneEl.title = isError ? '状态同步失败，请点击刷新重试' : '';
+  }
+  if (actEl) {
+    actEl.textContent = isError ? '状态同步失败，请点击约会面板「刷新」重试' : '约会已结束，正在同步当前状态…';
+  }
+  card?.classList.remove('hidden');
+  renderThoughtAndMissing(isError ? 'error' : 'syncing');
+}
+
+window.__invalidateActiveDateLiveState = () => {
+  applyPendingRefreshNowCard('syncing');
+};
+
 async function loadNowCard(companionId) {
   const reqSeq = ++_nowCardReqSeq;
   const sceneEl = document.getElementById('c-scene');
@@ -880,11 +938,16 @@ async function loadNowCard(companionId) {
     const d = await r.json();
     if (reqSeq !== _nowCardReqSeq) return;
     if (!r.ok || !d.ok) {
-      if (sceneEl) sceneEl.textContent = '今天日程加载中…';
+      if (_dateStatePendingRefresh || _latestTodayDateSession) {
+        applyPendingRefreshNowCard('error');
+      } else if (sceneEl) {
+        sceneEl.textContent = '今天日程加载中…';
+      }
       return;
     }
     const x = d.data || {};
     const activeDate = x.active_date_session || null;
+    _dateStatePendingRefresh = false;
     _latestTodayDateSession = activeDate;
     renderThoughtAndMissing();
 
@@ -960,7 +1023,11 @@ async function loadNowCard(companionId) {
   } catch (e) {
     if (reqSeq !== _nowCardReqSeq) return;
     console.warn('today:', e.message);
-    if (sceneEl) sceneEl.textContent = '今天日程加载失败';
+    if (_dateStatePendingRefresh || _latestTodayDateSession) {
+      applyPendingRefreshNowCard('error');
+    } else if (sceneEl) {
+      sceneEl.textContent = '今天日程加载失败';
+    }
   }
 }
 
@@ -5080,6 +5147,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok || !d.ok) throw new Error(d.error || d.message || ('HTTP ' + r.status));
+      window.__invalidateActiveDateLiveState?.();
       if (endNoteInput) endNoteInput.value = '';
       const resolved = d.data?.resolvedLoops || [];
       const loopTip = resolved.length ? `，并核销了 ${resolved.length} 条关联约定` : '';

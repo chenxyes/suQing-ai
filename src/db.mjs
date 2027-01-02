@@ -7165,6 +7165,7 @@ export function settleDateSessionRow(companionId, sessionId, {
   notes = '',
   resolvedLoops = [],
   nowIso = new Date().toISOString(),
+  endedAtIso = null,
 } = {}) {
   const safeStatus = DATE_SESSION_STATUSES.has(status) ? status : 'settled';
   const safeLoops = Array.isArray(resolvedLoops) ? resolvedLoops.map(s => String(s).slice(0, 80)).slice(0, 10) : [];
@@ -7176,7 +7177,7 @@ export function settleDateSessionRow(companionId, sessionId, {
     safeStatus,
     String(notes || '').slice(0, 400),
     JSON.stringify(safeLoops),
-    nowIso,
+    endedAtIso || nowIso,
     nowIso,
     companionId,
     sessionId,

@@ -17,10 +17,14 @@ try {
     getCompanionById,
     createWardrobeItem,
     saveDailySchedule,
+    getDateSessionById,
   } = await import('../src/db.mjs');
   const {
     buildTodayViewState,
     isScheduleItemOverlappedByDateSessions,
+    getFreshActiveDateSession,
+    startDateSession,
+    settleDateSession,
   } = await import('../src/date_mode.mjs');
   const {
     isStatutoryHolidayDate,
@@ -147,6 +151,43 @@ try {
   assert.equal(afterDate.current_activity?.is_post_date, true);
   assert.ok(afterDate.current_activity?.activity?.includes('刚结束约会'));
   assert.equal(afterDate.previous_activity?.activity, '午饭吃妈妈做的番茄牛腩面');
+  assert.equal(afterDate.segment_mood, null, '刚结束约会不得透出冲突独处情绪段');
+  assert.equal(afterDate.mood_arc, null, '刚结束约会不得透出冲突全天 mood_arc');
+
+  // 4b. P2-1 反例：约会区间内没有计划（只有 12:00 午饭与 17:00 晚饭），16:01 不得退回 12:00 午饭，17:05 正常恢复晚饭
+  const sparseSched = {
+    mood_arc: '自在开心',
+    mood_segments: {
+      morning: '早起伸懒腰',
+      afternoon: '下午原本宅家看剧',
+      evening: '晚上散步很舒服',
+    },
+    items: [
+      { time: '12:00', activity: '午饭吃番茄牛腩面', importance: 6 },
+      { time: '17:00', activity: '傍晚出门吃晚饭', importance: 6 },
+    ],
+  };
+  const postDateNoGapItem = buildTodayViewState({
+    sched: sparseSched,
+    activeSession: null,
+    recentSessions: [endedSession],
+    now: new Date('2027-01-01T16:01:00+08:00'),
+  });
+  assert.equal(postDateNoGapItem.current_activity?.is_post_date, true, '16:01 应显示刚结束约会而非退回 12:00 午饭');
+  assert.ok(postDateNoGapItem.current_activity?.activity?.includes('刚结束约会'));
+  assert.equal(postDateNoGapItem.previous_activity?.activity, '午饭吃番茄牛腩面');
+  assert.equal(postDateNoGapItem.segment_mood, null);
+  assert.equal(postDateNoGapItem.mood_arc, null);
+
+  const resumedAfterNextItem = buildTodayViewState({
+    sched: sparseSched,
+    activeSession: null,
+    recentSessions: [endedSession],
+    now: new Date('2027-01-01T17:05:00+08:00'),
+  });
+  assert.equal(resumedAfterNextItem.current_activity?.activity, '傍晚出门吃晚饭', '17:00 到达后恢复正常日程');
+  assert.equal(resumedAfterNextItem.segment_mood, '下午原本宅家看剧');
+  assert.equal(resumedAfterNextItem.mood_arc, '自在开心');
 
   // 无日程时结束后不残留卡片
   const afterNoSched = buildTodayViewState({
@@ -162,6 +203,43 @@ try {
   assert.equal(isScheduleItemOverlappedByDateSessions('2027-01-01', '15:00', [endedSession]), true);
   assert.equal(isScheduleItemOverlappedByDateSessions('2027-01-01', '12:00', [endedSession]), false);
   assert.equal(isScheduleItemOverlappedByDateSessions('2027-01-01', '19:00', [endedSession]), false);
+
+  // 5b. P1 过期约会截止时间封顶与延迟清理（未访问面板 + 23:31 延迟清理 + 跨日 05:00 + 手动结算）
+  const staleStart = new Date('2027-01-01T08:00:00+08:00');
+  const staleActive = startDateSession(comp.id, { title: '早起逛西湖', scene: '和他逛西湖', now: staleStart });
+  db.prepare('UPDATE companion_date_sessions SET updated_at = ? WHERE id = ?').run(staleStart.toISOString(), staleActive.id);
+  const staleRow = getDateSessionById(comp.id, staleActive.id);
+  const check2330 = new Date('2027-01-01T23:30:00+08:00').getTime();
+  // 未访问面板、仍为 status='active' 时，23:30 归档判定应将有效结束时间封顶在 +8h (16:00)，保留 07:00 与 19:00
+  assert.equal(isScheduleItemOverlappedByDateSessions('2027-01-01', '07:00', [staleRow], { nowMs: check2330 }), false);
+  assert.equal(isScheduleItemOverlappedByDateSessions('2027-01-01', '10:00', [staleRow], { nowMs: check2330 }), true);
+  assert.equal(isScheduleItemOverlappedByDateSessions('2027-01-01', '19:00', [staleRow], { nowMs: check2330 }), false);
+
+  // 23:31 延迟调用 getFreshActiveDateSession：自动转 abandoned，且 ended_at 记在 16:00+08:00 (08:00Z)，不记为 23:31
+  const cleanedAt2331 = getFreshActiveDateSession(comp.id, { now: new Date('2027-01-01T23:31:00+08:00') });
+  assert.equal(cleanedAt2331, null);
+  const abandonedRow = getDateSessionById(comp.id, staleActive.id);
+  assert.equal(abandonedRow.status, 'abandoned');
+  assert.equal(abandonedRow.ended_at, '2027-01-01T08:00:00.000Z');
+  assert.equal(isScheduleItemOverlappedByDateSessions('2027-01-01', '07:00', [abandonedRow]), false);
+  assert.equal(isScheduleItemOverlappedByDateSessions('2027-01-01', '10:00', [abandonedRow]), true);
+  assert.equal(isScheduleItemOverlappedByDateSessions('2027-01-01', '19:00', [abandonedRow]), false);
+
+  // 跨日 05:00 截止：23:50 开始、04:00 仍有互动，06:00 触发清理时 ended_at 应记在次日 05:00+08:00 (2027-01-01T21:00:00.000Z)
+  const nightSession = startDateSession(comp.id, { title: '跨夜散步', scene: '跨夜聊天', now: new Date('2027-01-01T23:50:00+08:00') });
+  db.prepare('UPDATE companion_date_sessions SET updated_at = ? WHERE id = ?').run('2027-01-02T04:00:00+08:00', nightSession.id);
+  assert.equal(getFreshActiveDateSession(comp.id, { now: new Date('2027-01-02T06:00:00+08:00') }), null);
+  const crossDayAbandoned = getDateSessionById(comp.id, nightSession.id);
+  assert.equal(crossDayAbandoned.status, 'abandoned');
+  assert.equal(crossDayAbandoned.ended_at, '2027-01-01T21:00:00.000Z');
+
+  // 手动正常结算仍尊重实际结束时间
+  const manualStart = new Date('2027-01-02T10:00:00+08:00');
+  const manualSession = startDateSession(comp.id, { title: '下午茶', scene: '喝下午茶', now: manualStart });
+  const manualEnd = new Date('2027-01-02T12:15:00+08:00');
+  const settledRes = await settleDateSession(comp.id, { sessionId: manualSession.id, now: manualEnd, skipEmbedding: true });
+  assert.equal(settledRes.settled, true);
+  assert.equal(settledRes.session.ended_at, manualEnd.toISOString());
 
   // 6. 法定放假与节日气氛拆分
   assert.deepEqual(isStatutoryHolidayDate('2027-01-01'), { isHolidayOff: true, festivalName: '元旦' });
@@ -217,6 +295,8 @@ try {
   assert.ok(dashJs.includes('_nowCardReqSeq'));
   assert.ok(dashJs.includes('visibilitychange'));
   assert.ok(dashJs.includes('__refreshCompanionLiveStatus'));
+  assert.ok(dashJs.includes('__invalidateActiveDateLiveState'));
+  assert.ok(dashJs.includes('_dateStatePendingRefresh'));
 
   const planTasksSrc = fs.readFileSync(new URL('../src/plan_tasks.mjs', import.meta.url), 'utf8');
   const archiveFnSlice = planTasksSrc.slice(planTasksSrc.indexOf('async function runArchiveDailySchedule'), planTasksSrc.indexOf('async function runDailySchedules'));

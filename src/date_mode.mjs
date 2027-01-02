@@ -8,7 +8,7 @@
  * 约束：本文件所有面向模型的提示词与文案禁止出现禁止词，统一使用「他 / 对方」。
  */
 
-import { parseDbTimestampMs, shanghaiHour, shanghaiParts, shanghaiTimestampForHHMM } from './utils/time.mjs';
+import { addDaysShanghai, parseDbTimestampMs, shanghaiHour, shanghaiParts, shanghaiTimestampForHHMM } from './utils/time.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -365,23 +365,50 @@ function updateCompanionSceneQuietly(companionId, sceneText, now = new Date()) {
   }
 }
 
+export function getDateSessionExpiryCutoffMs(session) {
+  if (!session || typeof session !== 'object') return NaN;
+  const startedMs = parseDbTimestampMs(session.started_at);
+  if (!Number.isFinite(startedMs)) return NaN;
+  const candidates = [startedMs + DATE_SESSION_MAX_DURATION_MS];
+  const updatedMs = parseDbTimestampMs(session.updated_at || session.started_at);
+  if (Number.isFinite(updatedMs)) {
+    candidates.push(Math.max(startedMs, updatedMs) + DATE_SESSION_MAX_AGE_MS);
+  }
+  try {
+    const startDateKey = shanghaiDateKey(new Date(startedMs));
+    const crossDayCutoffMs = shanghaiTimestampForHHMM('05:00', addDaysShanghai(startDateKey, 1));
+    if (Number.isFinite(crossDayCutoffMs)) {
+      candidates.push(Math.max(startedMs, crossDayCutoffMs));
+    }
+  } catch { /* ignore invalid date */ }
+  return Math.max(startedMs, Math.min(...candidates));
+}
+
 /**
- * 读取当前有效约会会话；若超过 8 小时未活动则自动归档为 abandoned，避免长期卡死状态。
+ * 读取当前有效约会会话；若超过 8 小时未活动、12 小时总时长或跨上海自然日 05:00 则自动归档为 abandoned。
  */
 export function getFreshActiveDateSession(companionId, { now = new Date() } = {}) {
   const active = getActiveDateSession(companionId);
   if (!active) return null;
+  const nowObj = now instanceof Date ? now : new Date(now);
+  const nowMs = nowObj.getTime();
   const startedMs = parseDbTimestampMs(active.started_at);
   const updatedMs = parseDbTimestampMs(active.updated_at || active.started_at);
-  if (now - updatedMs > DATE_SESSION_MAX_AGE_MS ||
-      now - startedMs > DATE_SESSION_MAX_DURATION_MS ||
-      (Number.isFinite(startedMs) && shanghaiDateKey(startedMs) !== shanghaiDateKey(now) && shanghaiHour(now) >= 5)) {
+  if (nowMs - updatedMs > DATE_SESSION_MAX_AGE_MS ||
+      nowMs - startedMs > DATE_SESSION_MAX_DURATION_MS ||
+      (Number.isFinite(startedMs) && shanghaiDateKey(startedMs) !== shanghaiDateKey(nowObj) && shanghaiHour(nowObj) >= 5)) {
+    const expiryCutoffMs = getDateSessionExpiryCutoffMs(active);
+    const effectiveEndMs = Number.isFinite(expiryCutoffMs)
+      ? Math.max(startedMs, Math.min(nowMs, expiryCutoffMs))
+      : nowMs;
+    const endedAtIso = new Date(effectiveEndMs).toISOString();
     settleDateSessionRow(companionId, active.id, {
       status: 'abandoned',
       notes: active.notes || '约会已超时或跨日，已自动收尾',
-      nowIso: now.toISOString(),
+      nowIso: nowObj.toISOString(),
+      endedAtIso,
     });
-    updateCompanionSceneQuietly(companionId, '日常', now);
+    updateCompanionSceneQuietly(companionId, '日常', new Date(effectiveEndMs));
     return null;
   }
   return active;
@@ -1180,7 +1207,9 @@ export function getDateSessionTimeRangeMs(session, nowMs = Date.now()) {
   if (!Number.isFinite(startMs)) return null;
   let endMs;
   if (session.status === 'active') {
-    endMs = Math.max(startMs, nowMs);
+    const expiryCutoffMs = getDateSessionExpiryCutoffMs(session);
+    const cappedNow = Number.isFinite(expiryCutoffMs) ? Math.min(nowMs, expiryCutoffMs) : nowMs;
+    endMs = Math.max(startMs, cappedNow);
   } else {
     endMs = parseDbTimestampMs(session.ended_at || session.updated_at || session.started_at);
     if (!Number.isFinite(endMs) || endMs < startMs) endMs = startMs;
@@ -1252,7 +1281,6 @@ export function buildTodayViewState({ sched = null, activeSession = null, recent
   const activeOnlySessions = activeSession ? [activeSession] : [];
 
   const rawItems = Array.isArray(sched?.items) ? sched.items : [];
-  let latestRaw = null;
   let nextActivity = null;
   const nonOverlappedPastItems = [];
 
@@ -1268,7 +1296,6 @@ export function buildTodayViewState({ sched = null, activeSession = null, recent
       continue;
     }
     if (itMin <= nowMin) {
-      latestRaw = it;
       if (!isScheduleItemOverlappedByDateSessions(todayKey, hhmm, allSessions, { nowMs })) {
         nonOverlappedPastItems.push({ raw: it, hhmm, itMin, itMs });
       }
@@ -1331,10 +1358,16 @@ export function buildTodayViewState({ sched = null, activeSession = null, recent
 
   let currentActivity = null;
   let previousActivity = null;
+  let outSegmentMood = segmentMood;
+  let outMoodArc = sched?.mood_arc || null;
 
-  if (endedTodayRange && latestRaw && isScheduleItemOverlappedByDateSessions(todayKey, latestRaw.time, [endedTodayRange.session], { nowMs })) {
-    const afterEnded = nonOverlappedPastItems.filter(entry => entry.itMs > endedTodayRange.endMs);
-    if (afterEnded.length > 0) {
+  const latestNonOverlappedPast = nonOverlappedPastItems.length > 0
+    ? nonOverlappedPastItems[nonOverlappedPastItems.length - 1]
+    : null;
+
+  if (sched && endedTodayRange) {
+    if (latestNonOverlappedPast && latestNonOverlappedPast.itMs > endedTodayRange.endMs) {
+      const afterEnded = nonOverlappedPastItems.filter(entry => entry.itMs > endedTodayRange.endMs);
       currentActivity = afterEnded[afterEnded.length - 1].raw;
       if (afterEnded.length >= 2) {
         previousActivity = afterEnded[afterEnded.length - 2].raw;
@@ -1355,6 +1388,8 @@ export function buildTodayViewState({ sched = null, activeSession = null, recent
         const beforeStart = nonOverlappedPastItems.filter(entry => entry.itMs < endedTodayRange.startMs);
         previousActivity = beforeStart.length ? beforeStart[beforeStart.length - 1].raw : null;
       }
+      outSegmentMood = null;
+      outMoodArc = null;
     }
   } else if (nonOverlappedPastItems.length > 0) {
     currentActivity = nonOverlappedPastItems[nonOverlappedPastItems.length - 1].raw;
@@ -1372,8 +1407,8 @@ export function buildTodayViewState({ sched = null, activeSession = null, recent
     current_activity: currentActivity,
     previous_activity: previousActivity,
     next_activity: nextActivity,
-    segment_mood: segmentMood,
-    mood_arc: sched?.mood_arc || null,
+    segment_mood: outSegmentMood,
+    mood_arc: outMoodArc,
     items: rawItems,
   };
 }
