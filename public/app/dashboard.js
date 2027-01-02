@@ -780,41 +780,254 @@ async function load() {
   });
 }
 
-// ─── 她现在（实时状态）────────────────────────────────────────────
-async function loadNowCard(companionId) {
+// ─── 她现在（实时状态 · 同一屏以 /today 为约会态单一事实源）──────────────────
+let _nowCardReqSeq = 0;
+let _thoughtReqSeq = 0;
+let _thoughtTtsSeq = 0;
+let _latestTodayDateSession = null;
+let _cachedDailyThoughtPayload = null;
+let _dateStatePendingMode = '';
+
+function stopThoughtAudio() {
+  _thoughtTtsSeq++;
+  if (_thoughtAudio) {
+    try { _thoughtAudio.pause(); } catch {}
+    _thoughtAudio = null;
+  }
+  const btnPlay = document.getElementById('btn-thought-play');
+  if (btnPlay) btnPlay.style.opacity = '';
+}
+
+function renderThoughtAndMissing() {
+  const meterRow = document.getElementById('missing-meter-row');
+  const meterBar = document.getElementById('missing-bar');
+  const meterLabel = document.getElementById('missing-label');
+  const card = document.getElementById('daily-thought-card');
+  const titleEl = document.getElementById('daily-thought-title');
+  const contentEl = document.getElementById('daily-thought-content');
+  const emptyEl = document.getElementById('daily-thought-empty');
+  const btnPlay = document.getElementById('btn-thought-play');
+  if (!card || !contentEl || !emptyEl || !btnPlay) return;
+
+  if (_dateStatePendingMode) {
+    stopThoughtAudio();
+    const isError = _dateStatePendingMode === 'error';
+    if (meterRow && meterBar && meterLabel) {
+      meterRow.style.display = '';
+      meterBar.style.width = '0%';
+      meterLabel.textContent = isError ? '待刷新' : '同步中…';
+    }
+    card.style.display = '';
+    if (titleEl) titleEl.textContent = isError ? '状态待刷新' : '状态同步中';
+    contentEl.style.display = '';
+    emptyEl.style.display = 'none';
+    contentEl.textContent = isError
+      ? '约会已结束或状态过期，状态同步失败，请点击约会面板「刷新」重试。'
+      : '约会已结束，正在同步最新状态…';
+    btnPlay.style.display = 'none';
+    btnPlay.onclick = null;
+    return;
+  }
+
+  if (_latestTodayDateSession) {
+    stopThoughtAudio();
+    if (meterRow && meterBar && meterLabel) {
+      meterRow.style.display = '';
+      meterBar.style.width = '100%';
+      meterLabel.textContent = _latestTodayDateSession.missing_label || '正在身边 💕';
+    }
+    card.style.display = '';
+    if (titleEl) titleEl.textContent = _latestTodayDateSession.thought_title || '正在约会中';
+    contentEl.style.display = '';
+    emptyEl.style.display = 'none';
+    contentEl.textContent = _latestTodayDateSession.thought_content || '正在和你约会中，有什么想聊的直接喊我呀。';
+    btnPlay.style.display = 'none';
+    btnPlay.onclick = null;
+    return;
+  }
+
+  if (titleEl) titleEl.textContent = '今天她想对你说';
+  if (!_cachedDailyThoughtPayload) {
+    if (meterRow) meterRow.style.display = 'none';
+    card.style.display = 'none';
+    btnPlay.style.display = 'none';
+    btnPlay.onclick = null;
+    return;
+  }
+
+  const { thought, missing } = _cachedDailyThoughtPayload;
+  if (meterRow && meterBar && meterLabel) {
+    if (missing && typeof missing.level === 'number') {
+      meterRow.style.display = '';
+      const pct = Math.round((missing.level / 4) * 100);
+      meterBar.style.width = pct + '%';
+      meterLabel.textContent = missing.label || '—';
+    } else {
+      meterRow.style.display = 'none';
+    }
+  }
+
+  card.style.display = '';
+  if (thought && thought.content) {
+    contentEl.style.display = '';
+    emptyEl.style.display = 'none';
+    contentEl.textContent = thought.content;
+    btnPlay.style.display = CAPS.tts ? '' : 'none';
+    btnPlay.onclick = CAPS.tts ? () => playThoughtAsVoice(thought.content, btnPlay) : null;
+    if (CAPS.tts && window.lucide && btnPlay.querySelector('i[data-lucide]')) {
+      lucide.createIcons({ attrs: { 'stroke-width': 1.8, 'aria-hidden': 'true' } });
+    }
+  } else {
+    contentEl.style.display = 'none';
+    emptyEl.style.display = '';
+    btnPlay.style.display = 'none';
+    btnPlay.onclick = null;
+  }
+}
+
+function applyPendingRefreshNowCard(mode = 'syncing') {
   const sceneEl = document.getElementById('c-scene');
+  const card = document.getElementById('now-card');
+  const badgeEl = document.getElementById('now-date-badge');
+  const outfitEl = document.getElementById('now-outfit');
+  const moodEl = document.getElementById('now-mood');
+  const prevBlock = document.getElementById('now-prev-block');
+  const actEl = document.getElementById('now-activity');
+  const isError = mode === 'error';
+
+  _latestTodayDateSession = null;
+  _dateStatePendingMode = isError ? 'error' : 'syncing';
+  if (badgeEl) badgeEl.classList.add('hidden');
+  if (outfitEl) {
+    outfitEl.textContent = '';
+    outfitEl.classList.add('hidden');
+  }
+  if (moodEl) {
+    moodEl.textContent = '';
+    moodEl.classList.add('hidden');
+  }
+  prevBlock?.classList.add('hidden');
+  if (sceneEl) {
+    sceneEl.textContent = isError ? '状态待刷新' : '约会已结束，同步中…';
+    sceneEl.title = isError ? '状态同步失败，请点击刷新重试' : '';
+  }
+  if (actEl) {
+    actEl.textContent = isError ? '状态同步失败，请点击约会面板「刷新」重试' : '约会已结束，正在同步当前状态…';
+  }
+  card?.classList.remove('hidden');
+  renderThoughtAndMissing();
+}
+
+window.__invalidateActiveDateLiveState = () => {
+  applyPendingRefreshNowCard('syncing');
+};
+
+async function loadNowCard(companionId) {
+  const reqSeq = ++_nowCardReqSeq;
+  const sceneEl = document.getElementById('c-scene');
+  const card = document.getElementById('now-card');
+  const badgeEl = document.getElementById('now-date-badge');
+  const outfitEl = document.getElementById('now-outfit');
+  const moodEl = document.getElementById('now-mood');
+  const prevBlock = document.getElementById('now-prev-block');
+  const prevEl = document.getElementById('now-prev');
   try {
-    const r = await fetch('/api/companions/' + companionId + '/today');
+    const r = await fetch('/api/companions/' + companionId + '/today', {
+      headers: token ? { Authorization: 'Bearer ' + token } : {},
+    });
     const d = await r.json();
+    if (reqSeq !== _nowCardReqSeq) return;
     if (!r.ok || !d.ok) {
-      if (sceneEl) sceneEl.textContent = '今天日程加载中…';
+      if (_dateStatePendingMode || _latestTodayDateSession) {
+        applyPendingRefreshNowCard('error');
+      } else if (sceneEl) {
+        sceneEl.textContent = '今天日程加载中…';
+      }
       return;
     }
-    const x = d.data;
-    if (!x.has_schedule) {
-      // v1.9.9: 后端会异步触发日程生成，几秒后刷新就有。文案改更拟人。
-      if (sceneEl) sceneEl.textContent = '她还在想今天要做点什么…过会儿再看';
+    const x = d.data || {};
+    const activeDate = x.active_date_session || null;
+    _dateStatePendingMode = '';
+    _latestTodayDateSession = activeDate;
+    renderThoughtAndMissing();
+
+    if (activeDate) {
+      document.getElementById('now-time').textContent = activeDate.started_hhmm || x.now || '';
+      const actText = x.current_activity?.activity || activeDate.scene || activeDate.title || '约会中';
+      document.getElementById('now-activity').textContent = actText;
+      if (sceneEl) {
+        sceneEl.textContent = '💕 ' + (activeDate.short_label || activeDate.title || '约会中');
+        sceneEl.title = activeDate.scene || activeDate.title || '';
+      }
+      if (badgeEl) badgeEl.classList.remove('hidden');
+      if (outfitEl) {
+        if (x.outfit_summary) {
+          outfitEl.textContent = x.outfit_summary;
+          outfitEl.classList.remove('hidden');
+        } else {
+          outfitEl.textContent = '';
+          outfitEl.classList.add('hidden');
+        }
+      }
+      if (moodEl) {
+        moodEl.textContent = '';
+        moodEl.classList.add('hidden');
+      }
+      if (x.previous_activity && prevEl) {
+        prevEl.textContent = `${x.previous_activity.time} · ${x.previous_activity.activity}`;
+        prevBlock?.classList.remove('hidden');
+      } else {
+        prevBlock?.classList.add('hidden');
+      }
+      card?.classList.remove('hidden');
       return;
     }
-    const card = document.getElementById('now-card');
-    document.getElementById('now-time').textContent = x.now;
+
+    if (badgeEl) badgeEl.classList.add('hidden');
+    if (outfitEl) {
+      outfitEl.textContent = '';
+      outfitEl.classList.add('hidden');
+    }
+
+    if (!x.has_schedule && !x.current_activity) {
+      if (card) card.classList.add('hidden');
+      if (sceneEl) {
+        sceneEl.textContent = '她还在想今天要做点什么…过会儿再看';
+        sceneEl.title = '';
+      }
+      return;
+    }
+
+    document.getElementById('now-time').textContent = x.now || '';
     const actText = x.current_activity ? x.current_activity.activity : '正在等今天的日程开始...';
     document.getElementById('now-activity').textContent = actText;
     // 同步 profile 顶部的"她在做"
-    if (sceneEl) sceneEl.textContent = x.current_activity ? x.current_activity.activity : '今天还没开始活动';
-    document.getElementById('now-mood').textContent = x.segment_mood || x.mood_arc || '';
-    const prevBlock = document.getElementById('now-prev-block');
-    const prevEl = document.getElementById('now-prev');
+    if (sceneEl) {
+      const topSceneText = x.current_activity ? x.current_activity.activity : '今天还没开始活动';
+      sceneEl.textContent = topSceneText;
+      sceneEl.title = topSceneText;
+    }
+    const moodText = x.segment_mood || x.mood_arc || '';
+    if (moodEl) {
+      moodEl.textContent = moodText;
+      if (moodText) moodEl.classList.remove('hidden');
+      else moodEl.classList.add('hidden');
+    }
     if (x.previous_activity && prevEl) {
       prevEl.textContent = `${x.previous_activity.time} · ${x.previous_activity.activity}`;
       prevBlock?.classList.remove('hidden');
     } else {
       prevBlock?.classList.add('hidden');
     }
-    card.classList.remove('hidden');
+    card?.classList.remove('hidden');
   } catch (e) {
+    if (reqSeq !== _nowCardReqSeq) return;
     console.warn('today:', e.message);
-    if (sceneEl) sceneEl.textContent = '今天日程加载失败';
+    if (_dateStatePendingMode || _latestTodayDateSession) {
+      applyPendingRefreshNowCard('error');
+    } else if (sceneEl) {
+      sceneEl.textContent = '今天日程加载失败';
+    }
   }
 }
 
@@ -1005,51 +1218,24 @@ function renderTimeline(data) {
 
 // ─── v1.4.1: 今天她想你 + 想念度小条 ──────────────────────────────────────
 async function loadDailyThought(companionId) {
+  const reqSeq = ++_thoughtReqSeq;
   try {
     const r = await fetch('/api/companions/' + companionId + '/daily-thought', {
       headers: { Authorization: 'Bearer ' + token },
     });
-    if (!r.ok) return;
+    if (!r.ok || reqSeq !== _thoughtReqSeq) return;
     const d = await r.json();
-    if (!d?.ok) return;
-    const { thought, missing } = d.data || {};
-
-    // 想念度条
-    const meterRow = document.getElementById('missing-meter-row');
-    const meterBar = document.getElementById('missing-bar');
-    const meterLabel = document.getElementById('missing-label');
-    if (missing && typeof missing.level === 'number') {
-      meterRow.style.display = '';
-      const pct = Math.round((missing.level / 4) * 100);
-      meterBar.style.width = pct + '%';
-      meterLabel.textContent = missing.label || '—';
-    }
-
-    // 今天她想对你说的话
-    const card = document.getElementById('daily-thought-card');
-    const contentEl = document.getElementById('daily-thought-content');
-    const emptyEl = document.getElementById('daily-thought-empty');
-    const btnPlay = document.getElementById('btn-thought-play');
-    card.style.display = '';
-    if (thought && thought.content) {
-      contentEl.style.display = '';
-      emptyEl.style.display = 'none';
-      contentEl.textContent = thought.content;
-      // v1.4.2: TTS 没配就不显示 🔊
-      btnPlay.style.display = CAPS.tts ? '' : 'none';
-      if (CAPS.tts) btnPlay.onclick = () => playThoughtAsVoice(thought.content, btnPlay);
-    } else {
-      contentEl.style.display = 'none';
-      emptyEl.style.display = '';
-      btnPlay.style.display = 'none';
-    }
+    if (!d?.ok || reqSeq !== _thoughtReqSeq) return;
+    _cachedDailyThoughtPayload = d.data || null;
+    renderThoughtAndMissing();
   } catch (e) {
     // 静默：dashboard 加载失败不打扰用户
   }
 }
 let _thoughtAudio = null;
 async function playThoughtAsVoice(text, btnEl) {
-  if (!text) return;
+  if (!text || _latestTodayDateSession) return;
+  const ttsSeq = ++_thoughtTtsSeq;
   try {
     if (_thoughtAudio) { _thoughtAudio.pause(); _thoughtAudio = null; }
     if (btnEl) btnEl.style.opacity = '0.4';
@@ -1058,8 +1244,20 @@ async function playThoughtAsVoice(text, btnEl) {
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
       body: JSON.stringify({ text: text.slice(0, 100) }),
     });
-    if (!r.ok) { showToast('朗读失败'); return; }
+    if (ttsSeq !== _thoughtTtsSeq || _latestTodayDateSession) {
+      if (btnEl) btnEl.style.opacity = '';
+      return;
+    }
+    if (!r.ok) {
+      if (btnEl) btnEl.style.opacity = '';
+      showToast('朗读失败');
+      return;
+    }
     const blob = await r.blob();
+    if (ttsSeq !== _thoughtTtsSeq || _latestTodayDateSession) {
+      if (btnEl) btnEl.style.opacity = '';
+      return;
+    }
     _thoughtAudio = new Audio(URL.createObjectURL(blob));
     _thoughtAudio.onended = _thoughtAudio.onerror = () => { if (btnEl) btnEl.style.opacity = ''; };
     await _thoughtAudio.play();
@@ -1067,6 +1265,19 @@ async function playThoughtAsVoice(text, btnEl) {
     if (btnEl) btnEl.style.opacity = '';
   }
 }
+
+window.__refreshCompanionLiveStatus = () => {
+  if (!companionId) return;
+  loadNowCard(companionId);
+  loadDailyThought(companionId);
+};
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && companionId) {
+    window.__refreshCompanionLiveStatus?.();
+    window.__refreshDateMode?.();
+  }
+});
 
 // ─── 情绪趋势 ─────────────────────────────────────────────────────────────
 async function loadTrendSection(companionId) {
@@ -4906,6 +5117,7 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       statusMsg.textContent = '✓ 已进入约会剧场，快去和她聊天吧！';
       if (customTitleInput) customTitleInput.value = '';
       await loadDateMode();
+      window.__refreshCompanionLiveStatus?.();
     } catch (e) {
       statusMsg.textContent = '开启失败：' + e.message;
     }
@@ -4935,11 +5147,13 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok || !d.ok) throw new Error(d.error || d.message || ('HTTP ' + r.status));
+      window.__invalidateActiveDateLiveState?.();
       if (endNoteInput) endNoteInput.value = '';
       const resolved = d.data?.resolvedLoops || [];
       const loopTip = resolved.length ? `，并核销了 ${resolved.length} 条关联约定` : '';
       statusMsg.textContent = `✓ 已圆满结算并写入长期记忆${loopTip}`;
       await loadDateMode();
+      window.__refreshCompanionLiveStatus?.();
     } catch (e) {
       statusMsg.textContent = '结算失败：' + e.message;
     }
@@ -5049,11 +5263,18 @@ document.getElementById('silent-orb')?.addEventListener('keydown', (e) => {
     }
   });
 
-  document.getElementById('btn-datemode-refresh')?.addEventListener('click', loadDateMode);
+  window.__refreshDateMode = loadDateMode;
+  document.getElementById('btn-datemode-refresh')?.addEventListener('click', async () => {
+    await loadDateMode();
+    window.__refreshCompanionLiveStatus?.();
+  });
   document.querySelector('[data-acc="datemode"] .dash-acc-head')?.addEventListener('click', () => {
-    setTimeout(() => {
+    setTimeout(async () => {
       const body = document.querySelector('[data-acc="datemode"] .dash-acc-body');
-      if (body && !body.hidden) loadDateMode();
+      if (body && !body.hidden) {
+        await loadDateMode();
+        window.__refreshCompanionLiveStatus?.();
+      }
     }, 30);
   });
 })();

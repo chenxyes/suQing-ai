@@ -8,7 +8,7 @@
  * 约束：本文件所有面向模型的提示词与文案禁止出现禁止词，统一使用「他 / 对方」。
  */
 
-import { parseDbTimestampMs, shanghaiHour } from './utils/time.mjs';
+import { addDaysShanghai, parseDbTimestampMs, shanghaiHour, shanghaiParts, shanghaiTimestampForHHMM } from './utils/time.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -365,23 +365,50 @@ function updateCompanionSceneQuietly(companionId, sceneText, now = new Date()) {
   }
 }
 
+export function getDateSessionExpiryCutoffMs(session) {
+  if (!session || typeof session !== 'object') return NaN;
+  const startedMs = parseDbTimestampMs(session.started_at);
+  if (!Number.isFinite(startedMs)) return NaN;
+  const candidates = [startedMs + DATE_SESSION_MAX_DURATION_MS];
+  const updatedMs = parseDbTimestampMs(session.updated_at || session.started_at);
+  if (Number.isFinite(updatedMs)) {
+    candidates.push(Math.max(startedMs, updatedMs) + DATE_SESSION_MAX_AGE_MS);
+  }
+  try {
+    const startDateKey = shanghaiDateKey(new Date(startedMs));
+    const crossDayCutoffMs = shanghaiTimestampForHHMM('05:00', addDaysShanghai(startDateKey, 1));
+    if (Number.isFinite(crossDayCutoffMs)) {
+      candidates.push(Math.max(startedMs, crossDayCutoffMs));
+    }
+  } catch { /* ignore invalid date */ }
+  return Math.max(startedMs, Math.min(...candidates));
+}
+
 /**
- * 读取当前有效约会会话；若超过 8 小时未活动则自动归档为 abandoned，避免长期卡死状态。
+ * 读取当前有效约会会话；若超过 8 小时未活动、12 小时总时长或跨上海自然日 05:00 则自动归档为 abandoned。
  */
 export function getFreshActiveDateSession(companionId, { now = new Date() } = {}) {
   const active = getActiveDateSession(companionId);
   if (!active) return null;
+  const nowObj = now instanceof Date ? now : new Date(now);
+  const nowMs = nowObj.getTime();
   const startedMs = parseDbTimestampMs(active.started_at);
   const updatedMs = parseDbTimestampMs(active.updated_at || active.started_at);
-  if (now - updatedMs > DATE_SESSION_MAX_AGE_MS ||
-      now - startedMs > DATE_SESSION_MAX_DURATION_MS ||
-      (Number.isFinite(startedMs) && shanghaiDateKey(startedMs) !== shanghaiDateKey(now) && shanghaiHour(now) >= 5)) {
+  if (nowMs - updatedMs > DATE_SESSION_MAX_AGE_MS ||
+      nowMs - startedMs > DATE_SESSION_MAX_DURATION_MS ||
+      (Number.isFinite(startedMs) && shanghaiDateKey(startedMs) !== shanghaiDateKey(nowObj) && shanghaiHour(nowObj) >= 5)) {
+    const expiryCutoffMs = getDateSessionExpiryCutoffMs(active);
+    const effectiveEndMs = Number.isFinite(expiryCutoffMs)
+      ? Math.max(startedMs, Math.min(nowMs, expiryCutoffMs))
+      : nowMs;
+    const endedAtIso = new Date(effectiveEndMs).toISOString();
     settleDateSessionRow(companionId, active.id, {
       status: 'abandoned',
       notes: active.notes || '约会已超时或跨日，已自动收尾',
-      nowIso: now.toISOString(),
+      nowIso: nowObj.toISOString(),
+      endedAtIso,
     });
-    updateCompanionSceneQuietly(companionId, '日常', now);
+    updateCompanionSceneQuietly(companionId, '日常', new Date(effectiveEndMs));
     return null;
   }
   return active;
@@ -430,6 +457,11 @@ export function startDateSession(companionId, {
         }];
       }
     }
+  } catch { /* fail-open */ }
+
+  // 若已有已过期的旧约会尚未清理，先按其真实过期截止时间归档，避免被新会话的 now 覆盖 ended_at
+  try {
+    getFreshActiveDateSession(companionId, { now });
   } catch { /* fail-open */ }
 
   const session = createDateSession(companionId, {
@@ -559,12 +591,20 @@ export async function settleDateSession(companionId, {
     }
   }
 
-  // 3. 更新会话状态并温和还原 current_scene
+  // 3. 更新会话状态并温和还原 current_scene（若手动结算时已超时，ended_at 不得跨过过期截止点吞噬后续日程）
+  const nowObj = now instanceof Date ? now : new Date(now);
+  const nowMs = nowObj.getTime();
+  const startedMs = parseDbTimestampMs(session.started_at);
+  const expiryCutoffMs = getDateSessionExpiryCutoffMs(session);
+  const effectiveEndMs = Number.isFinite(expiryCutoffMs) && nowMs > expiryCutoffMs
+    ? Math.max(Number.isFinite(startedMs) ? startedMs : 0, expiryCutoffMs)
+    : nowMs;
   const updated = settleDateSessionRow(companionId, session.id, {
     status: 'settled',
     notes: summary,
     resolvedLoops,
-    nowIso: now.toISOString(),
+    nowIso: nowObj.toISOString(),
+    endedAtIso: new Date(effectiveEndMs).toISOString(),
   });
   updateCompanionSceneQuietly(companionId, '日常', now);
 
@@ -1142,6 +1182,247 @@ export function getDateModeOverview(companionId) {
     userPortraitUrl: hasPortrait ? `/api/companions/${companionId}/user-visual-reference/image?t=${Date.now()}` : null,
     userPortraitPublicUrl: hasPortrait ? userPortraitPublicUrl : null,
     presets: Object.values(DATE_PRESETS).map(({ activityType, title, scene }) => ({ activityType, title, scene })),
+  };
+}
+
+function normalizeHHMM(rawTime) {
+  const m = String(rawTime || '').trim().match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (!Number.isInteger(hh) || !Number.isInteger(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+export function formatDateSessionOutfitSummary(session) {
+  const list = Array.isArray(session?.outfit_snapshot) ? session.outfit_snapshot : [];
+  const names = [];
+  const seen = new Set();
+  for (const it of list) {
+    const name = String(it?.name || '').trim();
+    if (!name) continue;
+    const color = String(it?.color || '').trim();
+    const label = color && !name.includes(color) ? `${color}${name}` : name;
+    if (!seen.has(label)) {
+      seen.add(label);
+      names.push(label);
+    }
+  }
+  return {
+    names,
+    summary: names.length ? `本次搭配：${names.join(' + ')}` : '',
+  };
+}
+
+export function getDateSessionTimeRangeMs(session, nowMs = Date.now()) {
+  if (!session || typeof session !== 'object') return null;
+  const startMs = parseDbTimestampMs(session.started_at);
+  if (!Number.isFinite(startMs)) return null;
+  let endMs;
+  if (session.status === 'active') {
+    const expiryCutoffMs = getDateSessionExpiryCutoffMs(session);
+    const cappedNow = Number.isFinite(expiryCutoffMs) ? Math.min(nowMs, expiryCutoffMs) : nowMs;
+    endMs = Math.max(startMs, cappedNow);
+  } else {
+    endMs = parseDbTimestampMs(session.ended_at || session.updated_at || session.started_at);
+    if (!Number.isFinite(endMs) || endMs < startMs) endMs = startMs;
+  }
+  return { startMs, endMs, session };
+}
+
+export function isScheduleItemOverlappedByDateSessions(dateKey, itemTime, sessions = [], { nowMs = Date.now() } = {}) {
+  const hhmm = normalizeHHMM(itemTime);
+  if (!hhmm || !dateKey) return false;
+  let itemMs;
+  try {
+    itemMs = shanghaiTimestampForHHMM(hhmm, dateKey);
+  } catch {
+    return false;
+  }
+  for (const session of (Array.isArray(sessions) ? sessions : [])) {
+    const range = getDateSessionTimeRangeMs(session, nowMs);
+    if (range && itemMs >= range.startMs && itemMs <= range.endMs) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function buildTodayDateDisplaySummary(activeSession, { now = new Date() } = {}) {
+  if (!activeSession || typeof activeSession !== 'object') return null;
+  const startMs = parseDbTimestampMs(activeSession.started_at);
+  const startParts = shanghaiParts(Number.isFinite(startMs) ? new Date(startMs) : new Date(now));
+  const started_hhmm = `${String(startParts.hour).padStart(2, '0')}:${String(startParts.minute).padStart(2, '0')}`;
+  const started_date_key = startParts.dateKey;
+  const { names: outfit_names, summary: outfit_summary } = formatDateSessionOutfitSummary(activeSession);
+  const title = String(activeSession.title || '').trim() || '约会中';
+  const scene = String(activeSession.scene || '').trim() || title;
+  const short_label = title.startsWith('约会') ? title : `约会：${title}`;
+  const outfitClause = outfit_names.length ? `，穿着${outfit_names.join('、')}` : '';
+  return {
+    id: activeSession.id ?? null,
+    title,
+    scene,
+    activity_type: activeSession.activity_type || 'custom',
+    started_at: activeSession.started_at || null,
+    started_hhmm,
+    started_date_key,
+    outfit_names,
+    outfit_summary,
+    short_label,
+    thought_title: '正在约会中',
+    thought_content: `正在和你一起「${title}」${outfitClause}，有什么想聊的直接喊我呀。`,
+    missing_label: '正在身边 💕',
+  };
+}
+
+export function buildTodayViewState({ sched = null, activeSession = null, recentSessions = [], now = new Date() } = {}) {
+  const nowObj = now instanceof Date ? now : new Date(now);
+  const nowParts = shanghaiParts(nowObj);
+  const todayKey = nowParts.dateKey;
+  const nowMin = nowParts.hour * 60 + nowParts.minute;
+  const nowHHMM = `${String(nowParts.hour).padStart(2, '0')}:${String(nowParts.minute).padStart(2, '0')}`;
+  const nowMs = nowObj.getTime();
+
+  const sessionMap = new Map();
+  for (const s of [activeSession, ...(Array.isArray(recentSessions) ? recentSessions : [])]) {
+    if (!s || typeof s !== 'object') continue;
+    const key = s.id != null ? `id:${s.id}` : `ts:${s.started_at || ''}:${s.title || ''}`;
+    if (!sessionMap.has(key)) sessionMap.set(key, s);
+  }
+  const allSessions = [...sessionMap.values()];
+  const activeOnlySessions = activeSession ? [activeSession] : [];
+
+  const rawItems = Array.isArray(sched?.items) ? sched.items : [];
+  let nextActivity = null;
+  const nonOverlappedPastItems = [];
+
+  for (const it of rawItems) {
+    const hhmm = normalizeHHMM(it?.time);
+    if (!hhmm) continue;
+    const [hh, mm] = hhmm.split(':').map(Number);
+    const itMin = hh * 60 + mm;
+    let itMs;
+    try {
+      itMs = shanghaiTimestampForHHMM(hhmm, todayKey);
+    } catch {
+      continue;
+    }
+    if (itMin <= nowMin) {
+      if (!isScheduleItemOverlappedByDateSessions(todayKey, hhmm, allSessions, { nowMs })) {
+        nonOverlappedPastItems.push({ raw: it, hhmm, itMin, itMs });
+      }
+    } else if (!nextActivity) {
+      if (!isScheduleItemOverlappedByDateSessions(todayKey, hhmm, activeOnlySessions, { nowMs })) {
+        nextActivity = it;
+      }
+    }
+  }
+
+  let segmentMood = null;
+  if (sched?.mood_segments) {
+    if (nowMin < 12 * 60) segmentMood = sched.mood_segments.morning || null;
+    else if (nowMin < 18 * 60) segmentMood = sched.mood_segments.afternoon || null;
+    else segmentMood = sched.mood_segments.evening || null;
+  }
+
+  if (activeSession) {
+    const activeSummary = buildTodayDateDisplaySummary(activeSession, { now: nowObj });
+    const activeStartMs = parseDbTimestampMs(activeSession.started_at);
+    const currentActivity = {
+      time: activeSummary.started_hhmm,
+      activity: activeSummary.scene || activeSummary.title,
+      title: activeSummary.title,
+      is_date: true,
+    };
+    let previousActivity = null;
+    if (activeSummary.started_date_key === todayKey && Number.isFinite(activeStartMs)) {
+      for (const entry of nonOverlappedPastItems) {
+        if (entry.itMs < activeStartMs) {
+          previousActivity = entry.raw;
+        }
+      }
+    }
+    return {
+      date: todayKey,
+      now: nowHHMM,
+      has_schedule: !!sched,
+      active_date_session: activeSummary,
+      outfit_summary: activeSummary.outfit_summary,
+      current_activity: currentActivity,
+      previous_activity: previousActivity,
+      next_activity: nextActivity,
+      segment_mood: null,
+      mood_arc: null,
+      items: rawItems,
+    };
+  }
+
+  let endedTodayRange = null;
+  for (const s of allSessions) {
+    if (s.status === 'active') continue;
+    const range = getDateSessionTimeRangeMs(s, nowMs);
+    if (!range || range.endMs > nowMs) continue;
+    if (shanghaiDateKey(new Date(range.endMs)) !== todayKey) continue;
+    if (!endedTodayRange || range.endMs > endedTodayRange.endMs) {
+      endedTodayRange = range;
+    }
+  }
+
+  let currentActivity = null;
+  let previousActivity = null;
+  let outSegmentMood = segmentMood;
+  let outMoodArc = sched?.mood_arc || null;
+
+  const latestNonOverlappedPast = nonOverlappedPastItems.length > 0
+    ? nonOverlappedPastItems[nonOverlappedPastItems.length - 1]
+    : null;
+
+  if (sched && endedTodayRange) {
+    if (latestNonOverlappedPast && latestNonOverlappedPast.itMs > endedTodayRange.endMs) {
+      const afterEnded = nonOverlappedPastItems.filter(entry => entry.itMs > endedTodayRange.endMs);
+      currentActivity = afterEnded[afterEnded.length - 1].raw;
+      if (afterEnded.length >= 2) {
+        previousActivity = afterEnded[afterEnded.length - 2].raw;
+      } else if (shanghaiDateKey(new Date(endedTodayRange.startMs)) === todayKey) {
+        const beforeStart = nonOverlappedPastItems.filter(entry => entry.itMs < endedTodayRange.startMs);
+        previousActivity = beforeStart.length ? beforeStart[beforeStart.length - 1].raw : null;
+      }
+    } else {
+      const endedParts = shanghaiParts(new Date(endedTodayRange.endMs));
+      const endedHHMM = `${String(endedParts.hour).padStart(2, '0')}:${String(endedParts.minute).padStart(2, '0')}`;
+      const endedTitle = String(endedTodayRange.session.title || '').trim() || '约会';
+      currentActivity = {
+        time: endedHHMM,
+        activity: `刚结束约会 · ${endedTitle}`,
+        is_post_date: true,
+      };
+      if (shanghaiDateKey(new Date(endedTodayRange.startMs)) === todayKey) {
+        const beforeStart = nonOverlappedPastItems.filter(entry => entry.itMs < endedTodayRange.startMs);
+        previousActivity = beforeStart.length ? beforeStart[beforeStart.length - 1].raw : null;
+      }
+      outSegmentMood = null;
+      outMoodArc = null;
+    }
+  } else if (nonOverlappedPastItems.length > 0) {
+    currentActivity = nonOverlappedPastItems[nonOverlappedPastItems.length - 1].raw;
+    if (nonOverlappedPastItems.length >= 2) {
+      previousActivity = nonOverlappedPastItems[nonOverlappedPastItems.length - 2].raw;
+    }
+  }
+
+  return {
+    date: todayKey,
+    now: nowHHMM,
+    has_schedule: !!sched,
+    active_date_session: null,
+    outfit_summary: '',
+    current_activity: currentActivity,
+    previous_activity: previousActivity,
+    next_activity: nextActivity,
+    segment_mood: outSegmentMood,
+    mood_arc: outMoodArc,
+    items: rawItems,
   };
 }
 

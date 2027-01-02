@@ -233,6 +233,7 @@ import { openOneCapsule } from './time_capsule.mjs';
 import { generateRelationalDiaryForCompanion } from './relational_diary.mjs';
 // v1.9.9 Bug 1：让 dashboard 打开时如果今天日程缺失就立即触发生成
 import { ensureScheduleForCompanion, regenerateDailyScheduleForCompanion } from './plan_tasks.mjs';
+import { getFreshActiveDateSession, buildTodayViewState } from './date_mode.mjs';
 
 // 由 index.mjs 注入：{ registerBotAccount, unregisterBotAccount, listBotPool }
 let botPoolHandle = null;
@@ -2914,7 +2915,7 @@ router.post('/companions/:id/playground-chat',
   }
 );
 
-// GET /api/companions/:id/today — 她今天的日程 + 当前情绪段 + 此刻状态
+// GET /api/companions/:id/today — 她今天的日程 + 当前情绪段 + 此刻状态（约会剧场优先）
 router.get('/companions/:id/today', requireAuth, (req, res) => {
   const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
   const c = requireOwnedCompanion(req, res, id); if (!c) return;
@@ -2928,44 +2929,14 @@ router.get('/companions/:id/today', requireAuth, (req, res) => {
       log('warn', `[API] today auto-ensure failed companion=${id}: ${err.message}`)
     );
   }
-  // 计算上海当前分钟
-  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  }).formatToParts(new Date()).filter(x => x.type !== 'literal').map(x => [x.type, x.value]));
-  const nowMin = Number(p.hour) * 60 + Number(p.minute);
-
-  let currentActivity = null, nextActivity = null, previousActivity = null;
-  if (sched?.items?.length) {
-    for (const it of sched.items) {
-      const m = (it.time || '').match(/^(\d{1,2}):(\d{2})/);
-      const itMin = m ? Number(m[1]) * 60 + Number(m[2]) : -1;
-      if (itMin <= nowMin) {
-        previousActivity = currentActivity;
-        currentActivity = it;
-      } else if (!nextActivity) {
-        nextActivity = it;
-      }
-    }
-  }
-
-  let segmentMood = null;
-  if (sched?.mood_segments) {
-    if (nowMin < 12 * 60) segmentMood = sched.mood_segments.morning;
-    else if (nowMin < 18 * 60) segmentMood = sched.mood_segments.afternoon;
-    else segmentMood = sched.mood_segments.evening;
-  }
-
-  return ok(res, {
-    date: todayKey,
-    now: `${String(Math.floor(nowMin/60)).padStart(2,'0')}:${String(nowMin%60).padStart(2,'0')}`,
-    has_schedule: !!sched,
-    current_activity: currentActivity,
-    previous_activity: previousActivity,
-    next_activity: nextActivity,
-    segment_mood: segmentMood,
-    mood_arc: sched?.mood_arc || null,
-    items: sched?.items || [],
-  });
+  const activeSession = getFreshActiveDateSession(id);
+  const recentSessions = listDateSessions(id, { limit: 10 }) || [];
+  return ok(res, buildTodayViewState({
+    sched,
+    activeSession,
+    recentSessions,
+    now: new Date(),
+  }));
 });
 
 // GET /api/companions/:id/timeline — 我们的故事
@@ -5275,7 +5246,7 @@ router.post('/companions/:id/date-mode/start', requireAuth, async (req, res) => 
 });
 
 // POST /api/companions/:id/date-mode/end
-router.post('/api/companions/:id/date-mode/end', requireAuth, async (req, res) => {
+router.post('/companions/:id/date-mode/end', requireAuth, async (req, res) => {
   const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
   const c = requireOwnedCompanion(req, res, id); if (!c) return;
   try {
