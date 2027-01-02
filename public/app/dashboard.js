@@ -786,7 +786,7 @@ let _thoughtReqSeq = 0;
 let _thoughtTtsSeq = 0;
 let _latestTodayDateSession = null;
 let _cachedDailyThoughtPayload = null;
-let _dateStatePendingRefresh = false;
+let _dateStatePendingMode = '';
 
 function stopThoughtAudio() {
   _thoughtTtsSeq++;
@@ -798,7 +798,7 @@ function stopThoughtAudio() {
   if (btnPlay) btnPlay.style.opacity = '';
 }
 
-function renderThoughtAndMissing(pendingMode = '') {
+function renderThoughtAndMissing() {
   const meterRow = document.getElementById('missing-meter-row');
   const meterBar = document.getElementById('missing-bar');
   const meterLabel = document.getElementById('missing-label');
@@ -809,9 +809,9 @@ function renderThoughtAndMissing(pendingMode = '') {
   const btnPlay = document.getElementById('btn-thought-play');
   if (!card || !contentEl || !emptyEl || !btnPlay) return;
 
-  if (_dateStatePendingRefresh) {
+  if (_dateStatePendingMode) {
     stopThoughtAudio();
-    const isError = pendingMode === 'error';
+    const isError = _dateStatePendingMode === 'error';
     if (meterRow && meterBar && meterLabel) {
       meterRow.style.display = '';
       meterBar.style.width = '0%';
@@ -896,7 +896,7 @@ function applyPendingRefreshNowCard(mode = 'syncing') {
   const isError = mode === 'error';
 
   _latestTodayDateSession = null;
-  _dateStatePendingRefresh = true;
+  _dateStatePendingMode = isError ? 'error' : 'syncing';
   if (badgeEl) badgeEl.classList.add('hidden');
   if (outfitEl) {
     outfitEl.textContent = '';
@@ -915,7 +915,7 @@ function applyPendingRefreshNowCard(mode = 'syncing') {
     actEl.textContent = isError ? '状态同步失败，请点击约会面板「刷新」重试' : '约会已结束，正在同步当前状态…';
   }
   card?.classList.remove('hidden');
-  renderThoughtAndMissing(isError ? 'error' : 'syncing');
+  renderThoughtAndMissing();
 }
 
 window.__invalidateActiveDateLiveState = () => {
@@ -938,7 +938,7 @@ async function loadNowCard(companionId) {
     const d = await r.json();
     if (reqSeq !== _nowCardReqSeq) return;
     if (!r.ok || !d.ok) {
-      if (_dateStatePendingRefresh || _latestTodayDateSession) {
+      if (_dateStatePendingMode || _latestTodayDateSession) {
         applyPendingRefreshNowCard('error');
       } else if (sceneEl) {
         sceneEl.textContent = '今天日程加载中…';
@@ -947,7 +947,7 @@ async function loadNowCard(companionId) {
     }
     const x = d.data || {};
     const activeDate = x.active_date_session || null;
-    _dateStatePendingRefresh = false;
+    _dateStatePendingMode = '';
     _latestTodayDateSession = activeDate;
     renderThoughtAndMissing();
 
@@ -1023,7 +1023,7 @@ async function loadNowCard(companionId) {
   } catch (e) {
     if (reqSeq !== _nowCardReqSeq) return;
     console.warn('today:', e.message);
-    if (_dateStatePendingRefresh || _latestTodayDateSession) {
+    if (_dateStatePendingMode || _latestTodayDateSession) {
       applyPendingRefreshNowCard('error');
     } else if (sceneEl) {
       sceneEl.textContent = '今天日程加载失败';

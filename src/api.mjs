@@ -5246,7 +5246,7 @@ router.post('/companions/:id/date-mode/start', requireAuth, async (req, res) => 
 });
 
 // POST /api/companions/:id/date-mode/end
-router.post('/api/companions/:id/date-mode/end', requireAuth, async (req, res) => {
+router.post('/companions/:id/date-mode/end', requireAuth, async (req, res) => {
   const id = intId(req.params.id); if (!id) return err(res, 'id 无效');
   const c = requireOwnedCompanion(req, res, id); if (!c) return;
   try {

@@ -459,6 +459,11 @@ export function startDateSession(companionId, {
     }
   } catch { /* fail-open */ }
 
+  // 若已有已过期的旧约会尚未清理，先按其真实过期截止时间归档，避免被新会话的 now 覆盖 ended_at
+  try {
+    getFreshActiveDateSession(companionId, { now });
+  } catch { /* fail-open */ }
+
   const session = createDateSession(companionId, {
     title: finalTitle,
     activity_type: safeType,
@@ -586,12 +591,20 @@ export async function settleDateSession(companionId, {
     }
   }
 
-  // 3. 更新会话状态并温和还原 current_scene
+  // 3. 更新会话状态并温和还原 current_scene（若手动结算时已超时，ended_at 不得跨过过期截止点吞噬后续日程）
+  const nowObj = now instanceof Date ? now : new Date(now);
+  const nowMs = nowObj.getTime();
+  const startedMs = parseDbTimestampMs(session.started_at);
+  const expiryCutoffMs = getDateSessionExpiryCutoffMs(session);
+  const effectiveEndMs = Number.isFinite(expiryCutoffMs) && nowMs > expiryCutoffMs
+    ? Math.max(Number.isFinite(startedMs) ? startedMs : 0, expiryCutoffMs)
+    : nowMs;
   const updated = settleDateSessionRow(companionId, session.id, {
     status: 'settled',
     notes: summary,
     resolvedLoops,
-    nowIso: now.toISOString(),
+    nowIso: nowObj.toISOString(),
+    endedAtIso: new Date(effectiveEndMs).toISOString(),
   });
   updateCompanionSceneQuietly(companionId, '日常', now);
 

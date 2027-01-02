@@ -3,13 +3,57 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xiyu-state-sync-'));
 process.env.XIYU_DATA_DIR = tmpDir;
 process.env.DB_PATH = path.join(tmpDir, 'test.db');
+process.env.LOG_DIR = path.join(tmpDir, 'logs');
+process.env.AUTH_SECRET = 'state-sync-test-secret';
 process.env.TZ = 'Asia/Shanghai';
+
+function invokeApp(app, { method = 'GET', url, headers = {}, body = undefined } = {}) {
+  return new Promise((resolve, reject) => {
+    const socket = new PassThrough();
+    socket.remoteAddress = '127.0.0.1';
+    const req = new http.IncomingMessage(socket);
+    req.method = method;
+    req.url = url;
+    req.headers = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
+    let jsonBuf = null;
+    if (body !== undefined && method !== 'GET' && method !== 'HEAD') {
+      jsonBuf = Buffer.from(JSON.stringify(body), 'utf8');
+      if (!req.headers['content-type']) req.headers['content-type'] = 'application/json';
+      req.headers['content-length'] = String(jsonBuf.length);
+    }
+    const res = new http.ServerResponse(req);
+    res.assignSocket(socket);
+    const chunks = [];
+    const origWrite = res.write.bind(res);
+    const origEnd = res.end.bind(res);
+    res.write = (chunk, encoding, cb) => {
+      if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding));
+      return origWrite(chunk, encoding, cb);
+    };
+    res.end = (chunk, encoding, cb) => {
+      if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding));
+      origEnd(chunk, encoding, cb);
+      const raw = Buffer.concat(chunks).toString('utf8');
+      let json = null;
+      try { json = raw ? JSON.parse(raw) : null; } catch {}
+      resolve({ status: res.statusCode, text: raw, json });
+    };
+    res.on('error', reject);
+    app.handle(req, res);
+    setImmediate(() => {
+      if (jsonBuf) req.push(jsonBuf);
+      req.push(null);
+    });
+  });
+}
 
 try {
   const {
@@ -18,7 +62,11 @@ try {
     createWardrobeItem,
     saveDailySchedule,
     getDateSessionById,
+    createUserAccount,
+    createCompanionForAccount,
   } = await import('../src/db.mjs');
+  const { signToken } = await import('../src/auth.mjs');
+  const { createApiApp } = await import('../src/api.mjs');
   const {
     buildTodayViewState,
     isScheduleItemOverlappedByDateSessions,
@@ -39,9 +87,9 @@ try {
 
   const db = getDb();
   db.pragma('foreign_keys = OFF');
-  db.prepare('INSERT OR IGNORE INTO users (id, wechat_user_id) VALUES (1, ?)').run('wx-state-sync');
-  db.prepare("INSERT OR IGNORE INTO companions (id, user_id, bot_id, name, age, role_title) VALUES (1, 1, 'bot-state-sync', '溪语', 22, '插画师')").run();
-  const comp = getCompanionById(1);
+  db.prepare('INSERT OR IGNORE INTO users (id, wechat_user_id) VALUES (99, ?)').run('wx-state-sync');
+  db.prepare("INSERT OR IGNORE INTO companions (id, user_id, bot_id, name, age, role_title) VALUES (99, 99, 'bot-state-sync', '溪语', 22, '插画师')").run();
+  const comp = getCompanionById(99);
   assert.ok(comp?.id);
 
   const sched = {
@@ -241,6 +289,74 @@ try {
   assert.equal(settledRes.settled, true);
   assert.equal(settledRes.session.ended_at, manualEnd.toISOString());
 
+  // 5c. P2 反例：未先调用 getFreshActiveDateSession，21:00 直接开第二场约会时，08:00 过期旧会话应按 16:00 归档，不吞掉 19:00 晚间活动
+  const oldExpiredStart = new Date('2027-01-01T08:00:00+08:00');
+  const oldExpiredSession = startDateSession(comp.id, { title: '早起约会', scene: '早起散步', now: oldExpiredStart });
+  db.prepare('UPDATE companion_date_sessions SET updated_at = ? WHERE id = ?').run(oldExpiredStart.toISOString(), oldExpiredSession.id);
+  const eveningStart = new Date('2027-01-01T21:00:00+08:00');
+  const secondSession = startDateSession(comp.id, { title: '晚间散步', scene: '和他一起晚间散步', now: eveningStart });
+  const oldAfterSecond = getDateSessionById(comp.id, oldExpiredSession.id);
+  assert.equal(oldAfterSecond.status, 'abandoned');
+  assert.equal(oldAfterSecond.ended_at, '2027-01-01T08:00:00.000Z', '直接开新约会时旧超时会话 ended_at 不得被写成 21:00');
+  const checkAt2330 = new Date('2027-01-01T23:30:00+08:00').getTime();
+  assert.equal(isScheduleItemOverlappedByDateSessions('2027-01-01', '07:00', [oldAfterSecond, secondSession], { nowMs: checkAt2330 }), false);
+  assert.equal(isScheduleItemOverlappedByDateSessions('2027-01-01', '10:00', [oldAfterSecond, secondSession], { nowMs: checkAt2330 }), true);
+  assert.equal(isScheduleItemOverlappedByDateSessions('2027-01-01', '19:00', [oldAfterSecond, secondSession], { nowMs: checkAt2330 }), false);
+  // 清理避免影响后续 HTTP 测试
+  await settleDateSession(comp.id, { sessionId: secondSession.id, now: new Date('2027-01-01T22:00:00+08:00'), skipEmbedding: true });
+
+  // 直接手动结算已超时会话时，ended_at 同样封顶至过期截止时间
+  const expiredManualStart = new Date('2027-01-03T08:00:00+08:00');
+  const expiredManual = startDateSession(comp.id, { title: '清晨散步', scene: '清晨散步', now: expiredManualStart });
+  db.prepare('UPDATE companion_date_sessions SET updated_at = ? WHERE id = ?').run(expiredManualStart.toISOString(), expiredManual.id);
+  const expiredSettled = await settleDateSession(comp.id, { sessionId: expiredManual.id, now: new Date('2027-01-03T21:00:00+08:00'), skipEmbedding: true });
+  assert.equal(expiredSettled.settled, true);
+  assert.equal(expiredSettled.session.ended_at, '2027-01-03T08:00:00.000Z');
+
+  // 5d. P1 完整应用挂载 HTTP 闭环回归：start (201) -> /today (200) -> end (200, 非 404) -> /today (200, 清空活跃会话)
+  const app = createApiApp();
+  const acc = createUserAccount({ username: 'date_http_user', email: 'date-http@example.invalid', passwordHash: 'x' });
+  const tok = signToken({ id: acc.id, username: acc.username });
+  const httpComp = createCompanionForAccount(acc.id, { name: '素清', age: 22, role_title: '插画师' });
+  const authHeaders = { Authorization: `Bearer ${tok}` };
+
+  const resStart = await invokeApp(app, {
+    method: 'POST',
+    url: `/api/companions/${httpComp.id}/date-mode/start`,
+    headers: authHeaders,
+    body: { activity_type: 'custom', title: '江边吹风', scene: '和他一起江边吹风' },
+  });
+  assert.equal(resStart.status, 201, `start 应返回 201，实测 ${resStart.status} ${resStart.text}`);
+  const httpSessionId = resStart.json?.data?.session?.id;
+  assert.ok(httpSessionId);
+
+  const resTodayDuring = await invokeApp(app, {
+    method: 'GET',
+    url: `/api/companions/${httpComp.id}/today`,
+    headers: authHeaders,
+  });
+  assert.equal(resTodayDuring.status, 200);
+  assert.equal(resTodayDuring.json?.data?.active_date_session?.id, httpSessionId);
+
+  const resEnd = await invokeApp(app, {
+    method: 'POST',
+    url: `/api/companions/${httpComp.id}/date-mode/end`,
+    headers: authHeaders,
+    body: { session_id: httpSessionId, note: '散步很开心' },
+  });
+  assert.equal(resEnd.status, 200, `end 不得返回 404，实测 ${resEnd.status} ${resEnd.text}`);
+  assert.equal(resEnd.json?.data?.settled, true);
+  assert.equal(getDateSessionById(httpComp.id, httpSessionId)?.status, 'settled');
+
+  const resTodayAfter = await invokeApp(app, {
+    method: 'GET',
+    url: `/api/companions/${httpComp.id}/today`,
+    headers: authHeaders,
+  });
+  assert.equal(resTodayAfter.status, 200);
+  assert.equal(resTodayAfter.json?.data?.active_date_session, null);
+  assert.equal(resTodayAfter.json?.data?.current_activity, null);
+
   // 6. 法定放假与节日气氛拆分
   assert.deepEqual(isStatutoryHolidayDate('2027-01-01'), { isHolidayOff: true, festivalName: '元旦' });
   assert.deepEqual(isStatutoryHolidayDate('2027-10-02'), { isHolidayOff: true, festivalName: '' });
@@ -296,7 +412,8 @@ try {
   assert.ok(dashJs.includes('visibilitychange'));
   assert.ok(dashJs.includes('__refreshCompanionLiveStatus'));
   assert.ok(dashJs.includes('__invalidateActiveDateLiveState'));
-  assert.ok(dashJs.includes('_dateStatePendingRefresh'));
+  assert.ok(dashJs.includes('_dateStatePendingMode'));
+  assert.ok(!dashJs.includes('_dateStatePendingRefresh'), 'P3 应使用区分 syncing/error 的 _dateStatePendingMode');
 
   const planTasksSrc = fs.readFileSync(new URL('../src/plan_tasks.mjs', import.meta.url), 'utf8');
   const archiveFnSlice = planTasksSrc.slice(planTasksSrc.indexOf('async function runArchiveDailySchedule'), planTasksSrc.indexOf('async function runDailySchedules'));
