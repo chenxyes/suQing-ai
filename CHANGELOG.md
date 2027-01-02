@@ -4,6 +4,22 @@
 
 ---
 
+## [Unreleased] - 2027-01-02
+
+### Fixed
+- **Dashboard 约会剧场与实时状态单一事实源联动及区间防污染（`src/date_mode.mjs`、`src/api.mjs`、`src/plan_tasks.mjs`、`public/app/dashboard.{html,js}`）**
+  - `GET /api/companions/:id/today` 接入 `getFreshActiveDateSession()` 与 `buildTodayViewState()`，在约会进行中优先接管「她在做」「SHE'S NOW」与穿搭展示（独立 `outfit_summary` 字段、空快照不编造服装、屏蔽独处 `segment_mood`、跨午夜不误抓次日 `HH:mm` 作为「刚才」），并在刚结束约会且尚无新日程时展示「刚结束约会」而非退回被覆盖的独处计划。
+  - 复用 `isScheduleItemOverlappedByDateSessions()` 在 23:30 日程归档（`runArchiveDailySchedule()`）与次日 `continuityHint` 中剔除被当天约会区间覆盖的未发生独处计划。
+  - Dashboard 前端以 `/today` 作为同屏约会态唯一来源，约会进行中将「今天她想对你说」切为现场约会提示、想念度显示为 `正在身边 💕` 并停播/隐藏朗读按钮，结束约会后自动恢复原话与按钮（无日程时清空卡片残留）；补齐 `_nowCardReqSeq` / `_thoughtReqSeq` / `_thoughtTtsSeq` 防乱序保护、约会面板操作即时联动、`visibilitychange` 切回前台刷新，并将朗读按钮 emoji 替换为统一 `lucide` `volume-2` 图标。
+- **每日日程服饰解耦、近 5 天避重、法定假日与昼间天气接入（`src/plan_tasks.mjs`）**
+  - 全天日程统一注入 `buildScheduleOutfitRuleHint()` 禁止凭空编造具体衣服款式/材质/颜色（休息日有礼物仅保留意图提示，消除与 07:30 `daily-ootd` 及约会穿搭的冲突）。
+  - 新增 `isStatutoryHolidayDate()` 拆分节日气氛与法定放假（不再把 `520`/`平安夜` 误判放假，也不再把元旦工作日排成普通上班/上学日）；接入严格按 5 天窗口过滤的 `buildRecentSchedulesDedupHint()` 与仅当日 07:00 后有新鲜缓存才注入的 `buildScheduleDaytimeWeatherHint()`。
+
+### Added
+- 新增离线回归测试 `scripts/state_sync_schedule_check.mjs` 与设计评审定稿文档 `docs/STATE_SYNC_AND_LIVING_WORLD_DESIGN.md`，并在 `TODO.md` 的 `v2.3` 规划中补充 Phase 2「1 位固定朋友 + 1 条跨日生活弧线」MVP 先行路线。
+
+---
+
 ## [Unreleased] - 2027-01-01
 
 ### Added

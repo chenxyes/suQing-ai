@@ -23,7 +23,8 @@ import {
   cleanupPlanMemories, getAllActiveCompanions, getConversationTurnsBetween,
   saveMemory, summaryMemoryExists, getDb, shanghaiDateKey, shanghaiBoundsForDateKey,
   getRecentSummaries, getRecallableMemories, getMemoryRecallBarrier, writeMemoryEmbedding,
-  saveDailySchedule, getDailySchedule, deleteDailySchedule, listOpenLoops, markMissedConsumedOlderThan,
+  saveDailySchedule, getDailySchedule, getRecentSchedules, deleteDailySchedule, listOpenLoops, markMissedConsumedOlderThan,
+  listDateSessions, listWardrobeItems,
   listEpisodicMemoriesOlderThan, compactMemories,
   cleanupProcessedMessages,                              // Issue #1 去重表清理
   cleanupAiUsageEvents,                                  // P1-7 成本明细清理
@@ -60,8 +61,9 @@ import { runAutonomousSurfTick } from './plugins/surf_engine.mjs';
 import { runAutonomousDouyinTick } from './plugins/publishers/douyin_autonomy.mjs';
 import { runWardrobeDeliveryTick } from './wardrobe.mjs';
 import { runDailyMorningOotdTick } from './wardrobe_stylist.mjs';
-import { buildWeekendWardrobeBoomerangHint, normalizePresenceMode } from './date_mode.mjs';
-import { refreshLiveWeatherQuietly } from './utils/weather.mjs';
+import { isScheduleItemOverlappedByDateSessions, normalizePresenceMode } from './date_mode.mjs';
+import { refreshLiveWeatherQuietly, getCachedLiveWeather, formatWeatherSummaryShort } from './utils/weather.mjs';
+import { festivalOnDate } from './utils/reality_facts.mjs';
 
 const TICK_MS = 60_000;
 const ran = new Set();
@@ -264,8 +266,12 @@ async function runArchiveDailySchedule(dateKey) {
   for (const c of companions) {
     const sched = getDailySchedule(c.id, dateKey);
     if (!sched || !Array.isArray(sched.items)) continue;
-    // 保持 importance>=6 归档契约，同时对近期已归档的重复活动去重，避免日常流水账刷屏记忆库
-    const important = sched.items.filter(it => (it.importance || 0) >= 6);
+    // 保持 importance>=6 归档契约，同时剔除被当天约会区间覆盖的独处计划与近期重复流水账
+    const dateSessions = listDateSessions(c.id, { limit: 15 }) || [];
+    const important = sched.items.filter(it =>
+      (it.importance || 0) >= 6
+      && (!dateSessions.length || !isScheduleItemOverlappedByDateSessions(dateKey, it.time, dateSessions))
+    );
     if (important.length === 0) continue;
     const recentActivities = new Set(
       getRecallableMemories(c.id, c.user_id)
@@ -387,6 +393,71 @@ export function buildScheduleCommitmentsHint(companionId, userId, dateKey, { isW
   return parts.join('\n');
 }
 
+const STATUTORY_SOLAR_HOLIDAYS = new Set(['01-01', '05-01', '10-01', '10-02', '10-03']);
+const STATUTORY_FESTIVAL_NAMES = new Set(['春节', '清明', '端午', '中秋']);
+
+export function isStatutoryHolidayDate(dateKey) {
+  if (!dateKey || typeof dateKey !== 'string') return { isHolidayOff: false, festivalName: '' };
+  const midday = new Date(`${dateKey}T12:00:00+08:00`);
+  const festivalName = Number.isNaN(midday.getTime()) ? '' : festivalOnDate(midday);
+  const md = dateKey.slice(5);
+  const isHolidayOff = STATUTORY_SOLAR_HOLIDAYS.has(md) || STATUTORY_FESTIVAL_NAMES.has(festivalName);
+  return { isHolidayOff, festivalName };
+}
+
+export function buildScheduleOutfitRuleHint(companionId, { isRestDay = false } = {}) {
+  const baseRule = '\n【日程服饰规则 - 必须遵守】日程文本只写地点、活动与心情，严禁在日程中凭空编造具体衣服款式、材质或颜色（如棕色开衫、白色连衣裙等）；今日穿搭由数字衣橱与约会快照统一负责。';
+  if (!isRestDay || !companionId) return baseRule;
+  try {
+    const items = listWardrobeItems(companionId, { limit: 20 }) || [];
+    const hasUserGift = items.some(it => it.gifted_by === 'user' && (it.status === 'owned' || it.status === 'wearing'));
+    if (!hasUserGift) return baseRule;
+    return `${baseRule}\n今天是休息日，如安排出门，可自然写「挑件你送的衣服/配饰准备出门」的意图，但不要写死具体单品名或颜色。`;
+  } catch {
+    return baseRule;
+  }
+}
+
+export function buildRecentSchedulesDedupHint(companionId, dateKey, { days = 5 } = {}) {
+  if (!companionId || !dateKey) return '';
+  try {
+    const cutoffKey = addDays(dateKey, -days);
+    const recent = (getRecentSchedules(companionId, dateKey, days) || [])
+      .filter(row => row && typeof row.date_key === 'string' && row.date_key >= cutoffKey && row.date_key < dateKey);
+    if (!recent.length) return '';
+    const lines = [];
+    for (const row of recent) {
+      const acts = (Array.isArray(row.items) ? row.items : [])
+        .filter(it => (it?.importance || 0) >= 4 && it?.activity)
+        .map(it => String(it.activity).trim())
+        .filter(Boolean)
+        .slice(0, 4);
+      if (acts.length) {
+        lines.push(`- ${row.date_key}：${acts.join('；')}`);
+      }
+    }
+    if (!lines.length) return '';
+    return `\n【近 ${days} 天日程去重参考】\n${lines.join('\n')}\n请保留固定作息、已承诺事项与连续事件推进，但对可变的餐食、逛街地点与休闲活动主动换花样，避免连着几天复读同一处或同一道菜。`;
+  } catch {
+    return '';
+  }
+}
+
+export function buildScheduleDaytimeWeatherHint(dateKey, now = new Date()) {
+  if (!dateKey) return '';
+  try {
+    const parts = shanghaiParts(now);
+    if (parts.dateKey !== dateKey || parts.hour < 7) return '';
+    const weather = getCachedLiveWeather(now);
+    if (!weather) return '';
+    const summary = formatWeatherSummaryShort(weather);
+    if (!summary) return '';
+    return `\n【实时天气参考】${summary}。户外与室内活动安排请顺应此时段真实冷暖晴雨，不要硬编未提及的天气变化。`;
+  } catch {
+    return '';
+  }
+}
+
 async function generateScheduleFor(comp, dateKey, weekdayLabel, weekdayNum) {
   const personality = (() => {
     try { return JSON.parse(comp.personality_tags || '[]').join('、'); } catch { return ''; }
@@ -396,16 +467,23 @@ async function generateScheduleFor(comp, dateKey, weekdayLabel, weekdayNum) {
   })();
 
   const age = comp.age || 22;
-  const isWeekend = weekdayNum === 0 || weekdayNum === 6;
-  const occupationHint = ageOccupationHint(age, isWeekend, comp.role_title);
-  const commitmentsHint = buildScheduleCommitmentsHint(comp.id, comp.user_id, dateKey, { isWeekend });
+  const { isHolidayOff, festivalName } = isStatutoryHolidayDate(dateKey);
+  const isRestDay = weekdayNum === 0 || weekdayNum === 6 || isHolidayOff;
+  const dayTypeLabel = isHolidayOff
+    ? `${festivalName || '法定'}假日`
+    : (isRestDay ? '周末' : '工作日');
+  const occupationHint = ageOccupationHint(age, isRestDay, comp.role_title);
+  const commitmentsHint = buildScheduleCommitmentsHint(comp.id, comp.user_id, dateKey, { isWeekend: isRestDay });
 
-  // v1.12.0「她有自己的连续生活线」：把昨天日程里值得延续的事喂进来，让今天不是全新的人和事
+  // v1.12.0「她有自己的连续生活线」：把昨天日程里值得延续的事喂进来（剔除被约会覆写的独处计划）
   let continuityHint = '';
   try {
-    const y = getDailySchedule(comp.id, addDays(dateKey, -1));
+    const prevKey = addDays(dateKey, -1);
+    const y = getDailySchedule(comp.id, prevKey);
+    const dateSessions = listDateSessions(comp.id, { limit: 15 }) || [];
     const threads = (y?.items || [])
       .filter(it => (it.importance || 0) >= 5)
+      .filter(it => !dateSessions.length || !isScheduleItemOverlappedByDateSessions(prevKey, it.time, dateSessions))
       .map(it => it.activity).filter(Boolean).slice(0, 5);
     if (threads.length) {
       continuityHint = `
@@ -423,9 +501,15 @@ async function generateScheduleFor(comp, dateKey, weekdayLabel, weekdayNum) {
   try { worksScheduleHint = buildScheduleWorksHint(getActiveCurrentWorks(comp.id)); }
   catch (e) { log('warn', `[CurrentWorks] 日程 works hint 失败 companion=${comp.id}: ${e.message}`); }
 
-  let weekendWardrobeHint = '';
-  try { weekendWardrobeHint = buildWeekendWardrobeBoomerangHint(comp.id, { isWeekend }); }
-  catch (e) { log('warn', `[Wardrobe] 周末穿戴回访 hint 失败 companion=${comp.id}: ${e.message}`); }
+  let outfitRuleHint = '';
+  try { outfitRuleHint = buildScheduleOutfitRuleHint(comp.id, { isRestDay }); }
+  catch (e) { log('warn', `[Wardrobe] 日程服饰规则 hint 失败 companion=${comp.id}: ${e.message}`); }
+
+  const recentDedupHint = buildRecentSchedulesDedupHint(comp.id, dateKey, { days: 5 });
+  const weatherHint = buildScheduleDaytimeWeatherHint(dateKey);
+  const festivalHint = festivalName
+    ? `\n【今日节日气氛】今天是「${festivalName}」${isHolidayOff ? '（法定假日）' : ''}，可在合适时段自然带出应景心情或小仪式，不要千篇一律或硬塞口号。`
+    : '';
 
   const pMode = normalizePresenceMode(comp.presence_mode);
   const presenceScheduleHint = pMode === 'ldr'
@@ -437,21 +521,24 @@ async function generateScheduleFor(comp, dateKey, weekdayLabel, weekdayNum) {
   const sys = `你帮一个虚拟角色生成"今天的日程"，要符合人设、真实可信、有生活气息。
 
 角色：${comp.name}，${age}岁，${comp.role_title || '邻家女孩'}${personality ? '，性格' + personality : ''}${hobbies ? '，爱好：' + hobbies : ''}
-今天日期：${dateKey} ${weekdayLabel}（${isWeekend ? '周末' : '工作日'}）
+今天日期：${dateKey} ${weekdayLabel}（${dayTypeLabel}）
 
 【强制约束 - 极其重要】
 ${occupationHint}
 ${commitmentsHint}
 ${presenceScheduleHint}
-${weekendWardrobeHint}
+${outfitRuleHint}
+${festivalHint}
+${weatherHint}
 ${continuityHint}
+${recentDedupHint}
 ${worksScheduleHint}
 
 【风格要求】
 - 输出 8-12 个时间点，覆盖从 07:00 到 23:30
 - 活动描述 8-18 字要具体（"和同桌分享便当里的玉子烧" 不是 "和朋友吃饭"）
 - 没有约定的时候不要凭空编造感情事件；若上面【今日已与他的约定】列了今天的约定，必须按约定留出对应时段，不编冲突日程
-- 要符合${isWeekend ? '周末' : '工作日'}的节奏
+- 要符合${dayTypeLabel}的节奏
 - 不同年龄段不同活动：学生别去酒吧，上班族别去操场跑圈
 
 每个 item 必须有 importance 字段（1-10）：
@@ -500,7 +587,7 @@ ${worksScheduleHint}
       }
     : null;
   saveDailySchedule(comp.id, dateKey, items, parsed.mood_arc || null, moodSegments);
-  log('info', `[DailySchedule] companion=${comp.id} ${comp.name} ✓ ${items.length} 段 ${isWeekend ? '周末' : '工作日'} segments=${moodSegments ? '3' : '0'}`);
+  log('info', `[DailySchedule] companion=${comp.id} ${comp.name} ✓ ${items.length} 段 ${dayTypeLabel} segments=${moodSegments ? '3' : '0'}`);
 }
 
 // 鲁棒 JSON 提取：剥 ```json``` 围栏；若末尾被 max_tokens 截断，按 items 数组就近闭合

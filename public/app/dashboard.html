@@ -176,13 +176,13 @@
               <div class="flex-1 min-w-0">
                 <div class="flex items-center gap-1.5 mb-1">
                   <i data-lucide="message-circle-heart" class="w-3.5 h-3.5 text-sakura-deep"></i>
-                  <span class="text-[11px] font-bold tracking-wider text-sakura-deep">今天她想对你说</span>
+                  <span id="daily-thought-title" class="text-[11px] font-bold tracking-wider text-sakura-deep">今天她想对你说</span>
                 </div>
                 <p id="daily-thought-content" class="text-[12.5px] leading-relaxed text-ink/90 font-medium">—</p>
                 <p id="daily-thought-empty" class="text-[11px] text-mute" style="display:none;">她还在想该跟你说什么呢…多聊聊她就知道啦。</p>
               </div>
-              <button id="btn-thought-play" type="button" class="flex-shrink-0 w-8 h-8 rounded-full bg-white border border-sakura-soft text-sakura-deep hover:bg-sakura-soft transition-all text-[12px]" title="听她念给你" aria-label="朗读每日一句">
-                🔊
+              <button id="btn-thought-play" type="button" class="flex-shrink-0 w-8 h-8 rounded-full bg-white border border-sakura-soft text-sakura-deep hover:bg-sakura-soft transition-all flex items-center justify-center" title="听她念给你" aria-label="朗读每日一句">
+                <i data-lucide="volume-2" class="w-4 h-4"></i>
               </button>
             </div>
           </div>
@@ -224,9 +224,11 @@
             <div class="flex items-center gap-2 mb-1.5">
               <span class="live-dot"></span>
               <span class="text-[10px] text-mute font-bold tracking-wider uppercase">SHE'S NOW</span>
+              <span id="now-date-badge" class="hidden px-2 py-0.5 rounded-full text-[10px] font-bold bg-sakura-soft text-sakura-deep">约会中</span>
               <span id="now-time" class="ml-auto text-[11px] text-mute font-medium"></span>
             </div>
             <p id="now-activity" class="text-[13.5px] font-semibold leading-snug">—</p>
+            <p id="now-outfit" class="hidden text-[11.5px] text-sakura-deep font-medium mt-1 leading-relaxed"></p>
             <p id="now-mood" class="text-[11.5px] text-sakura-deep font-medium mt-1 leading-relaxed">—</p>
             <div id="now-prev-block" class="mt-2.5 pt-2.5 border-t border-sakura-soft/60 hidden">
               <p class="text-[10px] text-mute font-semibold tracking-wider mb-0.5">刚才</p>
